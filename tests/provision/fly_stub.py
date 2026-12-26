@@ -90,9 +90,6 @@ elif cmd == "services":
     node = nodes[args[3]]
     if args[2] == "list":
         result = {"services": node["services"]}
-    elif args[2] == "unregister":
-        assert "--yes" in args
-        del node["services"][args[4]]
     else:
         assert args[2] == "register"
         node["services"][args[4]] = {

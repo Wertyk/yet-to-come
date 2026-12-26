@@ -78,7 +78,7 @@ def changes(calls: Calls) -> Calls:
         cmd
         for cmd in calls
         if cmd[1] in {"destroy", "create", "fork"}
-        or cmd[2:3] in (["set"], ["create"], ["update"], ["register"], ["unregister"], ["restart"])
+        or cmd[2:3] in (["set"], ["create"], ["update"], ["register"], ["restart"])
         or "--stdin" in cmd
     ]
 
@@ -140,25 +140,6 @@ def test_ordinary_run_closes_a_public_keeper(provision: Provision) -> None:
     assert changes(provision()) == [["sprites", "config", "update", KEEPER, "--url-auth", "sprite"]]
     assert provision.read()["sprites"][KEEPER]["auth"] == "sprite"
     assert f"{KEEPER} url_auth=sprite" in provision.stderr
-
-
-def test_update_retires_old_keeper_service_and_its_public_access(provision: Provision) -> None:
-    state = provision.read()
-    keeper = state["sprites"][KEEPER]
-    keeper["services"]["web"] = keeper["services"].pop("http")
-    keeper.update(auth="public", service_url_auth={"web": "public"})
-    provision.write(state)
-
-    calls = changes(provision("--keep-public"))
-    assert calls[:2] == [
-        ["sprites", "config", "update", KEEPER, "--private-service", "web"],
-        ["sprites", "services", "unregister", KEEPER, "web", "--yes"],
-    ]
-    assert calls[2][:5] == ["sprites", "services", "register", KEEPER, "http"]
-    keeper = provision.read()["sprites"][KEEPER]
-    assert keeper["auth"] == "public"
-    assert keeper["service_url_auth"]["web"] == "sprite"
-    assert set(keeper["services"]) == {"http"}
 
 
 def test_restores_private_ghost_urls(provision: Provision) -> None:

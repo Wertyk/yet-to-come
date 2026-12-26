@@ -233,7 +233,11 @@ class MailboxReader:
         ids: dict[str, None] = {}
         if story == {}:
             return ()
-        async for header in self._headers(ascending="false" if story is None else "true", limit="50"):
+        if story is None:
+            headers = self._headers(ascending="false", limit="50")
+        else:
+            headers = self._headers(ascending="true", limit="50", include_spam="true")
+        async for header in headers:
             if story is None or header.message_id in story:
                 ids[header.message_id] = None
             if len(ids) == (50 if story is None else len(story)):
@@ -344,7 +348,7 @@ class MailboxReader:
     async def find_sent(
         self, label: str, exclude: frozenset[str] = frozenset(), since: datetime | None = None
     ) -> SentMessage | None:
-        async for header in self._headers(labels=label, ascending="true"):
+        async for header in self._headers(labels=label, ascending="true", include_spam="true"):
             if header.message_id in exclude or (since is not None and header.timestamp < since):
                 continue
             if "sent" in header.labels and label in header.labels and (message := await self._sent(header, label)):
@@ -353,7 +357,9 @@ class MailboxReader:
 
     async def snapshot(self) -> Baseline:
         headers = [
-            h async for h in self._headers(True, labels="sent", ascending="false", limit="50") if "sent" in h.labels
+            h
+            async for h in self._headers(True, labels="sent", ascending="false", limit="50", include_spam="true")
+            if "sent" in h.labels
         ]
         return Baseline(min((h.timestamp for h in headers), default=None), frozenset(h.message_id for h in headers))
 
@@ -363,7 +369,7 @@ class MailboxReader:
         sent = []
         # The provider's after filter is exclusive. Include the boundary and compare its exact timestamp locally.
         params = {} if moment is None else {"after": (moment - timedelta(microseconds=1)).isoformat()}
-        async for header in self._headers(labels="sent", ascending="true", **params):
+        async for header in self._headers(labels="sent", ascending="true", include_spam="true", **params):
             if header.message_id in exclude or (moment is not None and header.timestamp < moment):
                 continue
             if "sent" in header.labels and (message := await self._sent(header)):

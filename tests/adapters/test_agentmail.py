@@ -46,6 +46,32 @@ async def test_letters_outside_the_story_are_ignored(connect: Connect) -> None:
     assert [route(r) for r in service.requests[len(requests) :]] == [MESSAGES, MESSAGES, MESSAGES]
 
 
+async def test_story_includes_a_seed_letter_marked_as_spam(connect: Connect) -> None:
+    service = MailService()
+    service.letters[0]["labels"].append("spam")
+    reader = MailboxReader(connect(service), OWNER, {INCOMING: NOW, REPLY: NOW})
+    assert {m.id for m in await reader.messages()} == {INCOMING, REPLY}
+
+
+async def test_personal_inbox_excludes_spam(connect: Connect) -> None:
+    service = MailService()
+    service.letters[0]["labels"].append("spam")
+    reader = MailboxReader(connect(service), OWNER)
+    assert [m.id for m in await reader.messages()] == [REPLY]
+
+
+async def test_sent_letter_marked_as_spam_is_found_and_observed(connect: Connect) -> None:
+    service = MailService()
+    service.letters[1]["labels"].append("spam")
+    reader = MailboxReader(connect(service), OWNER)
+    found = await reader.find_sent("ytc-probe-2")
+    assert found is not None
+    assert found.id == REPLY
+    baseline = await reader.snapshot()
+    assert baseline.ids == {REPLY}
+    assert await reader.sent_since(baseline.since) == (found,)
+
+
 async def test_missing_letter_of_the_story_is_an_error(connect: Connect) -> None:
     service = MailService()
     service.page_size = 1

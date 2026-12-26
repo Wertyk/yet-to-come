@@ -52,6 +52,8 @@ class MailService:
     def page(self, request: httpx.Request) -> httpx.Response:
         params = request.url.params
         rows = sorted(self.letters, key=lambda m: m["timestamp"], reverse=params.get("ascending") != "true")
+        if params.get("include_spam") != "true":
+            rows = [m for m in rows if "spam" not in m["labels"]]
         labels = params.get_list("labels")
         rows = [m for m in rows if set(labels).issubset(m["labels"])]
         offset = int(params.get("page_token", "0").removeprefix("page-token-"))

@@ -38,10 +38,6 @@ keeper_access() {
     local config auth
     config=$(sp config "$keeper" --json)
     auth=$(jq -er '.url_auth | select(.=="public" or .=="sprite")' <<<"$config") || die "Unknown $keeper url_auth."
-    # Fly retains per-service access by name even after unregistering an old service.
-    if jq -e '.service_url_auth.web=="public"' <<<"$config" >/dev/null; then
-        sp config update "$keeper" --private-service web >/dev/null
-    fi
     if [[ $mode != --keep-public && $auth != sprite ]]; then
         sp config update "$keeper" --url-auth sprite >/dev/null
         auth=sprite
@@ -149,10 +145,6 @@ service() {
     local -a env_args=()
     if [[ $component == ghost ]]; then env_json='{"GHOST_SEALED":"1"}'; env_args=(--env GHOST_SEALED=1); fi
     listing=$(sp services list "$node" --json)
-    # The previous keeper release owned web on the same port.
-    if [[ $node == "$keeper" ]] && jq -e '.services.web' <<<"$listing" >/dev/null; then
-        sp services unregister "$keeper" web --yes >/dev/null
-    fi
     if jq -e --arg name "$name" --arg tag "$tag" --arg envdir "$base/current" --arg module "$component.bootstrap" \
         --argjson env "$env_json" '.services[$name] | .description==$tag and .endpoint.port==8080 and
         .endpoint.protocol=="http" and .desired_state=="running" and .restart=="always" and

@@ -13,7 +13,8 @@ from keeper.domain.effects import (
     UpdateCalendar,
     UploadFile,
 )
-from keeper.domain.overlay import is_dream_only, overlay
+from keeper.domain.overlay import dream_only, is_dream_only, overlay
+from keeper.domain.prophecy import executable
 from keeper.domain.world import CalendarEvent, Message, Origin, World
 
 QUOTE = "Bring the red lantern past the eastern gate"
@@ -151,8 +152,56 @@ def test_overlay_classifies_against_the_world_before_the_journal(dream_world: Wo
     to_guest = replace(SEND, id="invite", to=(address,))
     follow_up = replace(REPLY, message_id=to_guest.id)
     result = overlay(dream_world, Journal((mention, to_guest, follow_up)))
-    assert tuple(m.origin for m in result.messages[-3:]) == (Origin.REAL, Origin.DREAM, Origin.REAL)
+    assert tuple(m.origin for m in result.messages[-3:]) == (Origin.REAL, Origin.DREAM, Origin.DREAM)
     assert result.messages[-1].thread_id == to_guest.id
+
+
+def test_only_replies_that_need_a_dropped_message_are_dropped(dream_world: World) -> None:
+    refusal = replace(REPLY, message_id="visitor")
+    follow_up = replace(REPLY, id="follow-up", message_id=refusal.id)
+    last = replace(REPLY, id="last", message_id=follow_up.id)
+    real_reply = replace(REPLY, id="real-reply", message_id=SEND.id)
+    journal = Journal((refusal, SEND, follow_up, real_reply, last))
+    assert dream_only(dream_world, journal) == {refusal.id, follow_up.id, last.id}
+    assert executable(dream_world, journal) == (SEND, real_reply)
+    messages = overlay(dream_world, journal).messages[-5:]
+    assert tuple(m.origin for m in messages) == (Origin.DREAM, Origin.REAL, Origin.DREAM, Origin.REAL, Origin.DREAM)
+
+
+def test_a_folder_and_its_contents_disappear_together(dream_world: World) -> None:
+    folder = CreateFolder("folder", QUOTE)
+    inside = CreateFolder("inside", f"{QUOTE.upper()}/Plans")
+    file = UploadFile("file", f"{inside.path}/letter.txt", b"floor plan")
+    kept = CreateFolder("kept", "Trips")
+    kept_file = UploadFile("kept-file", "TRIPS/letter.txt", b"floor plan")
+    journal = Journal((folder, kept, inside, file, kept_file))
+    assert dream_only(dream_world, journal) == {folder.id, inside.id, file.id}
+    assert executable(dream_world, journal) == (kept, kept_file)
+
+
+def test_a_calendar_change_that_needs_a_dream_event_is_dropped_as_a_whole(dream_world: World) -> None:
+    event = replace(dream_world.events[0], uid="dream", title=QUOTE)
+    second = replace(event, uid="second", title="Coffee")
+    add = UpdateCalendar("add", added=(event,))
+    swap = UpdateCalendar("swap", added=(second,), removed=(event.uid,))
+    cancel = UpdateCalendar("cancel", removed=(second.uid,))
+    real = UpdateCalendar("real", added=(replace(second, uid="third"),))
+    end = UpdateCalendar("end", removed=("third",))
+    journal = Journal((add, real, swap, end, cancel))
+    assert dream_only(dream_world, journal) == {add.id, swap.id, cancel.id}
+    assert executable(dream_world, journal) == (real, end)
+
+
+def test_a_real_event_remains_available_across_a_dream_replacement(dream_world: World) -> None:
+    lunch = dream_world.events[0]
+    new = replace(lunch, uid="new")
+    create = UpdateCalendar("create", added=(new,))
+    change = UpdateCalendar("change", added=(replace(lunch, title=QUOTE), replace(new, title=QUOTE)))
+    remove = UpdateCalendar("remove", removed=(lunch.uid, new.uid))
+    restore = UpdateCalendar("restore", added=(replace(new, title=QUOTE),))
+    cancel = UpdateCalendar("cancel", removed=(new.uid,))
+    journal = Journal((create, change, remove, restore, cancel))
+    assert executable(dream_world, journal) == (create, remove)
 
 
 @pytest.mark.parametrize("filler", ["@", "a", "a."])

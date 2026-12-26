@@ -10,6 +10,11 @@ class OutgoingFile:
     content_type: str
     content: bytes
 
+    def __post_init__(self) -> None:
+        if "/" in self.filename:
+            raise ValueError(f"Expected a single filename, got {self.filename!r}")
+        check_path(self.filename)
+
     @property
     def sha1(self) -> str:
         return sha1(self.content, usedforsecurity=False).hexdigest()
@@ -64,6 +69,12 @@ class UpdateCalendar:
     id: str
     added: tuple[CalendarEvent, ...] = ()
     removed: tuple[str, ...] = ()
+
+    def changes(self) -> dict[str, CalendarEvent | None]:
+        """Return the last change to each UID. Removals precede additions."""
+        changes: dict[str, CalendarEvent | None] = {uid: None for uid in self.removed}
+        changes.update((event.uid, event) for event in self.added)
+        return changes
 
 
 type Effect = SendEmail | ReplyEmail | CreateFolder | UploadFile | UpdateCalendar

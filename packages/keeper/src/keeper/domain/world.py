@@ -24,8 +24,15 @@ def bare_address(address: str) -> str:
 
 
 def check_path(path: str) -> None:
-    if not path or re.match(r"/|[A-Za-z]:/", path) or "\\" in path or ".." in path.split("/"):
-        raise ValueError(f"Expected a relative path, got {path!r}")
+    parts = path.split("/")
+    if (
+        re.match(r"[A-Za-z]:/", path)
+        or "\\" in path
+        or not path.isprintable()
+        or any(ord(char) > 0xFFFF for char in path)
+        or any(part in {"", ".", ".."} or part != part.strip() for part in parts)
+    ):
+        raise ValueError(f"Expected a relative Box path, got {path!r}")
 
 
 def _require_aware(moment: datetime) -> None:

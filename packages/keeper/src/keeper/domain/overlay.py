@@ -3,7 +3,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from hashlib import sha1
 
-from keeper.domain.effects import CreateFolder, Effect, Journal, ReplyEmail, SendEmail, UploadFile
+from keeper.domain.effects import CreateFolder, Effect, Journal, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.text import shares_words
 from keeper.domain.world import Attachment, Message, Origin, StoredFile, World
 
@@ -15,7 +15,7 @@ def _decoded(content: bytes) -> Iterator[str]:
         return
 
 
-def _effect_texts(effect: Effect) -> Iterator[str]:
+def effect_texts(effect: Effect) -> Iterator[str]:
     if isinstance(effect, (SendEmail, ReplyEmail)):
         yield effect.subject
         yield effect.text
@@ -61,14 +61,58 @@ def is_dream_only(effect: Effect, world: World) -> bool:
     if isinstance(effect, (SendEmail, ReplyEmail)) and any(_recipient_from_dream(a, world, dreams) for a in effect.to):
         return True
     return any(
-        shares_words(output, source)
-        for output in _effect_texts(effect)
+        shares_words(source, output)
+        for output in effect_texts(effect)
         for message in dreams
         for source in (message.subject, message.text)
     )
 
 
-def _outgoing_message(effect: SendEmail | ReplyEmail, messages: tuple[Message, ...], world: World) -> Message:
+def dream_only(world: World, journal: Journal) -> frozenset[str]:
+    if not any(m.origin == Origin.DREAM for m in world.messages):
+        return frozenset()
+
+    dropped: set[str] = set()
+    dream_messages: set[str] = set()
+    dream_folders: set[str] = set()
+    dream_events: set[str] = set()
+    real_messages = {m.id for m in world.messages if m.origin == Origin.REAL}
+    real_folders = {path.casefold() for path in world.folders}
+    real_events = {event.uid for event in world.events}
+    for effect in journal.effects:
+        marked = is_dream_only(effect, world)
+        if isinstance(effect, (SendEmail, ReplyEmail)):
+            marked = marked or (isinstance(effect, ReplyEmail) and effect.message_id in dream_messages)
+            if marked and effect.id not in real_messages:
+                dream_messages.add(effect.id)
+        elif isinstance(effect, (CreateFolder, UploadFile)):
+            path = effect.path.casefold()
+            marked = marked or any(path.startswith(folder + "/") for folder in dream_folders)
+            if isinstance(effect, CreateFolder):
+                if not marked:
+                    real_folders.add(path)
+                    dream_folders.discard(path)
+                elif path not in real_folders:
+                    dream_folders.add(path)
+        elif isinstance(effect, UpdateCalendar):
+            marked = marked or not dream_events.isdisjoint(effect.removed)
+            added = {event.uid for event in effect.added}
+            dream_events.difference_update(effect.removed)
+            if marked:
+                # A dropped replacement leaves an existing executable UID available.
+                dream_events.update(added - real_events)
+            else:
+                real_events.difference_update(effect.removed)
+                real_events.update(added)
+                dream_events.difference_update(added)
+        if marked:
+            dropped.add(effect.id)
+    return frozenset(dropped)
+
+
+def _outgoing_message(
+    effect: SendEmail | ReplyEmail, messages: tuple[Message, ...], world: World, origin: Origin
+) -> Message:
     thread_id = effect.id
     if isinstance(effect, ReplyEmail):
         parent = next((m for m in reversed(messages) if m.id == effect.message_id), None)
@@ -87,27 +131,31 @@ def _outgoing_message(effect: SendEmail | ReplyEmail, messages: tuple[Message, .
             Attachment(f"{effect.id}:{i}", f.filename, f.content_type, f.sha1, len(f.content))
             for i, f in enumerate(effect.files, start=1)
         ),
-        origin=Origin.DREAM if is_dream_only(effect, world) else Origin.REAL,
+        origin=origin,
     )
 
 
 def overlay(world: World, journal: Journal) -> World:
     if not journal.effects:
         return world
+    dropped = dream_only(world, journal)
     messages = world.messages
-    files = {f.path: f for f in world.files}
-    folders = dict.fromkeys(world.folders)
+    files = {f.path.casefold(): f for f in world.files}
+    folders = {path.casefold(): path for path in world.folders}
     events = {e.uid: e for e in world.events}
     for effect in journal.effects:
         if isinstance(effect, (SendEmail, ReplyEmail)):
-            messages += (_outgoing_message(effect, messages, world),)
+            origin = Origin.DREAM if effect.id in dropped else Origin.REAL
+            messages += (_outgoing_message(effect, messages, world, origin),)
         elif isinstance(effect, CreateFolder):
-            folders[effect.path] = None
+            folders.setdefault(effect.path.casefold(), effect.path)
         elif isinstance(effect, UploadFile):
-            previous = files.get(effect.path)
+            path = effect.path.casefold()
+            previous = files.get(path)
             storage_id = previous.id if previous is not None else effect.id
+            stored_path = previous.path if previous is not None else effect.path
             digest = sha1(effect.content, usedforsecurity=False).hexdigest()
-            files[effect.path] = StoredFile(storage_id, effect.path, digest, len(effect.content))
+            files[path] = StoredFile(storage_id, stored_path, digest, len(effect.content))
         else:
             for uid in effect.removed:
                 if uid not in events:
@@ -115,5 +163,9 @@ def overlay(world: World, journal: Journal) -> World:
                 del events[uid]
             events.update((event.uid, event) for event in effect.added)
     return replace(
-        world, messages=messages, files=tuple(files.values()), folders=tuple(folders), events=tuple(events.values())
+        world,
+        messages=messages,
+        files=tuple(files.values()),
+        folders=tuple(folders.values()),
+        events=tuple(events.values()),
     )

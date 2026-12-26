@@ -139,6 +139,47 @@ def test_effects_and_world_values_require_relative_slash_paths(world: World, pat
         replace(world, folders=(path,))
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        ".",
+        "..",
+        " lead",
+        "trail\u00a0",
+        "in\x00side",
+        "in\x7fside",
+        "in\x85side",
+        "in\u200bside",
+        "\U0001f600",
+        r"a\b",
+    ],
+)
+def test_box_rejects_invalid_parts_in_paths_and_outgoing_filenames(name: str) -> None:
+    with pytest.raises(ValueError, match="path"):
+        CreateFolder("folder", f"Trips/{name}/plans")
+    with pytest.raises(ValueError, match="path"):
+        UploadFile("file", f"Trips/{name}", b"")
+    with pytest.raises(ValueError, match=r"path|name"):
+        OutgoingFile(name, "text/plain", b"")
+
+
+def test_outgoing_filename_is_a_single_printable_bmp_name() -> None:
+    name = "Über den See 计划.txt"
+    assert UploadFile("file", f"Trips/{name}", b"").path.endswith(name)
+    assert OutgoingFile(name, "text/plain", b"").filename == name
+    with pytest.raises(ValueError, match="name"):
+        OutgoingFile(f"Trips/{name}", "text/plain", b"")
+
+
+def test_overlay_uses_box_path_identity_for_an_overwrite(world: World) -> None:
+    first = world.files[0]
+    journal = Journal((CreateFolder("folder", "INBOX"), UploadFile("new", first.path.upper(), b"abc")))
+    result = overlay(world, journal)
+    assert result.folders == world.folders
+    assert result.files == (replace(first, sha1="a9993e364706816aba3e25717850c26c9cd0d89d", size=3), world.files[1])
+
+
 def test_domain_addresses_are_bare(world: World) -> None:
     display = "Sam <sam@work.example>"
     with pytest.raises(ValueError, match="address"):

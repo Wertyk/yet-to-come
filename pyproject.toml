@@ -1,0 +1,94 @@
+[dependency-groups]
+dev = [
+    "import-linter>=2.18",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+]
+
+[tool.uv]
+prerelease = "disallow"
+
+[tool.uv.workspace]
+members = ["packages/contract", "packages/keeper", "packages/ghost"]
+
+[tool.uv.sources]
+ytc-contract = { workspace = true }
+
+[tool.ruff]
+line-length = 120
+target-version = "py315"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC", "S", "PT", "TID", "DTZ", "T20", "ANN"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]
+
+[tool.ty.src]
+include = ["packages/contract/src", "packages/keeper/src", "packages/ghost/src", "tests"]
+
+[tool.ty.environment]
+python-version = "3.15"
+root = ["packages/contract/src", "packages/keeper/src", "packages/ghost/src"]
+
+[tool.ty.analysis]
+strict-generic-narrowing = true
+
+# ty 1.5 accepts calls to unannotated functions. Ruff ANN requires annotations on workspace definitions.
+[tool.ty.rules]
+call-to-function-with-unknown-signature = "error"
+invalid-argument-type = "error"
+missing-type-argument = "error"
+unsound-assignment = "error"
+unsound-return = "error"
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.importlinter]
+root_packages = ["keeper", "ghost", "ytc_contract"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Keeper and ghost layers point inward"
+type = "layers"
+containers = ["keeper", "ghost"]
+layers = ["bootstrap", "adapters", "application", "domain"]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "Keeper and ghost are independent"
+type = "independence"
+modules = ["keeper", "ghost"]
+
+[[tool.importlinter.contracts]]
+name = "The shared contract is independent of both services"
+type = "forbidden"
+source_modules = ["ytc_contract"]
+forbidden_modules = ["keeper", "ghost"]
+
+[[tool.importlinter.contracts]]
+name = "Domains are independent of the protocol and frameworks"
+type = "forbidden"
+source_modules = ["keeper.domain", "ghost.domain"]
+forbidden_modules = ["ytc_contract", "pydantic", "fastapi", "starlette", "uvicorn", "httpx", "aiosqlite", "icalendar"]
+
+[[tool.importlinter.contracts]]
+name = "Applications use ports for external I/O"
+type = "forbidden"
+source_modules = ["keeper.application", "ghost.application"]
+forbidden_modules = ["fastapi", "starlette", "uvicorn", "httpx", "aiosqlite", "icalendar", "sqlite3", "subprocess"]
+
+[tool.pytest]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib", "-p", "no:cacheprovider"]
+strict_markers = true
+strict_config = true
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["error"]

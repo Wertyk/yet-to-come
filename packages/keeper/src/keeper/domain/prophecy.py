@@ -144,6 +144,7 @@ def _same_event(expected: CalendarEvent | None, found: CalendarEvent | None) -> 
         return expected is found
     return (
         expected.title == found.title
+        and expected.all_day == found.all_day
         and expected.start.astimezone(UTC) == found.start.astimezone(UTC)
         and expected.end.astimezone(UTC) == found.end.astimezone(UTC)
     )

@@ -99,6 +99,7 @@ class CalendarEvent:
     title: str
     start: datetime
     end: datetime
+    all_day: bool = False
 
     def __post_init__(self) -> None:
         _require_aware(self.start)
@@ -146,7 +147,7 @@ class World:
             "files": sorted((path_key(f.path), f.sha1, f.size) for f in self.files),
             "folders": sorted(path_key(path) for path in self.folders),
             "events": sorted(
-                (e.uid, e.title, e.start.astimezone(UTC).isoformat(), e.end.astimezone(UTC).isoformat())
+                (e.uid, e.title, e.start.astimezone(UTC).isoformat(), e.end.astimezone(UTC).isoformat(), e.all_day)
                 for e in self.events
             ),
         }

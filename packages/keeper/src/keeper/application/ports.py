@@ -73,10 +73,17 @@ class Clock(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class Line:
+    kind: Literal["read", "effect", "refused", "computer", "thought"]
+    text: str
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Event:
     kind: str
     ghost: Ghost | None = None
-    line: str = ""
+    line: Line | None = None
     effect_id: str | None = None
     outcome: Outcome | None = None
 
@@ -105,7 +112,7 @@ class Future:
     executable: tuple[Effect, ...]
     verdict: Verdict
     summary: str
-    lines: tuple[str, ...]
+    lines: tuple[Line, ...]
     fingerprint: str
     predictions: tuple[Prediction, ...]
     seed_events: tuple[CalendarEvent, ...]

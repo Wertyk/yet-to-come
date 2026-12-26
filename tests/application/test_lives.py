@@ -11,7 +11,7 @@ from keeper.application.load_world import LoadWorld
 from keeper.application.ports import FileReader, FileWriter, LanguageModel, MailboxWriter
 from keeper.application.verify_prophecy import VerifyProphecy
 from keeper.domain.world import CalendarEvent
-from ytc_contract.messages import Failed, Finished, ModelCall
+from ytc_contract.messages import Failed, Finished, ModelCall, ToolInvocation
 from ytc_contract.tools import TOOL_ARGUMENTS
 
 from tests.application.fakes import FAMILY, GHOSTS, NOW, Desk, tool
@@ -133,8 +133,8 @@ async def test_effect_and_model_budgets(desk: Desk) -> None:
     run = await desk.dream(calls)
     assert desk.model.calls == 14
     replies = desk.fleet.replies["present"]
-    assert len(replies) == 15
-    assert "finish" in replies[-1].text.lower()
+    assert len(replies) == 14
+    assert desk.fleet.trace["present"][-1] == "next 14"
     assert run.future("present").status == "failed"
     assert run.future("past").status == "finished"
     assert len(run.future("past").effects) == 12
@@ -154,18 +154,47 @@ async def test_unavailable_model_is_retried_once(desk: Desk, failures: int, stat
     assert run.future("future").status == status
 
 
-@pytest.mark.parametrize(("fail_at", "status"), [(1, "finished"), (14, "failed")])
-async def test_a_model_retry_fits_inside_the_fourteen_provider_calls(desk: Desk, fail_at: int, status: str) -> None:
+@pytest.mark.parametrize("fail_at", [1, 14])
+async def test_fourteen_answers_even_if_a_provider_call_fails(desk: Desk, fail_at: int) -> None:
     desk.model.fail_on_calls.add(fail_at)
     desk.fleet.scripts["future"] = [
-        *(ModelCall(seq=i, messages=[], tools=[]) for i in range(1, 16)),
-        Finished(seq=16, summary="Finished with the available answers."),
+        *(ModelCall(seq=i, messages=[], tools=[]) for i in range(1, 15)),
+        Finished(seq=15, summary="Finished with fourteen answers."),
     ]
     run = await desk.dream()
-    assert desk.model.calls == 14
-    assert run.future("future").status == status
-    if status == "finished":
-        assert "finish" in desk.fleet.replies["future"][-1].text.lower()
+    assert desk.model.calls == 15
+    assert len(desk.fleet.replies["future"]) == 14
+    assert all(r.text == "Look at the inbox." for r in desk.fleet.replies["future"])
+    assert run.future("future").status == "finished"
+
+
+async def test_model_and_tool_activity_reaches_the_page(desk: Desk) -> None:
+    desk.model.answer = (
+        "t" * 301,
+        [
+            ToolInvocation(id="a", name="run", arguments={"command": "x" * 2001}),
+            ToolInvocation(id="b", name="list_files", arguments={}),
+            ToolInvocation(id="c", name="run", arguments={"command": "pwd"}),
+        ],
+    )
+    desk.model.fail_on_calls.add(1)
+    desk.fleet.scripts["future"] = [
+        ModelCall(seq=1, messages=[], tools=[]),
+        tool(2, "list_files"),
+        tool(3, "read_file", path="absent"),
+        tool(4, "create_folder", path="Menu"),
+        Finished(seq=5, summary="Done."),
+    ]
+    run = await desk.dream()
+    events = [e for _, e in desk.sink.events if e.ghost == "future"]
+    assert [e.kind for e in events[:2]] == ["ghost.thinking", "ghost.thinking"]
+    assert all(e.line is None for e in events[:2])
+    lines = run.future("future").lines
+    assert [e.line for e in events if e.kind in {"ghost.step", "ghost.effect"}] == list(lines)
+    assert [line.kind for line in lines] == ["thought", "computer", "computer", "read", "refused", "effect"]
+    assert lines[0].text == "t" * 300
+    assert lines[1].text == lines[2].text == "Ran a command on its own computer"
+    assert [line.detail for line in lines[1:3]] == ["x" * 2000, "pwd"]
 
 
 @pytest.mark.parametrize("cancel", [True, False])

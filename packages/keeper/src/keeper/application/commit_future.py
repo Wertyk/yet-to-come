@@ -16,6 +16,7 @@ from keeper.application.ports import (
     FileReader,
     FileWriter,
     Future,
+    Line,
     MailboxReader,
     MailboxWriter,
     Run,
@@ -30,8 +31,8 @@ from keeper.domain.prophecy import label_of
 from keeper.domain.world import CalendarEvent, path_key
 
 
-def _calendar_entries(events: tuple[CalendarEvent, ...]) -> list[tuple[str, str, datetime, datetime]]:
-    return sorted((e.uid, e.title, e.start.astimezone(UTC), e.end.astimezone(UTC)) for e in events)
+def _calendar_entries(events: tuple[CalendarEvent, ...]) -> list[tuple[str, str, datetime, datetime, bool]]:
+    return sorted((e.uid, e.title, e.start.astimezone(UTC), e.end.astimezone(UTC), e.all_day) for e in events)
 
 
 class CommitFuture:
@@ -135,7 +136,7 @@ class CommitFuture:
 
     async def _record(self, run_id: str, ghost: Ghost, step: Step) -> None:
         await self.repository.save_step(run_id, step)
-        await self.events.publish(run_id, Event("commit.step", ghost, step.status, step.effect_id))
+        await self.events.publish(run_id, Event("commit.step", ghost, Line("effect", step.status), step.effect_id))
 
     async def _attempt(self, run_id: str, ghost: Ghost, step: Step, write: Callable[[], Awaitable[object]]) -> Step:
         step = replace(step, status="attempted", attempts=step.attempts + 1)

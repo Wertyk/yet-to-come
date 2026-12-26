@@ -297,3 +297,41 @@ async def test_utc_daily_limits_and_startup_discovery(desk: Desk) -> None:
     assert await desk.repo.dreaming_runs() == (started.id,)
     await desk.repo.finish_run(started.id, "failed")
     await desk.commit(run.id, "past")
+
+
+async def test_closed_future_is_refused_before_the_claim(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    private = "The red envelope belongs in the second drawer upstairs."
+    desk.seed.contents["Private/note"] = private.encode()
+    run = await desk.dream([tool(1, "send_email", to=[FAMILY], subject="Note", text=private)])
+    assert any(flag.kind == "LEAK" and flag.closes for flag in run.future("past").verdict.flags)
+
+    async def unexpected_claim(*args: object) -> bool:
+        pytest.fail("A closed future reached the claim.")
+
+    monkeypatch.setattr(desk.repo, "claim_commit", unexpected_claim)
+    with pytest.raises(FutureClosed):
+        await desk.commit(run.id, "past")
+    assert not desk.repo.choices
+    assert not desk.faults.calls
+
+
+async def test_restart_does_not_go_on_after_an_unknown_step(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = await desk.dream([send(), send(2)])
+    desk.faults.script["send"].append("before")
+
+    async def power_loss(run_id: str) -> None:
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(desk.repo, "finish_writes", power_loss)
+        with pytest.raises(asyncio.CancelledError):
+            await desk.commit(run.id, "past")
+    interrupted = desk.repo.runs[run.id].claimed()
+    assert interrupted.phase == "writing"
+    assert [s.status for s in interrupted.steps] == ["unknown", "pending"]
+    result = await desk.commit_with(desk.allowed).resume(run.id)
+    assert result.steps == interrupted.steps
+    assert desk.trace.count("run1-past-1 unknown 1") == 1
+    assert desk.faults.calls == ["send"]
+    assert result.outcomes
+    assert [o.came_true for o in result.outcomes] == [False, False, True]

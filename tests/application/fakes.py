@@ -125,7 +125,7 @@ class MemoryMail:
 
     async def sent_since(self, moment: datetime) -> Sequence[SentMessage]:
         self.trace.append("sent_since " + moment.isoformat())
-        return tuple(letter for stamp, letter in self.sent if stamp >= moment)
+        return tuple(letter for stamp, letter in self.sent if stamp > moment)
 
 
 class MemoryMailWriter:
@@ -321,13 +321,14 @@ class MemorySink:
 class ScriptedModel:
     def __init__(self) -> None:
         self.calls = 0
+        self.answer = ("Look at the inbox.", [ToolInvocation(id="c1", name="list_messages", arguments={})])
         self.fail_on_calls: set[int] = set()
 
     async def chat(self, messages: list[ChatMessage], tools: list[ToolSpec]) -> tuple[str, list[ToolInvocation]]:
         self.calls += 1
         if self.calls in self.fail_on_calls:
             raise ModelUnavailable
-        return "Look at the inbox.", [ToolInvocation(id="c1", name="list_messages", arguments={})]
+        return self.answer
 
 
 class ScriptedFleet:

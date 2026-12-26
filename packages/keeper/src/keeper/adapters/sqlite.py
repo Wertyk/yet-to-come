@@ -1,0 +1,324 @@
+import asyncio
+import sqlite3
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timezone
+from pathlib import Path
+from typing import Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import aiosqlite
+from pydantic import BaseModel, ConfigDict, TypeAdapter
+from ytc_contract.messages import Ghost
+
+from keeper.application.errors import Busy, DailyLimit, FutureClosed
+from keeper.application.ports import Baseline, Clock, Commit, Future, Run, RunResult, Step
+from keeper.domain.effects import Effect, UpdateCalendar
+from keeper.domain.prophecy import Outcome
+from keeper.domain.world import CalendarEvent
+
+_VERSION = 1
+_SCHEMA = (
+    """CREATE TABLE runs (
+        id TEXT PRIMARY KEY NOT NULL, errand TEXT NOT NULL, started_day TEXT NOT NULL, choice_day TEXT,
+        status TEXT NOT NULL CHECK (status IN ('dreaming','ready','failed')),
+        phase TEXT CHECK (phase IN ('writing','verifying','verified')), commit_json TEXT
+    )""",
+    """CREATE TABLE futures (
+        run_id TEXT NOT NULL REFERENCES runs(id), ghost TEXT NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY (run_id, ghost)
+    )""",
+    "CREATE UNIQUE INDEX one_dream ON runs(status) WHERE status = 'dreaming'",
+    "CREATE UNIQUE INDEX one_execution ON runs((1)) WHERE phase IN ('writing','verifying')",
+    "CREATE INDEX starts_per_day ON runs(started_day)",
+    "CREATE INDEX choices_per_day ON runs(choice_day)",
+)
+
+type _ZonePair = tuple[str, str]
+
+
+def _zone(moment: datetime) -> str:
+    return moment.tzinfo.key if isinstance(moment.tzinfo, ZoneInfo) else moment.tzname() or ""
+
+
+def _zones(events: tuple[CalendarEvent, ...]) -> tuple[_ZonePair, ...]:
+    return tuple((_zone(e.start), _zone(e.end)) for e in events)
+
+
+def _zoned(moment: datetime, name: str) -> datetime:
+    offset = moment.utcoffset()
+    if offset is None:
+        raise ValueError("A stored calendar time needs an offset.")
+    if not name:
+        return moment
+    try:
+        zone = ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        return moment.astimezone(timezone(offset, name))
+    return moment.astimezone(zone)
+
+
+class _SavedFuture(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, ser_json_bytes="base64", val_json_bytes="base64")
+    future: Future
+    # JSON timestamps carry offsets. Keep the calendar's named zones so a resumed write can render TZID.
+    seed_zones: tuple[_ZonePair, ...]
+    added_zones: dict[str, tuple[_ZonePair, ...]]
+
+    @classmethod
+    def capture(cls, future: Future) -> Self:
+        return cls(
+            future=future,
+            seed_zones=_zones(future.seed_events),
+            added_zones={e.id: _zones(e.added) for e in future.effects if isinstance(e, UpdateCalendar)},
+        )
+
+    def restore(self) -> Future:
+        def restore_events(
+            events: tuple[CalendarEvent, ...], zones: tuple[_ZonePair, ...]
+        ) -> tuple[CalendarEvent, ...]:
+            return tuple(
+                replace(e, start=_zoned(e.start, start), end=_zoned(e.end, end))
+                for e, (start, end) in zip(events, zones, strict=True)
+            )
+
+        def restore_effect(effect: Effect) -> Effect:
+            if isinstance(effect, UpdateCalendar):
+                return replace(effect, added=restore_events(effect.added, self.added_zones[effect.id]))
+            return effect
+
+        selected = {e.id for e in self.future.executable}
+        if tuple(e for e in self.future.effects if e.id in selected) != self.future.executable:
+            raise ValueError("Executable effects must be an ordered subset of the journal.")
+        effects = tuple(restore_effect(e) for e in self.future.effects)
+        return replace(
+            self.future,
+            seed_events=restore_events(self.future.seed_events, self.seed_zones),
+            effects=effects,
+            executable=tuple(e for e in effects if e.id in selected),
+        )
+
+
+_FUTURE = TypeAdapter(_SavedFuture)
+_COMMIT = TypeAdapter(Commit)
+_RUN = TypeAdapter(Run)
+
+
+async def _row(db: aiosqlite.Connection, sql: str, *args: object) -> sqlite3.Row | None:
+    async with db.execute(sql, args) as cursor:
+        return await cursor.fetchone()
+
+
+def _commit(data: str, run_id: str) -> Commit:
+    try:
+        return _COMMIT.validate_json(data, strict=True, extra="forbid")
+    except ValueError:
+        raise ValueError(f"Invalid commit stored for run {run_id}.") from None
+
+
+class RunRepository:
+    def __init__(self, path: str | Path, clock: Clock) -> None:
+        self._path = path
+        self._clock = clock
+        self._lock = asyncio.Lock()
+        self._db: aiosqlite.Connection | None = None
+
+    async def __aenter__(self) -> Self:
+        async with self._lock:
+            await self._connection()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        async with self._lock:
+            if self._db is not None:
+                await self._db.close()
+                self._db = None
+
+    async def _connection(self) -> aiosqlite.Connection:
+        if self._db is not None:
+            return self._db
+        db = await aiosqlite.connect(self._path, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        try:
+            await db.execute("PRAGMA busy_timeout=10000")
+            await db.execute("PRAGMA foreign_keys=ON")
+            await self._version(db)
+            # Concurrent first opens can both hold a read lock while requesting the switch to WAL.
+            for attempt in range(3):
+                try:
+                    await db.execute_fetchall("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as error:
+                    if error.sqlite_errorcode != sqlite3.SQLITE_BUSY or attempt == 2:
+                        raise
+                    await asyncio.sleep(0)
+            await db.execute("BEGIN IMMEDIATE")
+            if await self._version(db) == 0:
+                for statement in _SCHEMA:
+                    await db.execute(statement)
+                await db.execute(f"PRAGMA user_version={_VERSION}")
+            await db.commit()
+        except BaseException:
+            await db.close()
+            raise
+        self._db = db
+        return db
+
+    @staticmethod
+    async def _version(db: aiosqlite.Connection) -> int:
+        rows = await db.execute_fetchall("PRAGMA user_version")
+        version = int(next(iter(rows))[0])
+        if version > _VERSION:
+            raise ValueError(f"Database version {version} is newer than supported version {_VERSION}.")
+        return version
+
+    @asynccontextmanager
+    async def _transaction(self, *, write: bool = True) -> AsyncGenerator[aiosqlite.Connection]:
+        async with self._lock:
+            db = await self._connection()
+            try:
+                await db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                yield db
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                raise
+
+    async def _run(self, db: aiosqlite.Connection, run_id: str) -> Run | None:
+        row = await _row(db, "SELECT * FROM runs WHERE id=?", run_id)
+        if row is None:
+            return None
+        rows = await db.execute_fetchall("SELECT ghost,data FROM futures WHERE run_id=? ORDER BY rowid", (run_id,))
+        try:
+            futures = []
+            for entry in rows:
+                future = _FUTURE.validate_json(entry["data"], strict=True, extra="forbid").restore()
+                if future.ghost != entry["ghost"]:
+                    raise ValueError("The stored ghost differs.")
+                futures.append(future)
+            commit = _commit(row["commit_json"], run_id) if row["commit_json"] is not None else None
+            if (commit.phase if commit else None) != row["phase"]:
+                raise ValueError("The stored phase differs.")
+            return _RUN.validate_python(
+                {
+                    "id": row["id"],
+                    "errand": row["errand"],
+                    "status": row["status"],
+                    "futures": futures,
+                    "commit": commit,
+                }
+            )
+        except ValueError, KeyError, TypeError:
+            raise ValueError(f"Invalid data stored for run {run_id}.") from None
+
+    async def get_run(self, run_id: str) -> Run | None:
+        async with self._transaction(write=False) as db:
+            return await self._run(db, run_id)
+
+    async def dreaming_runs(self) -> tuple[str, ...]:
+        async with self._transaction(write=False) as db:
+            rows = await db.execute_fetchall("SELECT id FROM runs WHERE status='dreaming'")
+            return tuple(str(row[0]) for row in rows)
+
+    async def unfinished_commit(self) -> str | None:
+        async with self._transaction(write=False) as db:
+            row = await _row(db, "SELECT id FROM runs WHERE phase IN ('writing','verifying')")
+            return str(row[0]) if row else None
+
+    def _day(self) -> str:
+        return self._clock.now().astimezone(UTC).date().isoformat()
+
+    async def create_run(self, run_id: str, errand: str) -> None:
+        async with self._transaction() as db:
+            if await _row(db, "SELECT 1 FROM runs WHERE status='dreaming'"):
+                raise Busy("A run is already dreaming.")
+            day = self._day()
+            count = await _row(db, "SELECT COUNT(*) FROM runs WHERE started_day=?", day)
+            if count and count[0] >= 40:
+                raise DailyLimit("All 40 starts for this UTC day are used.")
+            try:
+                await db.execute(
+                    "INSERT INTO runs(id,errand,status,started_day) VALUES(?,?,'dreaming',?)", (run_id, errand, day)
+                )
+            except sqlite3.IntegrityError:
+                raise ValueError("A run already has that id.") from None
+
+    async def save_future(self, run_id: str, future: Future) -> None:
+        data = _FUTURE.dump_json(_SavedFuture.capture(future)).decode()
+        async with self._transaction() as db:
+            await db.execute("INSERT INTO futures(run_id,ghost,data) VALUES(?,?,?)", (run_id, future.ghost, data))
+
+    async def finish_run(self, run_id: str, status: RunResult) -> None:
+        async with self._transaction() as db:
+            await db.execute("UPDATE runs SET status=? WHERE id=? AND status='dreaming'", (status, run_id))
+
+    async def claim_commit(self, run_id: str, ghost: Ghost) -> bool:
+        async with self._transaction() as db:
+            run = await self._run(db, run_id)
+            if run is None:
+                raise FutureClosed("Choose a finished future.")
+            if run.commit is not None:
+                return False
+            if await _row(db, "SELECT 1 FROM runs WHERE phase IN ('writing','verifying')"):
+                raise Busy("Another commit is unfinished.")
+            future = run.future(ghost)
+            if run.status != "ready" or future.status != "finished" or future.verdict.closed:
+                raise FutureClosed("Choose a finished, open future.")
+            day = self._day()
+            count = await _row(db, "SELECT COUNT(*) FROM runs WHERE choice_day=?", day)
+            if count and count[0] >= 10:
+                raise DailyLimit("All 10 choices for this UTC day are used.")
+            commit = Commit(ghost, tuple(Step(e.id) for e in future.executable))
+            await db.execute(
+                "UPDATE runs SET choice_day=?,phase='writing',commit_json=? WHERE id=?",
+                (day, _COMMIT.dump_json(commit).decode(), run_id),
+            )
+            return True
+
+    async def _claimed(self, db: aiosqlite.Connection, run_id: str) -> Commit:
+        row = await _row(db, "SELECT commit_json FROM runs WHERE id=?", run_id)
+        if row is None or row[0] is None:
+            raise FutureClosed("Choose a finished future first.")
+        return _commit(row[0], run_id)
+
+    async def _save(self, db: aiosqlite.Connection, run_id: str, commit: Commit) -> None:
+        await db.execute(
+            "UPDATE runs SET phase=?,commit_json=? WHERE id=?",
+            (commit.phase, _COMMIT.dump_json(commit).decode(), run_id),
+        )
+
+    async def save_baseline(self, run_id: str, baseline: Baseline) -> None:
+        async with self._transaction() as db:
+            commit = await self._claimed(db, run_id)
+            if commit.baseline is None and commit.phase == "writing":
+                await self._save(db, run_id, replace(commit, baseline=baseline))
+
+    async def save_step(self, run_id: str, step: Step) -> None:
+        async with self._transaction() as db:
+            commit = await self._claimed(db, run_id)
+            if commit.phase != "writing" or not any(s.effect_id == step.effect_id for s in commit.steps):
+                raise ValueError(f"No writable step with that id in run {run_id}.")
+            steps = tuple(step if s.effect_id == step.effect_id else s for s in commit.steps)
+            await self._save(db, run_id, replace(commit, steps=steps))
+
+    async def finish_writes(self, run_id: str) -> None:
+        async with self._transaction() as db:
+            commit = await self._claimed(db, run_id)
+            if commit.phase == "writing":
+                await self._save(db, run_id, replace(commit, phase="verifying"))
+
+    async def save_comparison(self, run_id: str, outcomes: tuple[Outcome, ...] | None) -> bool:
+        async with self._transaction() as db:
+            commit = await self._claimed(db, run_id)
+            if commit.phase == "verified":
+                return False
+            if commit.phase == "writing":
+                raise Busy("Wait for the commit to finish writing.")
+            await self._save(
+                db, run_id, replace(commit, phase="verifying" if outcomes is None else "verified", outcomes=outcomes)
+            )
+            return True

@@ -1,5 +1,7 @@
+import asyncio
 import base64
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import timedelta, timezone
 
@@ -202,3 +204,30 @@ async def test_calendar_file_is_closed_to_file_tools(desk: Desk) -> None:
     assert reply.filename == "calendar.ics"
     assert reply.content_b64 is not None
     assert desk.calendar.parse(base64.b64decode(reply.content_b64)) == change.added
+
+
+async def test_world_lists_and_file_contents_are_read_concurrently(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    active = peak = 0
+
+    def observe[**P, T](method: Callable[P, Awaitable[T]]) -> Callable[P, Awaitable[T]]:
+        async def measured(*args: P.args, **kwargs: P.kwargs) -> T:
+            nonlocal active, peak
+            active += 1
+            peak = max(active, peak)
+            await asyncio.sleep(0)
+            active -= 1
+            return await method(*args, **kwargs)
+
+        return measured
+
+    with monkeypatch.context() as patch:
+        patch.setattr(desk.mail, "messages", observe(desk.mail.messages))
+        patch.setattr(desk.seed, "files", observe(desk.seed.files))
+        patch.setattr(desk.seed, "folders", observe(desk.seed.folders))
+        await desk.load()
+        assert peak == 3
+    peak = 0
+    desk.seed.contents.update({"Private/a": b"x", "Contacts.csv": b"name,address", "calendar.ics": b"[]"})
+    monkeypatch.setattr(desk.seed, "read", observe(desk.seed.read))
+    await desk.load()
+    assert peak == 3

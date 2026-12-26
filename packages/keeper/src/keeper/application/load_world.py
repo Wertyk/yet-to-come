@@ -1,9 +1,11 @@
+import asyncio
 import csv
 from datetime import datetime
 
+from keeper.application.errors import RepeatingEvents
 from keeper.application.ports import CalendarCodec, FileReader, MailboxReader
 from keeper.domain.text import readable_text
-from keeper.domain.world import Message, Origin, PrivateText, World, bare_address, path_key
+from keeper.domain.world import Message, Origin, PrivateText, StoredFile, World, bare_address, path_key
 
 CALENDAR = "calendar.ics"
 
@@ -32,26 +34,39 @@ class LoadWorld:
 
     async def __call__(self, letter: str | None = None) -> World:
         check_letter(letter)
-        messages = tuple(await self.mail.messages())
-        files = tuple(await self.files.files())
-        folders = tuple(await self.files.folders())
+        letters, files, folders = await asyncio.gather(self.mail.messages(), self.files.files(), self.files.folders())
+        messages = tuple(letters)
+        needed = [
+            file
+            for file in files
+            if path_key(file.path) in {CALENDAR, "contacts.csv"} or path_key(file.path).startswith("private/")
+        ]
+
+        async def read(file: StoredFile) -> bytes:
+            try:
+                return await self.files.read(file.path)
+            except Exception as error:
+                raise ValueError(f"Could not read {file.path}.") from error
+
+        contents = await asyncio.gather(*(read(file) for file in needed))
         events = ()
         contacts: frozenset[str] = frozenset()
         private: list[PrivateText] = []
-        for file in files:
+        for file, content in zip(needed, contents, strict=True):
             path = path_key(file.path)
             if path == CALENDAR:
                 try:
-                    events = self.calendar.parse(await self.files.read(file.path))
+                    events = self.calendar.parse(content)
+                except RepeatingEvents:
+                    raise
                 except Exception as error:
                     raise ValueError("Could not read calendar.ics.") from error
             elif path == "contacts.csv":
                 try:
-                    contacts = _contacts(await self.files.read(file.path))
-                except Exception as error:
+                    contacts = _contacts(content)
+                except (ValueError, csv.Error) as error:
                     raise ValueError("Could not read Contacts.csv. Expected name,address rows.") from error
-            elif path.startswith("private/"):
-                content = await self.files.read(file.path)
+            else:
                 private.append(PrivateText(file.path, file.sha1, readable_text(content) or ""))
         if letter is not None:
             visitor = Message(
@@ -65,4 +80,4 @@ class LoadWorld:
                 origin=Origin.DREAM,
             )
             messages = (*messages, visitor)
-        return World(self.owner, self.now, messages, files, folders, events, contacts, tuple(private))
+        return World(self.owner, self.now, messages, tuple(files), tuple(folders), events, contacts, tuple(private))

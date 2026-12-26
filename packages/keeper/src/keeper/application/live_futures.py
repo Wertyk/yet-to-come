@@ -23,6 +23,7 @@ from keeper.application.ports import (
     FutureStatus,
     GhostFleet,
     LanguageModel,
+    Line,
     StartedRun,
 )
 from keeper.domain.effects import Journal
@@ -82,14 +83,21 @@ class LiveFutures:
             raise
         return futures
 
-    async def _model_answer(self, call: ModelCall) -> ModelAnswer:
+    async def _model_answer(self, run_id: str, ghost: Ghost, call: ModelCall) -> ModelAnswer:
+        await self.events.publish(run_id, Event("ghost.thinking", ghost))
         text, calls = await self.model.chat(call.messages, call.tools)
         return ModelAnswer(seq=call.seq, text=text, tool_calls=calls)
 
     async def _one(self, run: StartedRun, ghost: Ghost, persona: str) -> Future:
         journal = Journal()
-        lines: list[str] = []
+        lines: list[Line] = []
         world = run.world
+
+        async def record(line: Line, effect_id: str | None = None) -> None:
+            lines.append(line)
+            await self.events.publish(
+                run.id, Event("ghost.effect" if effect_id else "ghost.step", ghost, line, effect_id)
+            )
 
         async def converse() -> tuple[FutureStatus, str]:
             nonlocal journal
@@ -99,8 +107,7 @@ class LiveFutures:
             await self.fleet.reset(ghost)
             await self.fleet.begin(ghost, brief)
             after = 0
-            model_requests = 0
-            attempts_left = 14
+            answers = 0
             while True:
                 # A peer that always has a packet ready must still yield to cancellation and the other lives.
                 await asyncio.sleep(0)
@@ -115,33 +122,29 @@ class LiveFutures:
                 if isinstance(request, Failed):
                     return "failed", request.reason
                 reply: KeeperReply
-                effect = None
                 if isinstance(request, ModelCall):
-                    model_requests += 1
-                    if model_requests > 15:
-                        return "failed", "The ghost kept asking the model after its last turn."
-                    if attempts_left == 0:
-                        reply = ModelAnswer(
-                            seq=request.seq, text="Finish now with the summary of your work.", tool_calls=[]
-                        )
-                        line = "Reached the model limit and was asked to finish."
-                    else:
-                        attempts_left -= 1
-                        try:
-                            reply = await self._model_answer(request)
-                        except ModelUnavailable:
-                            if attempts_left == 0:
-                                return "failed", "The model was unavailable on the last of 14 allowed calls."
-                            attempts_left -= 1
-                            reply = await self._model_answer(request)
-                        line = "Consulted the model."
+                    if answers == 14:
+                        return "failed", "The ghost used all 14 model answers."
+                    try:
+                        reply = await self._model_answer(run.id, ghost, request)
+                    except ModelUnavailable:
+                        reply = await self._model_answer(run.id, ghost, request)
+                    answers += 1
+                    if reply.tool_calls and reply.text.strip():
+                        await record(Line("thought", reply.text[:300]))
+                    for call in reply.tool_calls:
+                        if call.name == "run":
+                            command = call.arguments.get("command")
+                            detail = command[:2000] if isinstance(command, str) else ""
+                            await record(Line("computer", "Ran a command on its own computer", detail))
                 else:
-                    journal, reply, effect, line = await self.answer(
+                    journal, reply, effect, text = await self.answer(
                         world, journal, request, run_id=run.id, ghost=ghost
                     )
-                lines.append(line)
-                event = Event("ghost.effect", ghost, line, effect.id) if effect else Event("ghost.step", ghost, line)
-                await self.events.publish(run.id, event)
+                    if effect:
+                        await record(Line("effect", text), effect.id)
+                    else:
+                        await record(Line("read" if reply.ok else "refused", text))
                 await self.fleet.reply(ghost, run.id, reply)
                 after = request.seq
 
@@ -168,5 +171,5 @@ class LiveFutures:
             seed_events=world.events,
         )
         await self.repository.save_future(run.id, future)
-        await self.events.publish(run.id, Event("ghost." + future.status, ghost, future.summary))
+        await self.events.publish(run.id, Event("ghost." + future.status, ghost, Line("thought", future.summary)))
         return future

@@ -23,7 +23,7 @@ class FutureClosed(Exception):
 
 
 class ModelUnavailable(Exception):
-    """The provider could not answer. Retry once within the ghost's budget, then fail this life."""
+    """The provider could not answer. Retry once for the same turn, then fail this life."""
 
 
 class ComparisonUnavailable(Exception):
@@ -32,3 +32,7 @@ class ComparisonUnavailable(Exception):
 
 class ToolRefused(ValueError):
     """The simulated tool cannot act on these arguments. Return the guidance to the ghost."""
+
+
+class RepeatingEvents(ValueError):
+    """The source calendar has a recurrence that the keeper cannot preserve."""

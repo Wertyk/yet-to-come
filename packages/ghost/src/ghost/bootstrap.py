@@ -57,10 +57,20 @@ def create_app(root: Path, *, poll_timeout: float = 20, command_timeout: float =
     return server(start, poll_timeout)
 
 
-def main() -> None:
+def local_app() -> FastAPI:
     root = Path(os.environ.get("GHOST_HOME", str(Path(gettempdir()) / "ytc-ghost")))
-    app = create_app(root)
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("GHOST_PORT", "8080")), workers=1)  # noqa: S104
+    return create_app(root)
+
+
+def main() -> None:
+    app = local_app()
+    host = os.environ.get("GHOST_HOST", "0.0.0.0") if os.environ.get("GHOST_SEALED") == "1" else "127.0.0.1"  # noqa: S104
+    uvicorn.run(
+        app,
+        host=host,
+        port=int(os.environ.get("GHOST_PORT", "8080")),
+        workers=1,
+    )
 
 
 if __name__ == "__main__":

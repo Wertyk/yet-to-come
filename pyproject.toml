@@ -28,9 +28,10 @@ ban-relative-imports = "all"
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["S101"]
+"scripts/rehearse.py" = ["T201"]
 
 [tool.ty.src]
-include = ["packages/contract/src", "packages/keeper/src", "packages/ghost/src", "tests"]
+include = ["packages/contract/src", "packages/keeper/src", "packages/ghost/src", "tests","scripts"]
 
 [tool.ty.environment]
 python-version = "3.15"
@@ -86,6 +87,7 @@ forbidden_modules = ["fastapi", "starlette", "uvicorn", "httpx", "aiosqlite", "i
 
 [tool.pytest]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = ["--import-mode=importlib", "-p", "no:cacheprovider"]
 strict_markers = true
 strict_config = true

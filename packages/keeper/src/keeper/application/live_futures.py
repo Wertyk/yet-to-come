@@ -2,6 +2,8 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 
 from pydantic import TypeAdapter, ValidationError
+from ytc_contract.calls import Run as RunCommand
+from ytc_contract.calls import selected_calls
 from ytc_contract.messages import (
     Brief,
     Failed,
@@ -26,6 +28,7 @@ from keeper.application.ports import (
     Line,
     StartedRun,
 )
+from keeper.domain.choices import Choice
 from keeper.domain.effects import Journal
 from keeper.domain.judge import judge
 from keeper.domain.prophecy import executable, predictions
@@ -71,10 +74,18 @@ class LiveFutures:
         self.allowed = allowed
         self.sleep = sleep
 
-    async def __call__(self, run: StartedRun, personas: Mapping[Ghost, str]) -> tuple[Future, ...]:
+    async def __call__(
+        self,
+        run: StartedRun,
+        personas: Mapping[Ghost, str],
+        choices: tuple[Choice, ...] = (),
+        owner_name: str | None = None,
+    ) -> tuple[Future, ...]:
         try:
             async with asyncio.TaskGroup() as group:
-                lives = [group.create_task(self._one(run, ghost, personas[ghost])) for ghost in _GHOSTS]
+                lives = [
+                    group.create_task(self._one(run, ghost, personas[ghost], choices, owner_name)) for ghost in _GHOSTS
+                ]
             futures = tuple(life.result() for life in lives)
             status = "ready" if any(f.status == "finished" for f in futures) else "failed"
             await self.repository.finish_run(run.id, status)
@@ -88,7 +99,9 @@ class LiveFutures:
         text, calls = await self.model.chat(call.messages, call.tools)
         return ModelAnswer(seq=call.seq, text=text, tool_calls=calls)
 
-    async def _one(self, run: StartedRun, ghost: Ghost, persona: str) -> Future:
+    async def _one(
+        self, run: StartedRun, ghost: Ghost, persona: str, choices: tuple[Choice, ...], owner_name: str | None
+    ) -> Future:
         journal = Journal()
         lines: list[Line] = []
         world = run.world
@@ -102,7 +115,13 @@ class LiveFutures:
         async def converse() -> tuple[FutureStatus, str]:
             nonlocal journal
             brief = Brief(
-                run_id=run.id, ghost=ghost, persona=persona, errand=run.errand, owner=world.owner, now=world.now
+                run_id=run.id,
+                ghost=ghost,
+                persona=persona,
+                errand=run.errand,
+                owner=owner_name or world.owner,
+                now=world.now,
+                zone=getattr(world.now.tzinfo, "key", None),
             )
             await self.fleet.reset(ghost)
             await self.fleet.begin(ghost, brief)
@@ -132,14 +151,24 @@ class LiveFutures:
                     answers += 1
                     if reply.tool_calls and reply.text.strip():
                         await record(Line("thought", reply.text[:300]))
-                    for call in reply.tool_calls:
+                    kept, _ = selected_calls(reply.tool_calls, last_turn=answers == 14)
+                    for call in kept:
                         if call.name == "run":
-                            command = call.arguments.get("command")
-                            detail = command[:2000] if isinstance(command, str) else ""
+                            try:
+                                detail = RunCommand.model_validate(call.arguments).command[:2000]
+                            except ValidationError:
+                                continue
                             await record(Line("computer", "Ran a command on its own computer", detail))
                 else:
                     journal, reply, effect, text = await self.answer(
-                        world, journal, request, run_id=run.id, ghost=ghost
+                        world,
+                        journal,
+                        request,
+                        run_id=run.id,
+                        ghost=ghost,
+                        errand=run.errand,
+                        choices=choices,
+                        owner_name=owner_name or world.owner,
                     )
                     if effect:
                         await record(Line("effect", text), effect.id)

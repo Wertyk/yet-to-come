@@ -5,6 +5,7 @@ from mimetypes import types_map
 from posixpath import basename, splitext
 
 from pydantic import TypeAdapter, ValidationError
+from ytc_contract.calls import selected_calls
 from ytc_contract.messages import (
     CHAT_BYTES,
     FILE_BYTES,
@@ -13,7 +14,6 @@ from ytc_contract.messages import (
     Failed,
     Finished,
     JsonObject,
-    ModelAnswer,
     ToolInvocation,
     ToolResult,
     WireModel,
@@ -23,14 +23,13 @@ from ytc_contract.tools import ReadFile, SaveAttachment
 from ghost.application import tools
 from ghost.application.ports import Disk, Keeper, Shell, ToolRefused
 from ghost.application.prompt import system_prompt
-from ghost.domain.loop import CALLS_PER_ANSWER, RESULT_LIMIT, Batch, Call, End, Life, Message, preview
+from ghost.domain.loop import RESULT_LIMIT, Batch, Call, End, Life, Message, preview
 
 _JSON = TypeAdapter(JsonObject)
 type Use = Callable[[str, JsonObject], Awaitable[ToolResult]]
 
 
-def _calls(answer: ModelAnswer) -> tuple[Call, ...]:
-    kept = answer.tool_calls[:CALLS_PER_ANSWER]
+def _calls(kept: list[ToolInvocation]) -> tuple[Call, ...]:
     # Half a chat message leaves room for 20,000 characters even if every character needs JSON escaping.
     reference_bytes = sum(len(c.model_dump_json(exclude={"arguments"}).encode()) for c in kept)
     compact = reference_bytes > CHAT_BYTES // 2
@@ -41,7 +40,7 @@ def _calls(answer: ModelAnswer) -> tuple[Call, ...]:
             c.name if c.name and (not compact or c.name in tools.ARGUMENTS) else "(unknown)",
             _JSON.dump_json(c.arguments).decode(),
         )
-        for i, c in enumerate(answer.tool_calls, 1)
+        for i, c in enumerate(kept, 1)
     )
 
 
@@ -104,7 +103,8 @@ class Live:
                     offered = [t for t in tools.TOOLS if state.remaining > 1 or t.name == "finish"]
                     reply = await self.keeper.ask_model([_message(m) for m in state.question()], offered)
                     seq = reply.seq + 1
-                    state = state.answer(reply.text, _calls(reply))
+                    kept, dropped = selected_calls(reply.tool_calls, last_turn=state.remaining == 1)
+                    state = state.answer(reply.text, _calls(kept), dropped)
             if state.kind == "finished":
                 return Finished(seq=seq, summary=state.text)
             return Failed(seq=seq, reason=state.text)
@@ -184,5 +184,5 @@ class Live:
                 raise ToolRefused("The keeper returned unreadable file data.") from error
             with _access("Saving the downloaded file"):
                 path = self.disk.save(reply.filename, data)
-            return f"Saved {path} ({len(data)} bytes)."
+            return f"Saved {path} ({len(data)} bytes).\n{reply.text}"
         return reply.text

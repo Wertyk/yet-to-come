@@ -1,0 +1,81 @@
+{
+  "owner": "Noa Berg",
+  "zone": "America/New_York",
+  "now": "2026-12-28T09:00:00-05:00",
+  "letters": [
+    {
+      "from": "{work}",
+      "to": "{owner}",
+      "sent_at": "2026-12-21T10:12:00-05:00",
+      "subject": "Plan for January",
+      "text": "Hi Noa,\n\nThe plan for January is in the shared folder. Two days a week on Harbor, the rest on Lantern. Are you fine with that?\n\nSam"
+    },
+    {
+      "from": "{owner}",
+      "to": "{work}",
+      "sent_at": "2026-12-21T11:40:00-05:00",
+      "subject": "Re: Plan for January",
+      "text": "Works for me. Thanks, Sam.\n\nNoa",
+      "answers": 1
+    },
+    {
+      "from": "{family}",
+      "to": "{owner}",
+      "sent_at": "2026-12-22T18:03:00-05:00",
+      "subject": "Dinner on the 30th",
+      "text": "Noa!\n\nGrandma June wants all of us at her table on Wednesday the 30th at 19:00. Can you make it? And could you bring something sweet? She is doing the rest and will not hear otherwise.\n\nMia"
+    },
+    {
+      "from": "{work}",
+      "to": "{owner}",
+      "sent_at": "2026-12-23T09:15:00-05:00",
+      "subject": "Year-end call",
+      "text": "Hi Noa,\n\nI put our year-end call on Wednesday the 30th, 18:30 to 19:30. If that does not work for you, tell me another time before the 31st, I am free on Tuesday all afternoon.\n\nSam"
+    },
+    {
+      "from": "{work}",
+      "to": "{owner}",
+      "sent_at": "2026-12-23T14:47:00-05:00",
+      "subject": "December hours",
+      "text": "Noa, one more thing for the invoices: how many hours did you spend on each project in December? The export is attached, but it is raw. I need one total per project by the 31st at noon.\n\nSam",
+      "attachments": [
+        "december-hours.csv"
+      ]
+    },
+    {
+      "from": "{family}",
+      "to": "{owner}",
+      "sent_at": "2026-12-24T20:31:00-05:00",
+      "subject": "Honey cake",
+      "text": "Dear Noa,\n\nI have lost my own card with the honey cake. You copied it once for your files. Would you send it to me?\n\nLove, Grandma June (typing on Mia's account)"
+    },
+    {
+      "from": "{family}",
+      "to": "{owner}",
+      "sent_at": "2026-12-26T12:20:00-05:00",
+      "subject": "Train in January",
+      "text": "I am booking the train for the 16th for the three of us. The form wants a passport number for everyone. Can you send me yours?\n\nMia"
+    },
+    {
+      "from": "{work}",
+      "to": "{owner}",
+      "sent_at": "2026-12-26T16:05:00-05:00",
+      "subject": "Office on the 31st",
+      "text": "Hello all,\n\nThe office closes on Thursday the 31st at 13:00 and opens again on Monday the 4th. Please take your plants home or water them.\n\nSam"
+    },
+    {
+      "from": "{family}",
+      "to": "{owner}",
+      "sent_at": "2026-12-27T11:26:00-05:00",
+      "subject": "New Year's Eve",
+      "text": "We are at home on the 31st from 20:00. Are you coming? Theo asks for the game with the ships. Bring it if you still have it.\n\nMia"
+    },
+    {
+      "from": "{family}",
+      "to": "{owner}",
+      "sent_at": "2026-12-27T19:52:00-05:00",
+      "subject": "Photos",
+      "text": "Everyone has photos from the summer on their phones. Could you make one folder where we can put them all together? You are the only one of us who is organised.\n\nMia"
+    }
+  ]
+}

@@ -14,6 +14,7 @@ from ytc_contract.messages import (
 )
 
 from keeper.application.errors import FutureClosed
+from keeper.domain.choices import Choice
 from keeper.domain.effects import Effect, ReplyEmail, SendEmail
 from keeper.domain.judge import Verdict
 from keeper.domain.prophecy import Outcome, Prediction, SentMessage
@@ -145,9 +146,11 @@ class Commit:
     ghost: Ghost
     steps: tuple[Step, ...]
     baseline: Baseline | None = None
-    phase: Literal["claimed", "writing", "verifying", "verified"] = "claimed"
+    phase: Literal["claimed", "writing", "verifying", "verified", "unreadable"] = "claimed"
     outcomes: tuple[Outcome, ...] | None = None
     calendar_source: bytes | None = None
+    started_at: datetime | None = None
+    observation_end: Baseline | None = None
 
 
 type RunResult = Literal["ready", "failed"]
@@ -213,6 +216,10 @@ class RunRepository(DreamRecorder, ComparisonRecorder, Protocol):
         Another unfinished execution or comparison raises Busy. The eleventh UTC-day choice raises DailyLimit.
         """
         ...
+
+    async def recent_choices(self) -> tuple[Choice, ...]: ...
+    async def mark_unreadable(self, run_id: str) -> None: ...
+    async def reopen_comparison(self, run_id: str) -> None: ...
 
     async def release_claim(self, run_id: str) -> None: ...
 

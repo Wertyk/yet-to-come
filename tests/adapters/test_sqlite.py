@@ -222,7 +222,7 @@ async def test_attempts_compare_the_previous_step_inside_the_transaction(
             previous = attempted
 
 
-async def test_startup_releases_a_preflight_claim(tmp_path: Path, clock: ManualClock, future: Future) -> None:
+async def test_startup_preserves_a_preflight_claim(tmp_path: Path, clock: ManualClock, future: Future) -> None:
     path = tmp_path / "runs.db"
     async with RunRepository(path, clock) as repo:
         await ready(repo, "run", future)
@@ -231,8 +231,8 @@ async def test_startup_releases_a_preflight_claim(tmp_path: Path, clock: ManualC
         assert run
         assert run.claimed().phase == "claimed"
     async with RunRepository(path, clock) as repo:
-        assert await repo.unfinished_commit() is None
-        assert await repo.claim_commit("run", "past")
+        assert await repo.unfinished_commit() == "run"
+        assert not await repo.claim_commit("run", "past")
 
 
 async def test_dead_keeper_releases_the_database_lock(tmp_path: Path, clock: ManualClock) -> None:
@@ -294,3 +294,22 @@ async def test_previous_schema_preserves_choices_and_their_futures(
         assert await migrated.unfinished_commit() == "run"
     with closing(sqlite3.connect(path)) as db:
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+async def test_released_claim_does_not_count_as_a_choice_of_the_day(clock: ManualClock, future: Future) -> None:
+    async with RunRepository(":memory:", clock, daily_choices=1) as repo:
+        await ready(repo, "a", future)
+        await ready(repo, "b", future)
+        await repo.claim_commit("a", "past")
+        await repo.release_claim("a")
+        assert await repo.claim_commit("b", "past")
+        assert not await repo.recent_choices()
+
+
+async def test_database_keeps_demo_choices_out_of_a_connected_world(tmp_path: Path, clock: ManualClock) -> None:
+    path = tmp_path / "runs.sqlite"
+    async with RunRepository(path, clock) as demo:
+        await demo.bind_world("demo")
+    async with RunRepository(path, clock) as connected:
+        with pytest.raises(ValueError, match="another world"):
+            await connected.bind_world("connected")

@@ -24,6 +24,7 @@ from keeper.application.load_world import LoadWorld
 from keeper.application.ports import Baseline, Commit, Event, Future, Run, RunResult, Step
 from keeper.application.start_run import StartRun
 from keeper.application.verify_prophecy import VerifyProphecy
+from keeper.domain.choices import Choice, choice_from_future
 from keeper.domain.effects import ReplyEmail, SendEmail
 from keeper.domain.prophecy import Outcome, SentMessage
 from keeper.domain.world import Attachment, CalendarEvent, Message, StoredFile, path_key
@@ -262,7 +263,9 @@ class MemoryRepository:
         return tuple(r.id for r in self.runs.values() if r.status == "dreaming")
 
     async def unfinished_commit(self) -> str | None:
-        return next((r.id for r in self.runs.values() if r.commit and r.commit.phase != "verified"), None)
+        return next(
+            (r.id for r in self.runs.values() if r.commit and r.commit.phase not in {"verified", "unreadable"}), None
+        )
 
     async def create_run(self, run_id: str, errand: str) -> None:
         if await self.dreaming_runs():
@@ -303,6 +306,19 @@ class MemoryRepository:
     def _save(self, run_id: str, commit: Commit) -> None:
         self.runs[run_id] = replace(self.runs[run_id], commit=commit)
 
+    async def recent_choices(self) -> tuple[Choice, ...]:
+        return tuple(
+            choice_from_future(r.future(r.commit.ghost)) for r in self.runs.values() if r.commit and r.commit.baseline
+        )[-10:]
+
+    async def mark_unreadable(self, run_id: str) -> None:
+        self._save(run_id, replace(self.runs[run_id].claimed(), phase="unreadable"))
+
+    async def reopen_comparison(self, run_id: str) -> None:
+        if await self.unfinished_commit():
+            raise Busy
+        self._save(run_id, replace(self.runs[run_id].claimed(), phase="verifying", started_at=self.clock.now()))
+
     async def release_claim(self, run_id: str) -> None:
         run = self.runs[run_id]
         if run.claimed().phase == "claimed":
@@ -314,6 +330,10 @@ class MemoryRepository:
         if commit.baseline is None:
             self._save(run_id, replace(commit, phase="writing", baseline=baseline, calendar_source=calendar_source))
             self.trace.append("baseline")
+            for previous in self.runs.values():
+                earlier = previous.commit
+                if earlier and earlier.phase == "unreadable" and earlier.observation_end is None:
+                    self._save(previous.id, replace(earlier, observation_end=baseline))
 
     async def save_step(self, run_id: str, step: Step, expected: Step) -> bool:
         commit = self.runs[run_id].claimed()
@@ -459,8 +479,10 @@ class Desk:
             allowed,
         )
 
-    async def dream(self, calls: Sequence[ToolCall] = (), letter: str | None = None) -> Run:
-        started = await self.start("Sort out dinner.", letter)
+    async def dream(
+        self, calls: Sequence[ToolCall] = (), letter: str | None = None, *, errand: str = "Sort out dinner."
+    ) -> Run:
+        started = await self.start(errand, letter)
         self.fleet.scripts["past"] = [*calls, Finished(seq=len(calls) + 1, summary="Dinner is settled.")]
         await self.live(started, self.personas)
         return self.repo.runs[started.id]

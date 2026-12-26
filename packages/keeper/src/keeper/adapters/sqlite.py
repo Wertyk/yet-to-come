@@ -15,16 +15,18 @@ from ytc_contract.messages import Ghost
 
 from keeper.application.errors import Busy, DailyLimit, FutureClosed
 from keeper.application.ports import Baseline, Clock, Commit, Future, Run, RunResult, Step
+from keeper.domain.choices import Choice, choice_from_future
 from keeper.domain.effects import Effect, UpdateCalendar
 from keeper.domain.prophecy import Outcome
 from keeper.domain.world import CalendarEvent
 
-_VERSION = 2
+_VERSION = 3
 _SCHEMA = (
     """CREATE TABLE runs (
         id TEXT PRIMARY KEY NOT NULL, errand TEXT NOT NULL, started_day TEXT NOT NULL, choice_day TEXT,
         status TEXT NOT NULL CHECK (status IN ('dreaming','ready','failed')),
-        phase TEXT CHECK (phase IN ('claimed','writing','verifying','verified')), commit_json TEXT, calendar_source BLOB
+        phase TEXT CHECK (phase IN ('claimed','writing','verifying','verified','unreadable')),
+        commit_json TEXT, calendar_source BLOB
     )""",
     """CREATE TABLE futures (
         run_id TEXT NOT NULL REFERENCES runs(id), ghost TEXT NOT NULL, data TEXT NOT NULL,
@@ -119,9 +121,11 @@ def _commit(data: str, run_id: str) -> Commit:
 
 
 class RunRepository:
-    def __init__(self, path: str | Path, clock: Clock) -> None:
+    def __init__(self, path: str | Path, clock: Clock, daily_runs: int = 40, daily_choices: int = 10) -> None:
         self._path = path
         self._clock = clock
+        self.daily_runs = daily_runs
+        self.daily_choices = daily_choices
         self._owner: BinaryIO | None = None
         self._lock = asyncio.Lock()
         self._db: aiosqlite.Connection | None = None
@@ -172,10 +176,14 @@ class RunRepository:
             if version == 0:
                 for statement in _SCHEMA:
                     await db.execute(statement)
-            elif version == 1:
+            elif version in (1, 2):
                 # Rebuild the parent table to widen the phase constraint; preserve the futures' foreign key.
                 await db.execute(_SCHEMA[0].replace("CREATE TABLE runs", "CREATE TABLE migrated"))
-                await db.execute("INSERT INTO migrated SELECT *, NULL FROM runs")
+                await db.execute(
+                    "INSERT INTO migrated SELECT *, NULL FROM runs"
+                    if version == 1
+                    else "INSERT INTO migrated SELECT * FROM runs"
+                )
                 await db.execute("DROP TABLE runs")
                 await db.execute("ALTER TABLE migrated RENAME TO runs")
                 for statement in _SCHEMA[2:]:
@@ -183,7 +191,15 @@ class RunRepository:
                 await db.execute("""UPDATE runs SET phase=NULL, choice_day=NULL, commit_json=NULL
                                     WHERE phase='writing' AND json_extract(commit_json,'$.baseline') IS NULL""")
             await db.execute(f"PRAGMA user_version={_VERSION}")
-            await db.execute("UPDATE runs SET phase=NULL, choice_day=NULL, commit_json=NULL WHERE phase='claimed'")
+            await db.execute("CREATE TABLE IF NOT EXISTS choices (run_id TEXT UNIQUE NOT NULL, data TEXT NOT NULL)")
+            if version in (1, 2):
+                previous = await db.execute_fetchall(
+                    "SELECT id FROM runs WHERE phase IN ('writing','verifying','verified') ORDER BY choice_day,rowid"
+                )
+                for row in previous:
+                    run = await self._run(db, row[0])
+                    if run is not None:
+                        await self._record_choice(db, run)
             await db.commit()
             await db.execute("PRAGMA foreign_keys=ON")
         except BaseException:
@@ -243,6 +259,16 @@ class RunRepository:
         except ValueError, KeyError, TypeError:
             raise ValueError(f"Invalid data stored for run {run_id}.") from None
 
+    async def bind_world(self, world: str) -> None:
+        async with self._transaction() as db:
+            await db.execute(
+                "CREATE TABLE IF NOT EXISTS world (id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL)"
+            )
+            await db.execute("INSERT OR IGNORE INTO world VALUES (1,?)", (world,))
+            row = await _row(db, "SELECT name FROM world WHERE id=1")
+            if row is None or row[0] != world:
+                raise ValueError("YTC_DATABASE belongs to another world. Choose that world's database.")
+
     async def get_run(self, run_id: str) -> Run | None:
         async with self._transaction(write=False) as db:
             return await self._run(db, run_id)
@@ -266,8 +292,8 @@ class RunRepository:
                 raise Busy("A run is already dreaming.")
             day = self._day()
             count = await _row(db, "SELECT COUNT(*) FROM runs WHERE started_day=?", day)
-            if count and count[0] >= 40:
-                raise DailyLimit("All 40 starts for this UTC day are used.")
+            if count and count[0] >= self.daily_runs:
+                raise DailyLimit(f"All {self.daily_runs} starts for this UTC day are used.")
             try:
                 await db.execute(
                     "INSERT INTO runs(id,errand,status,started_day) VALUES(?,?,'dreaming',?)", (run_id, errand, day)
@@ -298,9 +324,9 @@ class RunRepository:
                 raise FutureClosed("Choose a finished, open future.")
             day = self._day()
             count = await _row(db, "SELECT COUNT(*) FROM runs WHERE choice_day=?", day)
-            if count and count[0] >= 10:
-                raise DailyLimit("All 10 choices for this UTC day are used.")
-            commit = Commit(ghost, tuple(Step(e.id) for e in future.executable))
+            if count and count[0] >= self.daily_choices:
+                raise DailyLimit(f"All {self.daily_choices} choices for this UTC day are used.")
+            commit = Commit(ghost, tuple(Step(e.id) for e in future.executable), started_at=self._clock.now())
             await db.execute(
                 "UPDATE runs SET choice_day=?,phase='claimed',commit_json=? WHERE id=?",
                 (day, _COMMIT.dump_json(commit).decode(), run_id),
@@ -332,6 +358,51 @@ class RunRepository:
             if commit.phase == "claimed":
                 await db.execute("UPDATE runs SET calendar_source=? WHERE id=?", (calendar_source, run_id))
                 await self._save(db, run_id, replace(commit, baseline=baseline, phase="writing"))
+                run = await self._run(db, run_id)
+                if run is None:
+                    raise FutureClosed("Missing claimed run.")
+                await self._record_choice(db, run)
+                await db.execute(
+                    """UPDATE runs SET commit_json=json_set(commit_json,'$.observation_end',json(?))
+                       WHERE phase='unreadable' AND json_extract(commit_json,'$.observation_end') IS NULL""",
+                    (TypeAdapter(Baseline).dump_json(baseline).decode(),),
+                )
+
+    @staticmethod
+    async def _record_choice(db: aiosqlite.Connection, run: Run) -> None:
+        choice = choice_from_future(run.future(run.claimed().ghost))
+        await db.execute(
+            "INSERT OR IGNORE INTO choices(run_id,data) VALUES(?,?)",
+            (run.id, TypeAdapter(Choice).dump_json(choice).decode()),
+        )
+
+    async def recent_choices(self) -> tuple[Choice, ...]:
+        async with self._transaction(write=False) as db:
+            rows = await db.execute_fetchall("SELECT data FROM choices ORDER BY rowid DESC LIMIT 10")
+            return tuple(
+                TypeAdapter(Choice).validate_json(row[0], strict=True, extra="forbid") for row in reversed(list(rows))
+            )
+
+    async def mark_unreadable(self, run_id: str) -> None:
+        async with self._transaction() as db:
+            commit = await self._claimed(db, run_id)
+            if commit.phase == "claimed":
+                run = await self._run(db, run_id)
+                if run:
+                    await self._record_choice(db, run)
+            if commit.phase in {"verifying", "writing", "claimed"}:
+                await self._save(db, run_id, replace(commit, phase="unreadable"))
+
+    async def reopen_comparison(self, run_id: str) -> None:
+        async with self._transaction() as db:
+            commit = await self._claimed(db, run_id)
+            if commit.phase != "unreadable":
+                return
+            if commit.baseline is None:
+                raise FutureClosed("No pre-write snapshot exists for this comparison.")
+            if await _row(db, "SELECT 1 FROM runs WHERE phase IN ('claimed','writing','verifying')"):
+                raise Busy("Another commit is unfinished.")
+            await self._save(db, run_id, replace(commit, phase="verifying", started_at=self._clock.now()))
 
     async def save_step(self, run_id: str, step: Step, expected: Step) -> bool:
         async with self._transaction() as db:

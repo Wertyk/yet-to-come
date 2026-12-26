@@ -1,4 +1,5 @@
 import json
+import re
 from base64 import b64decode, b64encode
 from datetime import datetime
 
@@ -9,6 +10,7 @@ from ytc_contract.messages import FILE_BYTES, Ghost, ToolCall, ToolResult, WireM
 from keeper.application.errors import ToolRefused
 from keeper.application.load_world import CALENDAR
 from keeper.application.ports import CalendarCodec, FileReader, MailboxReader
+from keeper.domain.choices import Choice
 from keeper.domain.effects import (
     CreateFolder,
     Effect,
@@ -21,7 +23,14 @@ from keeper.domain.effects import (
     reply_subject,
 )
 from keeper.domain.overlay import overlay
+from keeper.domain.text import readable_text
 from keeper.domain.world import CalendarEvent, Message, World, check_path, path_key
+
+_MOVE = re.compile(
+    r"\b(?:(?:mov|remov|reschedul|postpon|delet)(?:e[ds]?|ing)|movements?|removals?|postponements?|deletions?|"
+    r"cancel(?:s|l?ed|l?ing|lations?)?|shift(?:s|ed|ing)?)\b",
+    re.I,
+)
 
 
 def _json(value: object) -> str:
@@ -70,7 +79,13 @@ def _size(size: int) -> None:
 
 def _download(seq: int, name: str, content: bytes, line: str) -> tuple[ToolResult, str]:
     _size(len(content))
-    return ToolResult(seq=seq, ok=True, text=line, filename=name, content_b64=b64encode(content).decode("ascii")), line
+    decoded = readable_text(content)
+    preview = line if decoded is None else line + "\n" + decoded[:4000]
+    if decoded and len(decoded) > 4000:
+        preview += "\n[More text in the saved file.]"
+    return ToolResult(
+        seq=seq, ok=True, text=preview, filename=name, content_b64=b64encode(content).decode("ascii")
+    ), line
 
 
 def _destination(view: World, path: str) -> None:
@@ -105,6 +120,7 @@ def _change(
             args.text,
             _outgoing(args.files),
             parent.quoted_text,
+            to_original_sender={a.casefold() for a in to} == {parent.sender},
         )
         return reply, f"Replied to “{parent.subject}” for {', '.join(reply.to)}."
     if isinstance(args, (tools.CreateFolder, tools.SaveFile)):
@@ -141,6 +157,9 @@ class AnswerGhost:
         *,
         run_id: str,
         ghost: Ghost,
+        errand: str = "",
+        choices: tuple[Choice, ...] = (),
+        owner_name: str = "Noa",
     ) -> tuple[Journal, ToolResult, Effect | None, str]:
         try:
             model = tools.TOOL_ARGUMENTS.get(call.name)
@@ -154,6 +173,13 @@ class AnswerGhost:
                 return journal, reply, None, _line(line)
             if len(journal.effects) >= 12:
                 raise ToolRefused("All 12 effects are used. Read the world or finish with a summary.")
+            history = choices[-10:]
+            if isinstance(args, tools.RemoveEvent) and ghost != "future" and not _MOVE.search(errand):
+                raise ToolRefused(
+                    f"The Ghost of {ghost.title()} never moves or cancels anything. Name the problem in your summary."
+                )
+            if ghost == "past" and history and len(journal.effects) >= max(c.effects for c in history):
+                raise ToolRefused(f"{owner_name.split()[0]} never did more than this in one errand. Finish now.")
             effect_id = f"{run_id}-{ghost}-{len(journal.effects) + 1}"
             effect, line = _change(args, view, len(world.messages), effect_id)
             updated = journal.add(effect)

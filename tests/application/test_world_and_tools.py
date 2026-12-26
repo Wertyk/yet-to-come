@@ -244,3 +244,19 @@ async def test_contact_parse_errors_name_the_row_and_hide_input(desk: Desk) -> N
     assert "row 3" in str(error.value)
     desk.seed.contents["Contacts.csv"] = f"name,address\nMia,Mia <{FAMILY}>".encode()
     assert (await desk.load()).contacts == {FAMILY}
+
+
+@pytest.mark.parametrize("name", ["read_file", "save_attachment"])
+async def test_download_previews_text_and_keeps_all_bytes(desk: Desk, name: str) -> None:
+    content = ("é" * 4000 + "tail").encode()
+    desk.seed.contents["Note"] = content
+    desk.mail.contents["<real-id>", "<real-attachment>"] = content
+    world = await desk.load()
+    call = tool(1, name, path="Note") if name == "read_file" else tool(1, name, message_id="m1", attachment_id="a1")
+    _, reply, _, line = await desk.answer(world, Journal(), call, run_id="run", ghost="future")
+    assert reply.ok
+    assert "é" * 4000 in reply.text
+    assert "tail" not in reply.text
+    assert "More text" in reply.text
+    assert "é" not in line
+    assert base64.b64decode(reply.content_b64 or "") == content

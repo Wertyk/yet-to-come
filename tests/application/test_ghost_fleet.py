@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections import Counter
+from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack
 from pathlib import Path
 
@@ -129,3 +130,21 @@ async def test_fleet_checks_the_size_of_an_untrusted_packet_before_decoding() ->
         fleet = GhostFleet(client, {"past": "http://past.example"}, stop)
         with pytest.raises(ValueError, match="size"):
             await fleet.next("past", "life1", 0)
+
+
+async def test_fleet_rejects_an_oversize_stream_without_a_length() -> None:
+    async def content() -> AsyncIterator[bytes]:
+        yield b" " * (2 * 1024 * 1024)
+        yield b" "
+        pytest.fail("The fleet read beyond its limit.")
+
+    async def packet(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=content())
+
+    async def stop(ghost: Ghost) -> None:
+        pytest.fail("Polling does not stop a ghost.")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(packet)) as client:
+        fleet = GhostFleet(client, {"past": "http://past.example"}, stop)
+        with pytest.raises(ValueError, match="size limit"):
+            await fleet.next("past", "one", 0)

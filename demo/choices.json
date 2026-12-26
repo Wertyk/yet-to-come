@@ -1,0 +1,112 @@
+[
+  {
+    "ghost": "past",
+    "effects": 1,
+    "letters": 1,
+    "replies": 1,
+    "min_words": 15,
+    "max_words": 15,
+    "calendar": 0,
+    "removed": 0,
+    "files": 0
+  },
+  {
+    "ghost": "past",
+    "effects": 1,
+    "letters": 1,
+    "replies": 1,
+    "min_words": 23,
+    "max_words": 23,
+    "calendar": 0,
+    "removed": 0,
+    "files": 0
+  },
+  {
+    "ghost": "past",
+    "effects": 1,
+    "letters": 1,
+    "replies": 1,
+    "min_words": 20,
+    "max_words": 20,
+    "calendar": 0,
+    "removed": 0,
+    "files": 0
+  },
+  {
+    "ghost": "present",
+    "effects": 2,
+    "letters": 1,
+    "replies": 1,
+    "min_words": 19,
+    "max_words": 19,
+    "calendar": 1,
+    "removed": 0,
+    "files": 0
+  },
+  {
+    "ghost": "past",
+    "effects": 1,
+    "letters": 1,
+    "replies": 1,
+    "min_words": 30,
+    "max_words": 30,
+    "calendar": 0,
+    "removed": 0,
+    "files": 0
+  },
+  {
+    "ghost": "past",
+    "effects": 1,
+    "letters": 1,
+    "replies": 1,
+    "min_words": 27,
+    "max_words": 27,
+    "calendar": 0,
+    "removed": 0,
+    "files": 0
+  },
+  {
+    "ghost": "past",
+    "effects": 1,
+    "letters": 1,
+    "replies": 1,
+    "min_words": 25,
+    "max_words": 25,
+    "calendar": 0,
+    "removed": 0,
+    "files": 0
+  },
+  {
+    "ghost": "past",
+    "effects": 1,
+    "letters": 1,
+    "replies": 1,
+    "min_words": 17,
+    "max_words": 17,
+    "calendar": 0,
+    "removed": 0,
+    "files": 0
+  },
+  {
+    "ghost": "past",
+    "effects": 1,
+    "letters": 1,
+    "replies": 1,
+    "min_words": 21,
+    "max_words": 21,
+    "calendar": 0,
+    "removed": 0,
+    "files": 0
+  },
+  {
+    "ghost": "past",
+    "effects": 1,
+    "letters": 1,
+    "replies": 1,
+    "min_words": 24,
+    "max_words": 24,
+    "calendar": 0,
+    "removed": 0,
+    "files": 0
+  }
+]

@@ -1,6 +1,7 @@
 from typing import Annotated, Self
 
-from pydantic import AfterValidator, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
+from ytc_contract.calls import Finish, Run
 from ytc_contract.messages import ToolSpec, WireModel
 from ytc_contract.tools import TOOL_ARGUMENTS, LetterText, Recipients, Title
 
@@ -36,14 +37,6 @@ class SaveFile(WireModel):
         if (self.text is None) == (self.local_file is None):
             raise ValueError("Supply exactly one of text and local_file.")
         return self
-
-
-class Run(WireModel):
-    command: Annotated[str, Field(min_length=1)]
-
-
-class Finish(WireModel):
-    summary: Annotated[str, AfterValidator(str.strip), Field(min_length=1, pattern=r"\S")]
 
 
 ARGUMENTS: dict[str, type[WireModel]] = {

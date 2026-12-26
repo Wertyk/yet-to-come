@@ -2,7 +2,6 @@ from dataclasses import dataclass, replace
 from typing import Literal, Self
 
 MODEL_TURNS = 14
-CALLS_PER_ANSWER = 7
 RESULT_LIMIT = 20_000
 SUMMARY_LIMIT = 2_000
 
@@ -52,14 +51,10 @@ class Life:
             return (*self.messages, Message("user", "This is your last turn. Call finish with your summary."))
         return self.messages
 
-    def answer(self, text: str, calls: tuple[Call, ...]) -> Life | Batch | End:
+    def answer(self, text: str, calls: tuple[Call, ...], dropped: int = 0) -> Life | Batch | End:
         remaining = self.remaining - 1
-        selected = calls[:CALLS_PER_ANSWER]
-        dropped = len(calls) - len(selected)
-        if remaining == 0:
-            selected = tuple(call for call in selected if call.name == "finish")
-        if selected:
-            return Batch(replace(self, remaining=remaining, previous=None), text, selected, dropped)
+        if calls:
+            return Batch(replace(self, remaining=remaining, previous=None), text, calls, dropped)
         if remaining == 0:
             return _out_of_steps(text)
 

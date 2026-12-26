@@ -36,6 +36,7 @@ class Brief(WireModel):
     errand: Errand
     owner: str
     now: AwareDatetime
+    zone: Annotated[str, Field(max_length=128)] | None = None
 
 
 class ToolInvocation(WireModel):

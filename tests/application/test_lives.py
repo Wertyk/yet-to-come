@@ -81,7 +81,7 @@ async def test_nothing_is_written_before_a_choice(desk: Desk) -> None:
         tool(12, "remove_event", uid="lunch"),
     ]
     assert {c.name for c in calls} == TOOL_ARGUMENTS.keys()
-    run = await desk.dream(calls)
+    run = await desk.dream(calls, errand="Sort out dinner and cancel lunch.")
     assert len(run.futures) == 3
     assert run.status == "ready"
     assert all(r.kind == "tool" and r.ok for r in desk.fleet.replies["past"])
@@ -230,3 +230,15 @@ async def test_visitor_letter_never_reaches_storage_of_another_run(desk: Desk) -
     assert letter not in repr(desk.fleet.briefs)
     assert not desk.faults.calls
     assert all(not files.contents for files in desk.folders.values())
+
+
+async def test_command_lines_match_the_calls_the_ghost_accepts(desk: Desk) -> None:
+    run = ToolInvocation(id="run", name="run", arguments={"command": "pwd"})
+    finish = ToolInvocation(id="done", name="finish", arguments={"summary": "Done."})
+    desk.model.answer = ("", [run, finish, run])
+    desk.fleet.scripts["future"] = [ModelCall(seq=1, messages=[], tools=[]), Finished(seq=2, summary="Done.")]
+    first = await desk.dream()
+    assert [line.detail for line in first.future("future").lines] == ["pwd"]
+    desk.model.answer = ("", [ToolInvocation(id=str(i), name="list_files", arguments={}) for i in range(7)] + [run])
+    second = await desk.dream()
+    assert not second.future("future").lines

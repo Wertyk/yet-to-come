@@ -77,7 +77,7 @@ class VerifyProphecy:
             raise Busy("Wait for the commit to finish writing.")
         effects = run.future(commit.ghost).executable
         try:
-            seen = await self._observe(run_id, effects, commit.baseline)
+            seen = await self._observe(run_id, effects, commit.baseline, commit.observation_end)
         except Exception:
             if await self.repository.save_comparison(run_id, None):
                 raise ComparisonUnavailable("The observation is unfinished. Retry the comparison.") from None
@@ -94,10 +94,17 @@ class VerifyProphecy:
             raise ComparisonUnavailable("Read the stored comparison again.")
         return stored.commit.outcomes
 
-    async def _observe(self, run_id: str, effects: tuple[Effect, ...], baseline: Baseline) -> Observation:
+    async def _observe(
+        self, run_id: str, effects: tuple[Effect, ...], baseline: Baseline, observation_end: Baseline | None
+    ) -> Observation:
         labels = {label_of(e.id) for e in effects if isinstance(e, (SendEmail, ReplyEmail))}
         found = await find_sent_letters(self.mail, labels, 20, self.clock, self.sleep, baseline.ids, baseline.since)
         recent = await self.mail.sent_since(baseline.since, baseline.ids)
+        if observation_end is not None:
+            # A later commit took this service snapshot before writing. Its letters belong to a different comparison.
+            later = await self.mail.sent_since(observation_end.since, observation_end.ids)
+            later_ids = {m.id for m in later}
+            recent = tuple(m for m in recent if m.id not in later_ids or m.label in labels)
         by_id = {m.id: m for m in recent}
         by_id.update((m.id, m) for m in found.values())
         sent = tuple(m for mid, m in by_id.items() if mid not in baseline.ids)

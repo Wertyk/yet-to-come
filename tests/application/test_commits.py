@@ -103,6 +103,7 @@ async def test_calendar_recovery_uses_the_claimed_seed_and_only_the_executable_p
             tool(3, "remove_event", uid="seed"),
         ],
         title,
+        errand="Sort out dinner and cancel lunch.",
     )
     desk.faults.script["put calendar.ics"].append("crash")
     with pytest.raises(asyncio.CancelledError):
@@ -262,7 +263,7 @@ async def test_predictions_shown_before_equal_those_compared_after(desk: Desk) -
 
 async def test_rejected_removal_with_a_missing_run_calendar_is_not_verified(desk: Desk) -> None:
     desk.seed.contents["calendar.ics"] = desk.calendar.render((CalendarEvent("lunch", "Lunch", NOW, NOW),))
-    run = await desk.dream([tool(1, "remove_event", uid="lunch")])
+    run = await desk.dream([tool(1, "remove_event", uid="lunch")], errand="Cancel lunch.")
     desk.faults.script["put calendar.ics"].append("reject")
     commit = await desk.commit(run.id, "past")
     assert commit.outcomes

@@ -4,18 +4,18 @@ from urllib.parse import quote
 
 import httpx
 from pydantic import TypeAdapter
-from ytc_contract.messages import CHAT_BYTES, Brief, Ghost, GhostRequest, KeeperReply, WireModel
+from ytc_contract.messages import Brief, Ghost, GhostRequest, KeeperReply, WireModel
 
 _REQUEST = TypeAdapter(GhostRequest)
 # A full transcript plus its tool schemas, default fields and JSON envelope.
-_PACKET_LIMIT = 120 * CHAT_BYTES + 2 * 1024 * 1024
+_PACKET_LIMIT = 2 * 1024 * 1024
 
 
 async def _packet(response: httpx.Response) -> GhostRequest:
     if int(response.headers.get("Content-Length", "0")) > _PACKET_LIMIT:
         raise ValueError("The ghost packet exceeds the size limit.")
     data = bytearray()
-    async for chunk in response.aiter_bytes(chunk_size=65536):
+    async for chunk in response.aiter_bytes():
         if len(data) + len(chunk) > _PACKET_LIMIT:
             raise ValueError("The ghost packet exceeds the size limit.")
         data.extend(chunk)

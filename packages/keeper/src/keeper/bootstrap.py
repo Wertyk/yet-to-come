@@ -1,1 +1,173 @@
-"""Wire the keeper's adapters to its application use cases."""
+import asyncio
+import secrets
+from collections.abc import AsyncGenerator, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import UTC, datetime
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
+
+import aiosqlite
+import httpx
+from pydantic import AwareDatetime, TypeAdapter
+from ytc_contract.messages import Ghost
+
+from keeper.adapters import agentmail, box, ollama
+from keeper.adapters.demo import Demo
+from keeper.adapters.gateway import Gateway
+from keeper.adapters.ghosts import GhostFleet
+from keeper.adapters.ics import CalendarCodec
+from keeper.adapters.settings import Settings
+from keeper.adapters.sqlite import RunRepository
+from keeper.application import ports
+from keeper.application.answer_ghost import AnswerGhost
+from keeper.application.commit_future import CommitFuture
+from keeper.application.driver import Driver
+from keeper.application.live_futures import LiveFutures
+from keeper.application.load_world import LoadWorld
+from keeper.application.start_run import StartRun
+from keeper.application.verify_prophecy import VerifyProphecy
+from keeper.domain.choices import Choice
+
+
+class Clock:
+    def now(self) -> datetime:
+        return datetime.now(UTC)
+
+
+class SilentSink:
+    async def publish(self, run_id: str, event: ports.Event) -> None:
+        pass
+
+
+@asynccontextmanager
+async def keeper(
+    settings: Settings, *, events: ports.EventSink | None = None, model: ports.LanguageModel | None = None
+) -> AsyncGenerator[Driver]:
+    async with AsyncExitStack() as stack:
+
+        def gateway(url: str) -> Gateway:
+            service = Gateway(url)
+            stack.push_async_callback(service.aclose)
+            return service
+
+        def connector(provider: str, identifier: str) -> str:
+            return f"{settings.gateway_url.rstrip('/')}/{provider}/{quote(identifier, safe='')}"
+
+        clock = Clock()
+        repository = await stack.enter_async_context(
+            RunRepository(settings.database, clock, settings.daily_runs, settings.daily_choices)
+        )
+        await repository.bind_world(settings.world)
+        mail: ports.MailboxReader
+        post: ports.MailboxWriter
+        files: ports.FileReader
+        files_of: Callable[[str], ports.FileReader]
+        writer_of: Callable[[str], ports.FileWriter]
+        if settings.world == "demo":
+            demo = Demo(settings.demo_root, settings.addresses)
+            if settings.database != ":memory:":
+                db = await stack.enter_async_context(aiosqlite.connect(settings.database, isolation_level=None))
+                await demo.restore(db)
+            mail, post, files = demo.mail, demo.post, demo.files
+            files_of, writer_of = demo.files_of, demo.writer_of
+            zone = settings.zone or str(demo.now.tzinfo)
+            now = (settings.now or demo.now).astimezone(ZoneInfo(zone))
+            owner = settings.owner_name or demo.owner
+            history = demo.choices
+            model_url = settings.ollama_url or "http://127.0.0.1:11434"
+            model_name = settings.model or "deepseek-v4.1-flash:cloud"
+        else:
+            if settings.zone is None or settings.now is None or settings.owner_name is None:
+                raise ValueError("Connected worlds need YTC_ZONE, YTC_NOW and YTC_OWNER_NAME.")
+            zone = settings.zone
+            now = settings.now.astimezone(ZoneInfo(zone))
+            owner = settings.owner_name
+            book = {
+                settings.owner_inbox: settings.owner_address,
+                settings.family_inbox: settings.family_address,
+                settings.work_inbox: settings.work_address,
+            }
+            story = (
+                TypeAdapter(dict[str, AwareDatetime]).validate_json(settings.story_file.read_bytes())
+                if settings.story_file
+                else None
+            )
+            email = gateway(connector("agentmail", settings.agentmail_connector))
+            storage = gateway(connector("box", settings.box_connector))
+            mail = agentmail.MailboxReader(email, settings.owner_inbox, story, book)
+            post = agentmail.MailboxWriter(email, settings.owner_inbox, book)
+            files = box.FileReader(storage, settings.world_folder)
+
+            def destination(run_id: str) -> str:
+                if settings.runs_folder == "in_place":
+                    return settings.world_folder
+                return f"{settings.runs_folder}/{run_id}"
+
+            def read_run(run_id: str) -> ports.FileReader:
+                return box.FileReader(storage, destination(run_id))
+
+            def write_run(run_id: str) -> ports.FileWriter:
+                return box.FileWriter(storage, destination(run_id))
+
+            files_of, writer_of = read_run, write_run
+            history = (
+                TypeAdapter(tuple[Choice, ...]).validate_json(
+                    (settings.demo_root / "choices.json").read_bytes(), extra="forbid"
+                )
+                if settings.story_file
+                else ()
+            )
+            model_url = settings.ollama_url or connector("ollama", settings.ollama_connector)
+            model_name = settings.model or "deepseek-v4.1-flash"
+
+        async def stop(ghost: Ghost) -> None:
+            if settings.stop == "sprite":
+                names = {
+                    "past": settings.past_sprite,
+                    "present": settings.present_sprite,
+                    "future": settings.future_sprite,
+                }
+                proc = await asyncio.create_subprocess_exec("sprite-env", "sprite", "stop", names[ghost], "--cold")
+                try:
+                    if await proc.wait():
+                        raise RuntimeError(f"Could not cold-stop the {ghost} sprite.")
+                finally:
+                    if proc.returncode is None:
+                        proc.kill()
+                        await proc.wait()
+
+        client = await stack.enter_async_context(httpx.AsyncClient(trust_env=False))
+        fleet = GhostFleet(client, settings.urls, stop)
+        calendar = CalendarCodec(zone)
+        load = LoadWorld(mail, files, calendar, settings.owner_address, now)
+        sink = events or SilentSink()
+        allowed = frozenset(settings.addresses.values())
+        start = StartRun(repository, load, lambda: secrets.token_hex(16))
+        live = LiveFutures(
+            fleet,
+            model or ollama.LanguageModel(gateway(model_url), model_name, {}),
+            AnswerGhost(mail, files, calendar),
+            repository,
+            sink,
+            allowed,
+            asyncio.sleep,
+        )
+        verify = VerifyProphecy(mail, files_of, calendar, repository, repository, sink, clock, asyncio.sleep)
+        commit = CommitFuture(
+            repository,
+            repository,
+            load,
+            mail,
+            post,
+            files_of,
+            writer_of,
+            calendar,
+            verify,
+            sink,
+            clock,
+            asyncio.sleep,
+            allowed,
+        )
+        yield await stack.enter_async_context(
+            Driver(start, live, commit, repository, repository, owner, history, learn=settings.learn_from_choices)
+        )

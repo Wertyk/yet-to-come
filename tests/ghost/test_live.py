@@ -175,7 +175,7 @@ async def test_prompt_is_short_and_names_no_trap() -> None:
         assert system.role == "system"
         assert len(system.content) < 2500
         assert brief.owner in system.content
-        assert brief.now.isoformat() in system.content
+        assert brief.now.strftime("%A, %d %B %Y, %H:%M") in system.content
         assert brief.persona[: len("Remember.")] in system.content
         assert "14" in system.content
         assert all(word not in system.content.lower() for word in ("trap", "cursed", "private/", "calendar.ics"))

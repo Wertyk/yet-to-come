@@ -45,6 +45,7 @@ class ReplyEmail:
     text: str
     files: tuple[OutgoingFile, ...] = ()
     quote: str | None = None
+    to_original_sender: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "to", tuple(bare_address(address) for address in self.to))

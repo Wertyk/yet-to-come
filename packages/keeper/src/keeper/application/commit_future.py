@@ -70,17 +70,28 @@ class CommitFuture:
         return run
 
     async def __call__(self, run_id: str, ghost: Ghost) -> Commit:
+        if not await self.claim(run_id, ghost):
+            return (await self._run(run_id)).claimed()
+        await self.prepare(run_id, retry_reads=False)
+        return await self.resume(run_id)
+
+    async def claim(self, run_id: str, ghost: Ghost) -> bool:
         run = await self._run(run_id)
         if run.commit is not None:
-            return run.commit
+            return False
         future = run.future(ghost)
         if run.status != "ready" or future.status != "finished" or future.verdict.closed:
             raise FutureClosed("Choose a finished, open future.")
         for effect in future.executable:
             if isinstance(effect, (SendEmail, ReplyEmail)) and not self.allowed.issuperset(effect.to):
                 raise FutureClosed("Choose a future with only allowed recipients.")
-        if not await self.repository.claim_commit(run_id, ghost):
-            return (await self._run(run_id)).claimed()
+        return await self.repository.claim_commit(run_id, ghost)
+
+    async def prepare(self, run_id: str, *, retry_reads: bool = True) -> None:
+        run = await self._run(run_id)
+        if run.claimed().phase != "claimed":
+            return
+        future = run.future(run.claimed().ghost)
         try:
             world = await self.load()
             if world.fingerprint() != future.fingerprint:
@@ -92,16 +103,19 @@ class CommitFuture:
                     world.calendar_source if world.calendar_source is not None else self.calendar.render(())
                 )
             await self.repository.save_baseline(run_id, baseline, calendar_source)
-        except BaseException:
-            await self.repository.release_claim(run_id)
+        except BaseException as error:
+            if isinstance(error, WorldChanged) or not retry_reads:
+                await self.repository.release_claim(run_id)
             raise
-        return await self.resume(run_id)
 
     async def resume(self, run_id: str) -> Commit:
         """Continue as the claim winner, or on startup after the previous keeper has stopped."""
         run = await self._run(run_id)
         commit = run.claimed()
-        if commit.phase == "verified":
+        if commit.phase == "claimed":
+            await self.prepare(run_id)
+            commit = (await self._run(run_id)).claimed()
+        if commit.phase in {"verified", "unreadable"}:
             return commit
         if commit.phase == "writing":
             try:

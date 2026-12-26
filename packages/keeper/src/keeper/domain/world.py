@@ -35,6 +35,11 @@ def check_path(path: str) -> None:
         raise ValueError(f"Expected a relative Box path, got {path!r}")
 
 
+def path_key(path: str) -> str:
+    """Box compares names without case and preserves their original spelling."""
+    return path.casefold()
+
+
 def _require_aware(moment: datetime) -> None:
     if moment.utcoffset() is None:
         raise ValueError("Expected a timezone-aware datetime")
@@ -122,6 +127,9 @@ class World:
 
     def fingerprint(self) -> str:
         snapshot = {
+            "owner": self.owner,
+            "contacts": sorted(self.contacts),
+            "private": sorted((path_key(p.path), p.sha1) for p in self.private),
             "messages": sorted(
                 (
                     m.id,
@@ -135,8 +143,8 @@ class World:
                 for m in self.messages
                 if m.origin == Origin.REAL
             ),
-            "files": sorted((f.path, f.sha1, f.size) for f in self.files),
-            "folders": sorted(self.folders),
+            "files": sorted((path_key(f.path), f.sha1, f.size) for f in self.files),
+            "folders": sorted(path_key(path) for path in self.folders),
             "events": sorted(
                 (e.uid, e.title, e.start.astimezone(UTC).isoformat(), e.end.astimezone(UTC).isoformat())
                 for e in self.events

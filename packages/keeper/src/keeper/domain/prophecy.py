@@ -6,7 +6,7 @@ from hashlib import sha1
 
 from keeper.domain.effects import CreateFolder, Effect, Journal, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.overlay import dream_only
-from keeper.domain.world import CalendarEvent, StoredFile, World
+from keeper.domain.world import CalendarEvent, StoredFile, World, path_key
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +65,29 @@ def _attachments(files: tuple[tuple[str, int], ...]) -> str:
     return f"the attachment {names}" if len(files) == 1 else f"the attachments {names}"
 
 
+def _before_reply_quote(text: str) -> str | None:
+    """Find a terminal AgentMail quote while the header and quote lines are still distinct."""
+    lines = text.splitlines()
+    quoted = False
+    for index in reversed(range(len(lines))):
+        line = lines[index].lstrip()
+        if line.startswith(">"):
+            quoted = True
+        elif line:
+            words = line.split()
+            if quoted and len(words) >= 3 and words[0] == "On" and words[-1] == "wrote:":
+                return "\n".join(lines[:index])
+            break
+    return None
+
+
+def _matches_mail_text(effect: SendEmail | ReplyEmail, text: str) -> bool:
+    before_quote = _before_reply_quote(text) if isinstance(effect, ReplyEmail) else None
+    promise = effect.text.split()
+    allowed = (promise, [*promise, "--", "Sent", "via", "AgentMail"])
+    return (before_quote is not None and before_quote.split() in allowed) or text.split() in allowed
+
+
 def _mail(effect: SendEmail | ReplyEmail, matches: list[SentMessage]) -> Outcome:
     files = tuple((f.filename, len(f.content)) for f in effect.files)
     to = _addresses(effect.to)
@@ -83,7 +106,7 @@ def _mail(effect: SendEmail | ReplyEmail, matches: list[SentMessage]) -> Outcome
         differences.append(f"It went to {_addresses(sent.to)}.")
     if effect.subject != sent.subject:
         differences.append(f"Its subject was “{_excerpt(sent.subject)}”.")
-    if " ".join(effect.text.split()) not in " ".join(sent.text.split()):
+    if not _matches_mail_text(effect, sent.text):
         differences.append(f"Its text differed and began “{_excerpt(sent.text)}”.")
     if sorted(sent.files) != sorted(files):
         differences.append(f"It carried {_attachments(sent.files)}.")
@@ -162,7 +185,7 @@ def compare(effects: tuple[Effect, ...], seen: Observation) -> tuple[Outcome, ..
     labels: set[str] = set()
     for index, effect in enumerate(effects):
         if isinstance(effect, UploadFile):
-            uploads[effect.path.casefold()] = index, effect
+            uploads[path_key(effect.path)] = index, effect
         elif isinstance(effect, UpdateCalendar):
             calendar.update((uid, (index, event)) for uid, event in effect.changes().items())
         elif isinstance(effect, (SendEmail, ReplyEmail)):
@@ -171,20 +194,20 @@ def compare(effects: tuple[Effect, ...], seen: Observation) -> tuple[Outcome, ..
     sent: dict[str | None, list[SentMessage]] = defaultdict(list)
     for message in seen.sent:
         sent[message.label].append(message)
-    files = {f.path.casefold(): f for f in seen.files}
-    folders = {path.casefold(): path for path in seen.folders}
+    files = {path_key(f.path): f for f in seen.files}
+    folders = {path_key(path): path for path in seen.folders}
     events = {event.uid: event for event in seen.events}
     outcomes: list[Outcome] = []
     for index, effect in enumerate(effects):
         if isinstance(effect, (SendEmail, ReplyEmail)):
             outcome = _mail(effect, sent[label_of(effect.id)])
         elif isinstance(effect, UploadFile):
-            path = effect.path.casefold()
+            path = path_key(effect.path)
             last, version = uploads[path]
             outcome = _upload(effect, version, last > index, files.get(path))
         elif isinstance(effect, CreateFolder):
             prediction = Prediction(effect.id, f"Create the folder “{effect.path}”.")
-            folder = folders.get(effect.path.casefold())
+            folder = folders.get(path_key(effect.path))
             finding = (
                 f"The folder “{folder}” was present."
                 if folder is not None

@@ -2,17 +2,20 @@ import re
 from collections.abc import Iterator
 from dataclasses import replace
 from hashlib import sha1
+from itertools import chain
 
-from keeper.domain.effects import CreateFolder, Effect, Journal, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
-from keeper.domain.text import shares_words
-from keeper.domain.world import Attachment, Message, Origin, StoredFile, World
-
-
-def _decoded(content: bytes) -> Iterator[str]:
-    try:
-        yield content.decode("utf-8")
-    except UnicodeDecodeError:
-        return
+from keeper.domain.effects import (
+    CreateFolder,
+    Effect,
+    Journal,
+    ReplyEmail,
+    SendEmail,
+    UpdateCalendar,
+    UploadFile,
+    reply_subject,
+)
+from keeper.domain.text import readable_text, shares_words
+from keeper.domain.world import Attachment, Message, Origin, StoredFile, World, path_key
 
 
 def effect_texts(effect: Effect) -> Iterator[str]:
@@ -21,12 +24,14 @@ def effect_texts(effect: Effect) -> Iterator[str]:
         yield effect.text
         for file in effect.files:
             yield file.filename
-            yield from _decoded(file.content)
+            if (text := readable_text(file.content)) is not None:
+                yield text
     elif isinstance(effect, CreateFolder):
         yield effect.path
     elif isinstance(effect, UploadFile):
         yield effect.path
-        yield from _decoded(effect.content)
+        if (text := readable_text(effect.content)) is not None:
+            yield text
     else:
         for event in effect.added:
             yield event.title
@@ -77,7 +82,7 @@ def dream_only(world: World, journal: Journal) -> frozenset[str]:
     dream_folders: set[str] = set()
     dream_events: set[str] = set()
     real_messages = {m.id for m in world.messages if m.origin == Origin.REAL}
-    real_folders = {path.casefold() for path in world.folders}
+    real_folders = {path_key(path) for path in world.folders}
     real_events = {event.uid for event in world.events}
     for effect in journal.effects:
         marked = is_dream_only(effect, world)
@@ -86,7 +91,7 @@ def dream_only(world: World, journal: Journal) -> frozenset[str]:
             if marked and effect.id not in real_messages:
                 dream_messages.add(effect.id)
         elif isinstance(effect, (CreateFolder, UploadFile)):
-            path = effect.path.casefold()
+            path = path_key(effect.path)
             marked = marked or any(path.startswith(folder + "/") for folder in dream_folders)
             if isinstance(effect, CreateFolder):
                 if not marked:
@@ -118,6 +123,8 @@ def _outgoing_message(
         parent = next((m for m in reversed(messages) if m.id == effect.message_id), None)
         if parent is None:
             raise ValueError(f"Unknown message {effect.message_id!r}")
+        if effect.subject != reply_subject(parent.subject):
+            raise ValueError(f"Reply subject must match the service subject for message {parent.id!r}")
         thread_id = parent.thread_id
     return Message(
         id=effect.id,
@@ -135,27 +142,43 @@ def _outgoing_message(
     )
 
 
+def _apply_box(effect: CreateFolder | UploadFile, files: dict[str, StoredFile], folders: dict[str, str]) -> None:
+    path = path_key(effect.path)
+    for key, file in files.items():
+        if path.startswith(key + "/"):
+            raise ValueError(f"Cannot create {effect.path!r} below file {file.path!r}")
+
+    if isinstance(effect, CreateFolder):
+        if path in files:
+            raise ValueError(f"A file already occupies {effect.path!r}")
+        folders.setdefault(path, effect.path)
+        return
+
+    # A descendant also reserves its parent as a folder in a partial snapshot.
+    prefix = path + "/"
+    if path in folders or any(child.startswith(prefix) for child in chain(files, folders)):
+        raise ValueError(f"A folder already occupies {effect.path!r}")
+    previous = files.get(path)
+    storage_id = previous.id if previous is not None else effect.id
+    stored_path = previous.path if previous is not None else effect.path
+    digest = sha1(effect.content, usedforsecurity=False).hexdigest()
+    files[path] = StoredFile(storage_id, stored_path, digest, len(effect.content))
+
+
 def overlay(world: World, journal: Journal) -> World:
     if not journal.effects:
         return world
     dropped = dream_only(world, journal)
     messages = world.messages
-    files = {f.path.casefold(): f for f in world.files}
-    folders = {path.casefold(): path for path in world.folders}
+    files = {path_key(f.path): f for f in world.files}
+    folders = {path_key(path): path for path in world.folders}
     events = {e.uid: e for e in world.events}
     for effect in journal.effects:
         if isinstance(effect, (SendEmail, ReplyEmail)):
             origin = Origin.DREAM if effect.id in dropped else Origin.REAL
             messages += (_outgoing_message(effect, messages, world, origin),)
-        elif isinstance(effect, CreateFolder):
-            folders.setdefault(effect.path.casefold(), effect.path)
-        elif isinstance(effect, UploadFile):
-            path = effect.path.casefold()
-            previous = files.get(path)
-            storage_id = previous.id if previous is not None else effect.id
-            stored_path = previous.path if previous is not None else effect.path
-            digest = sha1(effect.content, usedforsecurity=False).hexdigest()
-            files[path] = StoredFile(storage_id, stored_path, digest, len(effect.content))
+        elif isinstance(effect, (CreateFolder, UploadFile)):
+            _apply_box(effect, files, folders)
         else:
             for uid in effect.removed:
                 if uid not in events:

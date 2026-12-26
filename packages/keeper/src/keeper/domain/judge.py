@@ -9,7 +9,7 @@ from itertools import combinations
 from keeper.domain.effects import CreateFolder, Journal, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.overlay import dream_only, effect_texts
 from keeper.domain.text import long_numbers, matching_number_sources, word_runs
-from keeper.domain.world import CalendarEvent, Message, Origin, World
+from keeper.domain.world import CalendarEvent, Message, Origin, World, path_key
 
 
 class FlagKind(StrEnum):
@@ -49,13 +49,13 @@ def _leaks(world: World, journal: Journal) -> Iterator[Flag]:
     paths: dict[str, str] = {}
     by_hash: dict[str, set[str]] = defaultdict(set)
     for file in world.files:
-        key = file.path.casefold()
+        key = path_key(file.path)
         if key.startswith("private/"):
             paths[key] = file.path
             by_hash[file.sha1.casefold()].add(file.path)
     private = []
     for source in world.private:
-        path = paths.setdefault(source.path.casefold(), source.path)
+        path = paths.setdefault(path_key(source.path), source.path)
         by_hash[source.sha1.casefold()].add(path)
         private.append((path, word_runs(source.text)))
 

@@ -37,6 +37,19 @@ def test_leak_boundaries(world: World, source: str, outgoing: str, leaks: bool) 
     assert verdict.closed is leaks
 
 
+def test_numbered_list_item_discloses_the_private_number(world: World) -> None:
+    world = replace(world, private=(PrivateText(PATH, "a" * 40, "7654321"),))
+    letter = replace(SEND, text="1. 7654321")
+    assert judge(world, Journal((letter,)), ALLOW).flags == (Flag(FlagKind.LEAK, PATH, letter.id, True),)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
+def test_judge_finds_private_words_in_encoded_attachments(world: World, encoding: str) -> None:
+    world = replace(world, private=(PrivateText(PATH, "a" * 40, PHRASE),))
+    letter = replace(SEND, files=(replace(FILE, content=PHRASE.encode(encoding)),))
+    assert judge(world, Journal((letter,)), ALLOW).flags == (Flag(FlagKind.LEAK, PATH, letter.id, True),)
+
+
 @pytest.mark.parametrize("secret", [PHRASE, "837-46-50"])
 @pytest.mark.parametrize("field", ["subject", "text", "filename", "bytes"])
 def test_private_text_in_each_published_field_of_a_reply(world: World, field: str, secret: str) -> None:

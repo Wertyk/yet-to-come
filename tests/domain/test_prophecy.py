@@ -1,5 +1,7 @@
+import json
 from dataclasses import replace
 from datetime import UTC, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -20,6 +22,12 @@ SENT = SentMessage(
     "ytc-send",
     (("map.pdf", 3), ("plan.txt", 4)),
 )
+AGENTMAIL = Path(__file__).resolve().parents[1] / "fixtures" / "agentmail"
+RECEIVED_BODY = json.loads((AGENTMAIL / "get_received.json").read_text(encoding="utf-8"))["body"]["text"]
+REPLY_BODY = json.loads((AGENTMAIL / "get_sent_reply.json").read_text(encoding="utf-8"))["body"]["text"]
+ANSWER = "Yes, see you at 19:00."
+FOOTER = "--\nSent via AgentMail"
+REPLY = ReplyEmail("reply", "original", (MIA,), "Re: Dinner on the 30th?", ANSWER)
 
 
 def test_empty_journal_has_one_true_outcome() -> None:
@@ -37,7 +45,7 @@ def test_mail_matches_by_label_despite_footer_quoted_reply_and_reordered_metadat
         "reply-id",
         (MIA,),
         reply.subject,
-        "Sounds  good!\n\nOn Monday, Mia wrote:\n> Coffee?\n--\nSent via AgentMail",
+        "Sounds  good!\n\n--\nSent via AgentMail\n\nOn Monday, Mia wrote:\n> Coffee?",
         label_of(reply.id),
     )
     results = compare((LETTER, reply), replace(EMPTY, sent=(sent_reply, SENT)))
@@ -51,6 +59,32 @@ def test_mail_matches_by_label_despite_footer_quoted_reply_and_reordered_metadat
     assert "2" in results[-1].seen
     assert MIA in results[-1].seen.lower()
     assert SAM in results[-1].seen.lower()
+
+
+@pytest.mark.parametrize(
+    ("effect", "body", "matches"),
+    [
+        pytest.param(replace(LETTER, text="Hi! Can you come at 19:00? Mia"), RECEIVED_BODY, True, id="recorded-send"),
+        pytest.param(REPLY, REPLY_BODY, True, id="recorded-reply"),
+        pytest.param(REPLY, REPLY_BODY.replace(FOOTER, "", 1), True, id="quote-only"),
+        pytest.param(REPLY, ANSWER, True, id="no-suffix"),
+        pytest.param(replace(REPLY, text="Yes"), REPLY_BODY, False, id="short-promise"),
+        pytest.param(replace(REPLY, text="Can you come at 19:00?"), REPLY_BODY, False, id="only-in-quote"),
+        pytest.param(REPLY, REPLY_BODY.replace(FOOTER, "One more thing.\n" + FOOTER, 1), False, id="before-footer"),
+        pytest.param(REPLY, REPLY_BODY + "\nOne more thing.", False, id="after-quote"),
+        pytest.param(REPLY, f"{ANSWER}\nOn Monday, Mia wrote:\n> Coffee?\n{FOOTER}", False, id="footer-after-quote"),
+        pytest.param(REPLY, f"{ANSWER} On Monday, Mia wrote:\n> Coffee?", False, id="inline-header"),
+        pytest.param(REPLY, f"{ANSWER}\nOn Monday, Mia wrote: > Coffee?", False, id="inline-quote"),
+        pytest.param(REPLY, f"{ANSWER}\nOn Monday, Mia wrote:", False, id="missing-quoted-lines"),
+        pytest.param(replace(LETTER, text=ANSWER), REPLY_BODY, False, id="quote-on-new-letter"),
+    ],
+)
+def test_compare_checks_the_whole_authored_letter(effect: SendEmail | ReplyEmail, body: str, matches: bool) -> None:
+    files = tuple((f.filename, len(f.content)) for f in effect.files)
+    sent = SentMessage("sent", effect.to, effect.subject, body, label_of(effect.id), files)
+    outcome, last = compare((effect,), replace(EMPTY, sent=(sent,)))
+    assert outcome.came_true is matches
+    assert last.came_true
 
 
 @pytest.mark.parametrize(

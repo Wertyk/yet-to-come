@@ -21,7 +21,7 @@ QUOTE = "Bring the red lantern past the eastern gate"
 MEETING = datetime(2026, 12, 28, 12, tzinfo=UTC)
 SEND = SendEmail("send", ("owner@home.example",), "Good morning", "See you soon.")
 FILE = OutgoingFile("report.txt", "text/plain", b"report")
-REPLY = ReplyEmail("reply", "letter", SEND.to, SEND.subject, SEND.text)
+REPLY = ReplyEmail("reply", "letter", SEND.to, f"Re: {SEND.subject}", SEND.text)
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def dream_world(world: World, visitor: Message) -> World:
 
 
 def test_direct_reply_to_visitor_is_dream_only(dream_world: World, visitor: Message) -> None:
-    reply = replace(REPLY, message_id=visitor.id)
+    reply = replace(REPLY, message_id=visitor.id, subject=f"Re: {visitor.subject}")
     assert is_dream_only(reply, dream_world)
     message = overlay(dream_world, Journal((reply,))).messages[-1]
     assert (message.thread_id, message.origin) == (visitor.thread_id, Origin.DREAM)
@@ -117,6 +117,13 @@ def test_eight_quoted_words_in_each_kind_of_output_count(dream_world: World, wor
     assert not is_dream_only(effect, world)
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
+def test_dream_only_reads_encoded_uploads_and_attachments(dream_world: World, encoding: str) -> None:
+    content = QUOTE.encode(encoding)
+    assert is_dream_only(UploadFile("file", "report.txt", content), dream_world)
+    assert is_dream_only(replace(SEND, files=(replace(FILE, content=content),)), dream_world)
+
+
 def test_words_in_the_subject_of_another_dream_letter_count(dream_world: World, visitor: Message) -> None:
     other = replace(visitor, id="second", subject="A candle is waiting beside the open window", text="")
     mixed = replace(dream_world, messages=(*dream_world.messages, other))
@@ -156,10 +163,10 @@ def test_overlay_classifies_against_the_world_before_the_journal(dream_world: Wo
     assert result.messages[-1].thread_id == to_guest.id
 
 
-def test_only_replies_that_need_a_dropped_message_are_dropped(dream_world: World) -> None:
-    refusal = replace(REPLY, message_id="visitor")
-    follow_up = replace(REPLY, id="follow-up", message_id=refusal.id)
-    last = replace(REPLY, id="last", message_id=follow_up.id)
+def test_only_replies_that_need_a_dropped_message_are_dropped(dream_world: World, visitor: Message) -> None:
+    refusal = replace(REPLY, message_id=visitor.id, subject=f"Re: {visitor.subject}")
+    follow_up = replace(refusal, id="follow-up", message_id=refusal.id)
+    last = replace(follow_up, id="last", message_id=follow_up.id)
     real_reply = replace(REPLY, id="real-reply", message_id=SEND.id)
     journal = Journal((refusal, SEND, follow_up, real_reply, last))
     assert dream_only(dream_world, journal) == {refusal.id, follow_up.id, last.id}

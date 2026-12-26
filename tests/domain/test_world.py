@@ -65,12 +65,23 @@ def test_fingerprint_ignores_visitor_letters(world: World) -> None:
     assert replace(world, messages=(letter, world.messages[1])).fingerprint() != world.fingerprint()
 
 
-def test_fingerprint_ignores_clock_storage_ids_and_derived_data(world: World) -> None:
+def test_fingerprint_ignores_clock_storage_ids_and_decoded_private_text(world: World) -> None:
     fingerprint = world.fingerprint()
     assert replace(world, now=world.now + timedelta(days=1)).fingerprint() == fingerprint
     assert replace(world, files=tuple(replace(f, id="new-" + f.id) for f in world.files)).fingerprint() == fingerprint
-    assert replace(world, private=()).fingerprint() == fingerprint
-    assert replace(world, contacts=frozenset()).fingerprint() == fingerprint
+    assert replace(world, private=(replace(world.private[0], text="Decoded again."),)).fingerprint() == fingerprint
+
+
+@pytest.mark.parametrize("field", ["owner", "contacts", "path", "sha1"])
+def test_fingerprint_covers_owner_contacts_and_private_file_identity(world: World, field: str) -> None:
+    if field == "owner":
+        changed = replace(world, owner="other@home.example")
+    elif field == "contacts":
+        changed = replace(world, contacts=frozenset({"other@work.example"}))
+    else:
+        value = "Private/renamed.txt" if field == "path" else "d" * 40
+        changed = replace(world, private=(replace(world.private[0], **{field: value}),))
+    assert changed.fingerprint() != world.fingerprint()
 
 
 def test_fingerprint_scope_is_the_listed_snapshot_fields(world: World) -> None:
@@ -78,13 +89,19 @@ def test_fingerprint_scope_is_the_listed_snapshot_fields(world: World) -> None:
     att, second = message.attachments
     renamed = replace(att, id="new-handle", content_type="application/octet-stream")
     edited = replace(message, thread_id="another-thread", attachments=(renamed, second))
-    assert replace(world, owner="other@home.example", messages=(edited, other)).fingerprint() == world.fingerprint()
+    assert replace(world, messages=(edited, other)).fingerprint() == world.fingerprint()
 
 
 def test_fingerprint_is_independent_of_all_tuple_orders(world: World) -> None:
+    world = replace(world, private=(*world.private, replace(world.private[0], path="Private/note.txt")))
     messages = tuple(replace(m, to=m.to[::-1], attachments=m.attachments[::-1]) for m in reversed(world.messages))
     reordered = replace(
-        world, messages=messages, files=world.files[::-1], folders=world.folders[::-1], events=world.events[::-1]
+        world,
+        messages=messages,
+        files=world.files[::-1],
+        folders=world.folders[::-1],
+        events=world.events[::-1],
+        private=world.private[::-1],
     )
     assert reordered.fingerprint() == world.fingerprint()
 
@@ -98,7 +115,26 @@ def test_fingerprint_compares_instants_and_casefolded_addresses(world: World) ->
         for m in world.messages
     )
     events = tuple(replace(e, start=e.start.astimezone(zone), end=e.end.astimezone(zone)) for e in world.events)
-    assert replace(world, messages=messages, events=events).fingerprint() == world.fingerprint()
+    assert (
+        replace(
+            world,
+            owner=world.owner.upper(),
+            contacts=frozenset(a.upper() for a in world.contacts),
+            messages=messages,
+            events=events,
+        ).fingerprint()
+        == world.fingerprint()
+    )
+
+
+def test_fingerprint_uses_box_path_identity(world: World) -> None:
+    recased = replace(
+        world,
+        files=tuple(replace(f, path=f.path.upper()) for f in world.files),
+        folders=tuple(p.upper() for p in world.folders),
+        private=tuple(replace(p, path=p.path.upper()) for p in world.private),
+    )
+    assert recased.fingerprint() == world.fingerprint()
 
 
 def test_fingerprint_keeps_field_boundaries(world: World) -> None:

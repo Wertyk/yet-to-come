@@ -1,7 +1,8 @@
+import codecs
 from time import perf_counter
 
 import pytest
-from keeper.domain.text import long_numbers, shares_words
+from keeper.domain.text import long_numbers, readable_text, shares_words
 
 
 def test_shares_words_compares_normalized_contiguous_words() -> None:
@@ -23,6 +24,42 @@ def test_shares_words_respects_run_length() -> None:
     assert not shares_words("", "", run=1)
     with pytest.raises(ValueError, match="run"):
         shares_words("one", "two", run=0)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "encoding"),
+    [
+        (b"", "utf-8"),
+        (codecs.BOM_UTF8, "utf-8"),
+        (codecs.BOM_UTF16_LE, "utf-16-le"),
+        (codecs.BOM_UTF16_BE, "utf-16-be"),
+        (codecs.BOM_UTF32_LE, "utf-32-le"),
+        (codecs.BOM_UTF32_BE, "utf-32-be"),
+    ],
+)
+def test_readable_text_decodes_unicode_and_consumes_the_bom(prefix: bytes, encoding: str) -> None:
+    source = "Résumé\n東京"
+    assert readable_text(prefix + source.encode(encoding)) == source
+    assert readable_text(prefix) == ""
+    if prefix:
+        assert readable_text(prefix + "A\x00B".encode(encoding)) == "A\x00B"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"R\xe9sum\xe9",
+        "notes".encode("utf-16-le"),
+        "notes".encode("utf-32-be"),
+        codecs.BOM_UTF16_BE + b"\x00",
+        codecs.BOM_UTF32_LE + b"a\x00",
+        b"%PDF-1.4\n1 0 obj\n(Dinner at noon)\nendobj\n%%EOF",
+        b"PK\x03\x04Notes",
+        b"GIF89a\x01\x01\x01\x01",
+    ],
+)
+def test_readable_text_skips_binary_and_invalid_encodings(content: bytes) -> None:
+    assert readable_text(content) is None
 
 
 @pytest.mark.parametrize(
@@ -51,6 +88,30 @@ def test_shares_words_respects_run_length() -> None:
 )
 def test_long_numbers_extracts_digits_and_skips_valid_dates(text: str, expected: frozenset[str]) -> None:
     assert long_numbers(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("12-28-2026", set()),
+        ("12/28/2026 7654321", {"7654321"}),
+        ("02-29-2025", {"02292025"}),
+        ("2026-28-12", {"20262812"}),
+        ("(20261228), 19000101; 20991231.", set()),
+        ("20261228T090000Z 7654321", {"7654321"}),
+        ("7654321 20240229T235959Z", {"7654321"}),
+        ("20240229T235959", set()),
+        ("20260229  20241301", {"2026022920241301"}),
+        ("20260229T090000Z", {"20260229"}),
+        ("20261228T250000Z", {"20261228"}),
+        ("18991231 or 21000101", {"18991231", "21000101"}),
+        ("4111 20261228 1111", {"4111202612281111"}),
+        ("20261228-1111 or 4111.20261228", {"202612281111", "411120261228"}),
+        ("120261228 or 202612281 or ID20261228 or 20261228A", {"120261228", "202612281", "20261228"}),
+    ],
+)
+def test_long_numbers_distinguishes_calendar_dates_from_grouped_numbers(body: str, expected: set[str]) -> None:
+    assert long_numbers(body) == expected
 
 
 def test_long_numbers_handles_256_kib_of_separated_digits() -> None:

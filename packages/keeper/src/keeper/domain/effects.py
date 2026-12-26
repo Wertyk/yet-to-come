@@ -4,6 +4,10 @@ from hashlib import sha1
 from keeper.domain.world import CalendarEvent, bare_address, check_path
 
 
+def reply_subject(parent_subject: str) -> str:
+    return parent_subject if parent_subject[:3].casefold() == "re:" else f"Re: {parent_subject}"
+
+
 @dataclass(frozen=True, slots=True)
 class OutgoingFile:
     filename: str
@@ -84,7 +88,12 @@ type Effect = SendEmail | ReplyEmail | CreateFolder | UploadFile | UpdateCalenda
 class Journal:
     effects: tuple[Effect, ...] = ()
 
+    def __post_init__(self) -> None:
+        seen: set[str] = set()
+        for effect in self.effects:
+            if effect.id in seen:
+                raise ValueError(f"Duplicate effect id {effect.id!r}")
+            seen.add(effect.id)
+
     def add(self, effect: Effect) -> Journal:
-        if any(previous.id == effect.id for previous in self.effects):
-            raise ValueError(f"Duplicate effect id {effect.id!r}")
         return Journal((*self.effects, effect))

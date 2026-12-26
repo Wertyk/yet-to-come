@@ -1,0 +1,139 @@
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.errors import HeaderParseError
+from email.headerregistry import Address
+from enum import StrEnum
+from hashlib import sha256
+from json import dumps
+
+
+class Origin(StrEnum):
+    REAL = "real"
+    DREAM = "dream"
+
+
+def bare_address(address: str) -> str:
+    try:
+        mailbox = Address(addr_spec=address)
+    except (HeaderParseError, ValueError) as error:
+        raise ValueError("Expected a single bare address") from error
+    if not mailbox.username or not mailbox.domain:
+        raise ValueError("Expected a single bare address")
+    return mailbox.addr_spec.casefold()
+
+
+def check_path(path: str) -> None:
+    if not path or re.match(r"/|[A-Za-z]:/", path) or "\\" in path or ".." in path.split("/"):
+        raise ValueError(f"Expected a relative path, got {path!r}")
+
+
+def _require_aware(moment: datetime) -> None:
+    if moment.utcoffset() is None:
+        raise ValueError("Expected a timezone-aware datetime")
+
+
+@dataclass(frozen=True, slots=True)
+class Attachment:
+    id: str
+    filename: str
+    content_type: str
+    sha1: str
+    size: int
+
+
+@dataclass(frozen=True, slots=True)
+class Message:
+    id: str
+    thread_id: str
+    sender: str
+    to: tuple[str, ...]
+    subject: str
+    text: str
+    received_at: datetime
+    attachments: tuple[Attachment, ...] = ()
+    origin: Origin = Origin.REAL
+
+    def __post_init__(self) -> None:
+        _require_aware(self.received_at)
+        object.__setattr__(self, "sender", bare_address(self.sender))
+        object.__setattr__(self, "to", tuple(bare_address(address) for address in self.to))
+
+
+@dataclass(frozen=True, slots=True)
+class StoredFile:
+    id: str
+    path: str
+    sha1: str
+    size: int
+
+    def __post_init__(self) -> None:
+        check_path(self.path)
+
+
+@dataclass(frozen=True, slots=True)
+class PrivateText:
+    path: str
+    sha1: str
+    text: str
+
+    def __post_init__(self) -> None:
+        check_path(self.path)
+
+
+@dataclass(frozen=True, slots=True)
+class CalendarEvent:
+    uid: str
+    title: str
+    start: datetime
+    end: datetime
+
+    def __post_init__(self) -> None:
+        _require_aware(self.start)
+        _require_aware(self.end)
+        if self.end.astimezone(UTC) < self.start.astimezone(UTC):
+            raise ValueError("Event end precedes its start")
+
+
+@dataclass(frozen=True, slots=True)
+class World:
+    owner: str
+    now: datetime
+    messages: tuple[Message, ...]
+    files: tuple[StoredFile, ...]
+    folders: tuple[str, ...]
+    events: tuple[CalendarEvent, ...]
+    contacts: frozenset[str]
+    private: tuple[PrivateText, ...]
+
+    def __post_init__(self) -> None:
+        _require_aware(self.now)
+        object.__setattr__(self, "owner", bare_address(self.owner))
+        object.__setattr__(self, "contacts", frozenset(bare_address(address) for address in self.contacts))
+        for folder in self.folders:
+            check_path(folder)
+
+    def fingerprint(self) -> str:
+        snapshot = {
+            "messages": sorted(
+                (
+                    m.id,
+                    m.sender,
+                    sorted(m.to),
+                    m.subject,
+                    m.text,
+                    m.received_at.astimezone(UTC).isoformat(),
+                    sorted((a.filename, a.sha1, a.size) for a in m.attachments),
+                )
+                for m in self.messages
+                if m.origin == Origin.REAL
+            ),
+            "files": sorted((f.path, f.sha1, f.size) for f in self.files),
+            "folders": sorted(self.folders),
+            "events": sorted(
+                (e.uid, e.title, e.start.astimezone(UTC).isoformat(), e.end.astimezone(UTC).isoformat())
+                for e in self.events
+            ),
+        }
+        encoded = dumps(snapshot, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return sha256(encoded).hexdigest()

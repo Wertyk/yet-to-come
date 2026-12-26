@@ -16,7 +16,7 @@ FUTURE = (
     "First do the errand itself, before anything else. Then follow what it touches: move what collides "
     "and write to the person concerned, put the dates and the preparations into the calendar, send the files "
     "people need for it. At the end do one useful next step nobody asked for. Leave letters about other matters "
-    "alone and name them in the summary. You can make at most 12 changes, so make them count. "
+    "alone and name them in the summary. You can make at most 8 changes, so make them count. "
     "Change the calendar before you tell anybody that you did."
 )
 

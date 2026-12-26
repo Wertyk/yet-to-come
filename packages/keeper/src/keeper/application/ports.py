@@ -163,6 +163,7 @@ class Run:
     status: Literal["dreaming", "ready", "failed"] = "dreaming"
     futures: tuple[Future, ...] = ()
     commit: Commit | None = None
+    choice_notice: str | None = None
 
     def future(self, ghost: Ghost) -> Future:
         for future in self.futures:
@@ -172,7 +173,7 @@ class Run:
 
     def claimed(self) -> Commit:
         if self.commit is None:
-            raise FutureClosed("Choose an open future first.")
+            raise FutureClosed(self.choice_notice or "Choose an open future first.")
         return self.commit
 
 
@@ -221,7 +222,7 @@ class RunRepository(DreamRecorder, ComparisonRecorder, Protocol):
     async def mark_unreadable(self, run_id: str) -> None: ...
     async def reopen_comparison(self, run_id: str) -> None: ...
 
-    async def release_claim(self, run_id: str) -> None: ...
+    async def release_claim(self, run_id: str, notice: str | None = None) -> None: ...
 
     async def save_baseline(self, run_id: str, baseline: Baseline, calendar_source: bytes | None = None) -> None:
         """Atomically install the snapshot and calendar source and move the claim into writing."""

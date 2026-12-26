@@ -15,6 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from keeper.adapters.settings import Settings
+from keeper.application.driver import Driver
 from keeper.application.ports import Run
 from keeper.bootstrap import keeper
 from keeper.domain.difference import difference
@@ -159,18 +160,22 @@ async def rehearse(args: argparse.Namespace) -> None:
         async with local_ghosts(Path(root), sandbox) as fleet:
             settings = fleet.settings(Settings(world="demo", database=":memory:"))
             async with keeper(settings) as service:
-                run_id = await service.start(args.errand, args.letter)
-                run = await service.wait(run_id)
-                show(run)
-                if args.choose:
-                    await service.choose(run_id, args.choose)
-                    run = await service.wait(run_id)
-                    commit = run.claimed()
-                    print(f"\nComparison for {commit.ghost} ({commit.phase})")
-                    for item in commit.outcomes or ():
-                        print(item.prediction.says, item.came_true, item.seen)
-                if args.json:
-                    args.json.write_text(json.dumps(report(run), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                await run_errand(service, args)
+
+
+async def run_errand(service: Driver, args: argparse.Namespace) -> None:
+    run_id = await service.start(args.errand, args.letter)
+    run = await service.wait(run_id)
+    show(run)
+    if args.choose:
+        await service.choose(run_id, args.choose)
+        run = await service.wait(run_id)
+        commit = run.claimed()
+        print(f"\nComparison for {commit.ghost} ({commit.phase})")
+        for item in commit.outcomes or ():
+            print(item.prediction.says, item.came_true, item.seen)
+    if args.json:
+        args.json.write_text(json.dumps(report(run), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def main() -> None:

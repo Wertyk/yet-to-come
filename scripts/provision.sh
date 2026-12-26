@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+keeper=ytc-keeper
+template=ytc-ghost-template
+ghosts=(ytc-ghost-past ytc-ghost-present ytc-ghost-future)
+base=/home/sprite/ytc
+policy='{"rules":[{"domain":"*","action":"deny"}]}'
+die() { echo "$*" >&2; exit 1; }
+log() { echo "$*" >&2; }
+# The outer deadline also bounds control-plane calls and a cold start before exec begins.
+timer=$(command -v timeout || command -v gtimeout) || die "Install timeout (GNU coreutils on macOS)."
+sp() {
+    "$timer" 15m fly sprites "$@" || { log "Failed: fly sprites $1. Check the selected organization and Sprite status."; return 1; }
+}
+remote() { sp exec -s "$1" --no-port-forward --timeout 12m -- "${@:2}"; }
+mode=${1:-}
+case "$mode" in
+    --public|--rebuild-ghosts|--keep-public) [[ $# == 1 ]] || die "Use $mode on its own." ;;
+    '') [[ $# == 0 ]] || die "Unexpected argument." ;;
+    *) die "Usage: provision.sh [--public | --keep-public | --rebuild-ghosts]" ;;
+esac
+inventory=$(sp list --prefix ytc- --json)
+jq -e '.sprites | type=="array"' <<<"$inventory" >/dev/null || die "Invalid Sprite inventory."
+exists() { jq -e --arg n "$1" 'any(.sprites[]; .name==$n)' <<<"$inventory" >/dev/null; }
+label() {
+    local node=$1 wanted=$2
+    if ! jq -e --arg n "$node" --arg l "$wanted" 'any(.sprites[]; .name==$n and .labels==[$l])' <<<"$inventory" >/dev/null; then
+        log "Repair labels on $node"
+        sp config update "$node" --clear-labels --label "$wanted" >/dev/null
+    else log "Skip $node labels (current)"; fi
+}
+create() {
+    if exists "$1"; then log "Skip creation of $1"; label "$1" "$2"
+    else log "Create $1"; sp create "$1" --label "$2" --skip-console >/dev/null; fi
+}
+keeper_access() {
+    local config auth
+    config=$(sp config "$keeper" --json)
+    auth=$(jq -er '.url_auth | select(.=="public" or .=="sprite")' <<<"$config") || die "Unknown $keeper url_auth."
+    # Fly retains per-service access by name even after unregistering an old service.
+    if jq -e '.service_url_auth.web=="public"' <<<"$config" >/dev/null; then
+        sp config update "$keeper" --private-service web >/dev/null
+    fi
+    if [[ $mode != --keep-public && $auth != sprite ]]; then
+        sp config update "$keeper" --url-auth sprite >/dev/null
+        auth=sprite
+    fi
+    log "$keeper url_auth=$auth"
+}
+private_ghost_config() {
+    local config
+    config=$(sp config "$1" --json)
+    if jq -e '.url_auth=="sprite" and (.service_url_auth.ghost // "sprite")=="sprite"' <<<"$config" >/dev/null; then
+        log "Skip $1 URL access (private)"
+    else
+        log "Restore private URL access on $1"
+        sp config update "$1" --url-auth sprite --private-service ghost >/dev/null
+    fi
+    if [[ ${2:-} == fork ]] && ! jq -e '.resources.ephemeral_disk == true' <<<"$config" >/dev/null; then
+        die "Disk on $1 is durable. Use --rebuild-ghosts."
+    fi
+}
+cap() {
+    local limit
+    limit=$(sp spend-limit "$1" --json)
+    if jq -e --arg usd "$2" '.spend_limit.amount_cents == (($usd|tonumber)*100|round)' <<<"$limit" >/dev/null; then
+        log "Skip $1 spend limit (current)"
+    else log "Set $1 monthly spend limit to USD $2"; sp spend-limit set "$1" "$2" >/dev/null; fi
+}
+seal() {
+    local rules
+    rules=$(sp network-policy show "$1" --json)
+    if jq -e --argjson wanted "$policy" '.rules==$wanted.rules' <<<"$rules" >/dev/null; then
+        log "Skip $1 network policy (sealed)"
+    else
+        log "Seal $1"
+        sp network-policy set "$1" --yes --file - <<<"$policy" >/dev/null
+        rules=$(sp network-policy show "$1" --json)
+        jq -e --argjson wanted "$policy" '.rules==$wanted.rules' <<<"$rules" >/dev/null || die "Inspect $1 network policy."
+    fi
+}
+if [[ $mode == --public ]]; then
+    # Close any public ghost URLs before prompting. Confirmation publishes only the keeper.
+    for node in "$template" "${ghosts[@]}"; do
+        if exists "$node"; then private_ghost_config "$node"; fi
+    done
+    read -r -t 60 -p "Type public to publish the keeper: " word || die "Publication confirmation expired."
+    [[ $word == public ]] || die "Publication requires the word public."
+    sp config update "$keeper" --url-auth public
+    exit
+fi
+keeper_limit=${YTC_KEEPER_USD:-15}
+template_limit=${YTC_TEMPLATE_USD:-1}
+ghost_limit=${YTC_GHOST_USD:-5}
+for amount in "$keeper_limit" "$template_limit" "$ghost_limit"; do
+    [[ $amount =~ ^[0-9]+([.][0-9]{1,2})?$ ]] || die "Spend limits must be USD amounts."
+    jq -ne --arg n "$amount" '($n|tonumber) as $usd | $usd>=0.01 and $usd<=1000000' >/dev/null || die "USD limit out of range."
+done
+if [[ $mode == --rebuild-ghosts ]]; then
+    for node in "${ghosts[@]}" "$template"; do
+        if exists "$node"; then log "Rebuild: destroy $node"; sp destroy "$node" --yes --wait >/dev/null; fi
+    done
+    inventory=$(sp list --prefix ytc- --json)
+fi
+# Repair all existing forks before doing any work that depends on the keeper's services.
+for node in "${ghosts[@]}"; do
+    if exists "$node"; then seal "$node"; fi
+done
+for node in "${ghosts[@]}"; do
+    if exists "$node"; then private_ghost_config "$node" fork; label "$node" ytc-ghost; fi
+done
+if exists "$template"; then private_ghost_config "$template"; fi
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# git archive from this directory limits HEAD to this subtree in the parent repository as well.
+git archive --format=tar HEAD > "$tmp/keeper.tar"
+git archive --format=tar HEAD -- .python-version pyproject.toml uv.lock packages/contract packages/ghost \
+    packages/keeper/pyproject.toml scripts/install_release.sh > "$tmp/ghost.tar"
+# Ignore commit timestamps and the archive header when comparing the ghost's immutable checkpoint.
+revision=$(git rev-parse HEAD)
+ghost_rev=$(git ls-tree -r HEAD -- .python-version pyproject.toml uv.lock packages/contract packages/ghost \
+    packages/keeper/pyproject.toml scripts/install_release.sh | git hash-object --stdin)
+install_release() {
+    local node=$1 component=$2 rev=$3 current rules
+    current=$(remote "$node" bash -c 'if [[ -x /home/sprite/ytc/current/.venv/bin/python && -f /home/sprite/ytc/current/.release ]]; then cat /home/sprite/ytc/current/.release; fi')
+    if [[ $current == "$rev" ]]; then
+        log "Skip $node release (current)"
+        if [[ $component == keeper ]]; then
+            remote "$node" bash -ec 'cd /home/sprite/ytc/current && bash scripts/install_release.sh --world'
+        fi
+        return
+    fi
+    if [[ $component == ghost ]]; then
+        rules=$(sp network-policy show "$node" --json)
+        jq -e '(.rules|length)==0' <<<"$rules" >/dev/null || die "Sealed template needs installation. Use --rebuild-ghosts."
+    fi
+    log "Install $component release on $node"
+    sp exec -s "$node" --stdin --no-port-forward --timeout 12m -- bash -euc '
+        umask 077
+        mkdir -p /home/sprite/ytc/releases
+        cd "$(mktemp -d /home/sprite/ytc/releases/release.XXXXXXXX)"
+        tar -xf -
+        bash scripts/install_release.sh "$@"
+    ' release "$component" "$rev" < "$tmp/$component.tar"
+}
+service() {
+    local node=$1 name=$2 component=$3 tag=$4 listing env_json='{}'
+    local -a env_args=()
+    if [[ $component == ghost ]]; then env_json='{"GHOST_SEALED":"1"}'; env_args=(--env GHOST_SEALED=1); fi
+    listing=$(sp services list "$node" --json)
+    # The previous keeper release owned web on the same port.
+    if [[ $node == "$keeper" ]] && jq -e '.services.web' <<<"$listing" >/dev/null; then
+        sp services unregister "$keeper" web --yes >/dev/null
+    fi
+    if jq -e --arg name "$name" --arg tag "$tag" --arg envdir "$base/current" --arg module "$component.bootstrap" \
+        --argjson env "$env_json" '.services[$name] | .description==$tag and .endpoint.port==8080 and
+        .endpoint.protocol=="http" and .desired_state=="running" and .restart=="always" and
+        .process.cwd==$envdir and (.process.env // {})==$env and
+        .process.argv==[($envdir+"/.venv/bin/python"),"-m",$module]' <<<"$listing" >/dev/null; then
+        log "Skip $node service $name (current)"
+    else
+        log "Register $node service $name"
+        sp services register "$node" "$name" --description "$tag" --port 8080 --protocol http --cwd "$base/current" \
+            --state running --restart always ${env_args[@]+"${env_args[@]}"} -- "$base/current/.venv/bin/python" -m "$component.bootstrap" >/dev/null
+    fi
+}
+health() {
+    log "Wait for $1 /health"
+    if remote "$1" curl -fsS --max-time 3 --retry 3 --retry-all-errors --retry-delay 2 \
+        http://127.0.0.1:8080/health >/dev/null; then return; fi
+    log "Restart unhealthy service $2 on $1"
+    sp services restart "$1" "$2" >/dev/null
+    remote "$1" curl -fsS --max-time 3 --retry 400 --retry-all-errors --retry-delay 2 --retry-max-time 650 \
+        http://127.0.0.1:8080/health >/dev/null || die "Check services status and logs on $1."
+}
+create "$keeper" ytc-keeper
+keeper_access
+cap "$keeper" "$keeper_limit"
+install_release "$keeper" keeper "$revision"
+service "$keeper" http keeper "$revision"
+health "$keeper" http
+create "$template" ytc-ghost
+if ! exists "$template"; then private_ghost_config "$template"; fi
+cap "$template" "$template_limit"
+install_release "$template" ghost "$ghost_rev"
+service "$template" ghost ghost "$ghost_rev"
+health "$template" ghost
+seal "$template"
+health "$template" ghost
+for node in "${ghosts[@]}"; do
+    if exists "$node"; then log "Skip fork $node"
+    else
+        log "Fork $node"
+        sp fork "$template" --name "$node" --ephemeral-disk >/dev/null
+        private_ghost_config "$node" fork
+    fi
+    cap "$node" "$ghost_limit"
+    seal "$node"
+    current=$(remote "$node" cat "$base/current/.release")
+    [[ $current == "$ghost_rev" ]] || die "Fork $node has an old checkpoint. Use --rebuild-ghosts."
+    service "$node" ghost ghost "$ghost_rev"
+    health "$node" ghost
+done
+grants=$(sp grants list --json)
+for name in ytc-keeper-to-ghost ytc-keeper-stops-ghost; do
+    endpoint=ghost
+    if [[ $name == ytc-keeper-stops-ghost ]]; then endpoint=sprite.stop; fi
+    match=$(jq -c --arg n "$name" --arg s "$endpoint" '[.grants[]|select(.id==$n and .service_name==$s)] | first' <<<"$grants")
+    if [[ $match == null ]]; then action=create
+    elif jq -e '.source=={"labels_all":["ytc-keeper"]} and .target=={"labels_all":["ytc-ghost"]}' <<<"$match" >/dev/null; then
+        log "Skip grant $name (current)"
+        continue
+    else action=update; fi
+    log "$action grant $name"
+    sp grants "$action" "$name" --service "$endpoint" --source-label ytc-keeper --target-label ytc-ghost >/dev/null
+done

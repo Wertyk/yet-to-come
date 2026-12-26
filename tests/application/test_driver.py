@@ -106,3 +106,66 @@ async def test_new_choices_reach_past_only_with_learning_enabled(desk: Desk, *, 
         prompt = desk.fleet.briefs["past"].persona
         assert ("one letter each time" in prompt) == learn
         assert "Unique visitor words" not in prompt
+
+
+@pytest.mark.parametrize("elapsed", [0, 605])
+async def test_unstarted_choice_released_after_original_deadline(desk: Desk, elapsed: int) -> None:
+    run = await desk.dream()
+    await desk.commit.claim(run.id, "past")
+    desk.clock.moment += timedelta(seconds=elapsed)
+    desk.seed.offline = True
+    async with driver(desk) as service:
+        result = await service.wait(run.id)
+        assert result.commit is None
+        assert result.choice_notice == "Nothing was done: the world could not be read. Choose again."
+        assert not desk.mail.sent
+        assert desk.repo.choices.total() == 0
+        assert sum(desk.clock.sleeps) == max(0, 600 - elapsed)
+        desk.seed.offline = False
+        await service.choose(run.id, "present")
+        assert (await service.wait(run.id)).choice_notice is None
+
+
+async def test_shutdown_cancels_stalled_execution(desk: Desk) -> None:
+    run = await desk.dream()
+    desk.seed.offline = True
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def hang(seconds: float) -> None:
+        started.set()
+        try:
+            await asyncio.Future[None]()
+        finally:
+            cancelled.set()
+
+    desk.commit.sleep = hang
+    async with driver(desk) as service:
+        await service.choose(run.id, "past")
+        await started.wait()
+    assert cancelled.is_set()
+
+
+async def test_shared_preflight_reports_changed_world_to_both(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    from keeper.application.errors import WorldChanged
+
+    run = await desk.dream()
+    desk.seed.contents["changed"] = b"changed"
+    entered, proceed = asyncio.Event(), asyncio.Event()
+    original = desk.commit.prepare
+
+    async def paused(run_id: str) -> None:
+        entered.set()
+        await proceed.wait()
+        await original(run_id)
+
+    monkeypatch.setattr(desk.commit, "prepare", paused)
+    async with driver(desk) as service:
+        first = asyncio.create_task(service.choose(run.id, "past"))
+        await entered.wait()
+        second = asyncio.create_task(service.choose(run.id, "future"))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        proceed.set()
+        results = await asyncio.gather(first, second, return_exceptions=True)
+        assert all(isinstance(item, WorldChanged) for item in results)
+        assert desk.trace.count("claim") == 1

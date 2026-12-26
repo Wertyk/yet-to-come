@@ -67,3 +67,29 @@ async def test_calendar_removal_needs_an_errand_even_with_a_past_move(desk: Desk
         choices=history,
     )
     assert "never moves" in result.text
+
+
+async def test_empty_and_case_equivalent_futures(desk: Desk) -> None:
+    future = (await desk.dream()).future("past")
+    for a, b in [((), ()), ((CreateFolder("a", "One"),), (CreateFolder("b", "oNE"),))]:
+        diff = difference(replace(future, effects=a), replace(future, effects=b))
+        assert diff.share == 1
+        assert not diff.only_left
+        assert not diff.only_right
+
+
+async def test_history_window_for_prompt_and_guard(desk: Desk) -> None:
+    recent = choice_from_future((await desk.dream([tool(1, "create_folder", path="One")])).future("past"))
+    history = (replace(recent, effects=10, letters=8),) + (recent,) * 10
+    assert persona("past", history) == persona("past", history[1:])
+    assert "at most 8 changes" in persona("future", ())
+    _, result, _, _ = await desk.answer(
+        await desk.load(),
+        Journal((CreateFolder("a", "One"),)),
+        tool(1, "create_folder", path="Two"),
+        run_id="run",
+        ghost="past",
+        choices=history,
+    )
+    assert not result.ok
+    assert "never did more" in result.text

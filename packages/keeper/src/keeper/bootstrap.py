@@ -1,13 +1,18 @@
 import asyncio
+import json
 import secrets
-from collections.abc import AsyncGenerator, Callable
+import subprocess
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import aiosqlite
 import httpx
+import uvicorn
+from fastapi import FastAPI
 from pydantic import AwareDatetime, TypeAdapter
 from ytc_contract.messages import Ghost
 
@@ -16,7 +21,8 @@ from keeper.adapters.demo import Demo
 from keeper.adapters.gateway import Gateway
 from keeper.adapters.ghosts import GhostFleet
 from keeper.adapters.ics import CalendarCodec
-from keeper.adapters.settings import Settings
+from keeper.adapters.seed import Seed, save_private
+from keeper.adapters.settings import STATE, Settings, configuration, connected_settings, connector_url, connectors
 from keeper.adapters.sqlite import RunRepository
 from keeper.application import ports
 from keeper.application.answer_ghost import AnswerGhost
@@ -50,9 +56,6 @@ async def keeper(
             stack.push_async_callback(service.aclose)
             return service
 
-        def connector(provider: str, identifier: str) -> str:
-            return f"{settings.gateway_url.rstrip('/')}/{provider}/{quote(identifier, safe='')}"
-
         clock = Clock()
         repository = await stack.enter_async_context(
             RunRepository(settings.database, clock, settings.daily_runs, settings.daily_choices)
@@ -82,18 +85,14 @@ async def keeper(
             zone = settings.zone
             now = settings.now.astimezone(ZoneInfo(zone))
             owner = settings.owner_name
-            book = {
-                settings.owner_inbox: settings.owner_address,
-                settings.family_inbox: settings.family_address,
-                settings.work_inbox: settings.work_address,
-            }
+            book = _address_book(settings)
             story = (
                 TypeAdapter(dict[str, AwareDatetime]).validate_json(settings.story_file.read_bytes())
                 if settings.story_file
                 else None
             )
-            email = gateway(connector("agentmail", settings.agentmail_connector))
-            storage = gateway(connector("box", settings.box_connector))
+            email = gateway(connector_url(settings, "agentmail", settings.agentmail_connector))
+            storage = gateway(connector_url(settings, "box", settings.box_connector))
             mail = agentmail.MailboxReader(email, settings.owner_inbox, story, book)
             post = agentmail.MailboxWriter(email, settings.owner_inbox, book)
             files = box.FileReader(storage, settings.world_folder)
@@ -117,7 +116,7 @@ async def keeper(
                 if settings.story_file
                 else ()
             )
-            model_url = settings.ollama_url or connector("ollama", settings.ollama_connector)
+            model_url = settings.ollama_url or connector_url(settings, "ollama", settings.ollama_connector)
             model_name = settings.model or "deepseek-v4.1-flash"
 
         async def stop(ghost: Ghost) -> None:
@@ -171,3 +170,84 @@ async def keeper(
         yield await stack.enter_async_context(
             Driver(start, live, commit, repository, repository, owner, history, learn=settings.learn_from_choices)
         )
+
+
+def _address_book(settings: Settings) -> dict[str, str]:
+    return {
+        settings.owner_inbox: settings.owner_address,
+        settings.family_inbox: settings.family_address,
+        settings.work_inbox: settings.work_address,
+    }
+
+
+@asynccontextmanager
+async def connected_seed(settings: Settings) -> AsyncGenerator[Seed]:
+    if not settings.story_file or not settings.zone or settings.world != "connected":
+        raise ValueError("Seeding requires a connected demo world.")
+    async with AsyncExitStack() as stack:
+        mail = Gateway(connector_url(settings, "agentmail", settings.agentmail_connector))
+        stack.push_async_callback(mail.aclose)
+        storage = Gateway(connector_url(settings, "box", settings.box_connector))
+        stack.push_async_callback(storage.aclose)
+        book = _address_book(settings)
+
+        def owner(story: Mapping[str, datetime]) -> ports.MailboxReader:
+            return agentmail.MailboxReader(mail, settings.owner_inbox, story, book)
+
+        yield Seed(
+            Demo(settings.demo_root, settings.addresses),
+            CalendarCodec(settings.zone),
+            settings.owner_address,
+            settings.story_file,
+            owner,
+            {
+                alias: (
+                    agentmail.MailboxReader(mail, real, address_book=book),
+                    agentmail.MailboxWriter(mail, real, book),
+                )
+                for real, alias in book.items()
+            },
+            box.FileReader(storage, settings.world_folder),
+            box.FileWriter(storage, settings.world_folder),
+        )
+
+
+async def configure() -> bool:
+    catalog = json.loads(
+        await asyncio.to_thread(
+            subprocess.check_output, ["sprite-env", "connectors", "list"], timeout=20, stderr=subprocess.DEVNULL
+        )
+    )
+    identifier = connectors(catalog)["agentmail_connector"]
+    gateway = Gateway(f"http://sprite.internal/v1/gateway/agentmail/{quote(identifier, safe='')}")
+    try:
+        page = await gateway.read_json("list inboxes", "/v0/inboxes", json.loads, params={"limit": "4"})
+        if page.get("next_page_token"):
+            raise ValueError("Expected exactly three inboxes.")
+        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return save_private(STATE / "settings.json", configuration(catalog, page["inboxes"], Path("demo"), STATE))
+    finally:
+        await gateway.aclose()
+
+
+def service_app(settings: Settings) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        # Until the web UI accepts errands, the operator CLI owns the database between health checks.
+        async with keeper(settings) as driver:
+            await asyncio.gather(*driver.tasks.values())
+        yield
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    return app
+
+
+if __name__ == "__main__":
+    settings_path = STATE / "settings.json"
+    settings = connected_settings(settings_path) if settings_path.is_file() else Settings()
+    uvicorn.run(service_app(settings), host="0.0.0.0", port=8080, workers=1)  # noqa: S104

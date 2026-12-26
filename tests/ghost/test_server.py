@@ -128,3 +128,16 @@ async def test_body_limit_precedes_json_parsing_even_without_content_length(clie
         await client.post("/runs", headers={**headers, "Content-Length": "2097153"}, content=b"?")
     ).status_code == 413
     assert (await client.post("/runs", headers=headers, content=b"?" * 2097152)).status_code == 422
+
+
+def test_unsealed_host_is_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import patch
+
+    from ghost import bootstrap
+
+    monkeypatch.delenv("GHOST_SEALED", raising=False)
+    monkeypatch.setenv("GHOST_HOST", "0.0.0.0")  # noqa: S104
+    monkeypatch.setenv("GHOST_SHELL_WRAPPER", '["wrapper"]')
+    with patch.object(bootstrap.uvicorn, "run") as serve:
+        bootstrap.main()
+    assert serve.call_args.kwargs["host"] == "127.0.0.1"

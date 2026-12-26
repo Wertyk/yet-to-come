@@ -89,5 +89,5 @@ class Batch:
 
 
 def preview(text: str, path: str, notice: str) -> str:
-    suffix = f"\n[Remaining output omitted. Full tool result in {path}.]{notice}"
+    suffix = f'\n[Remaining output omitted. Full tool result in "{path}".]{notice}'
     return text[: RESULT_LIMIT - len(suffix)] + suffix

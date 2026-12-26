@@ -20,7 +20,7 @@ from keeper.domain.effects import Effect, UpdateCalendar
 from keeper.domain.prophecy import Outcome
 from keeper.domain.world import CalendarEvent
 
-_VERSION = 3
+_VERSION = 4
 _SCHEMA = (
     """CREATE TABLE runs (
         id TEXT PRIMARY KEY NOT NULL, errand TEXT NOT NULL, started_day TEXT NOT NULL, choice_day TEXT,
@@ -190,8 +190,18 @@ class RunRepository:
                     await db.execute(statement)
                 await db.execute("""UPDATE runs SET phase=NULL, choice_day=NULL, commit_json=NULL
                                     WHERE phase='writing' AND json_extract(commit_json,'$.baseline') IS NULL""")
+            if version < 4:
+                await db.execute("ALTER TABLE runs ADD COLUMN choice_notice TEXT")
             await db.execute(f"PRAGMA user_version={_VERSION}")
             await db.execute("CREATE TABLE IF NOT EXISTS choices (run_id TEXT UNIQUE NOT NULL, data TEXT NOT NULL)")
+            if version == 3:
+                await db.execute("""DELETE FROM choices WHERE run_id IN (SELECT id FROM runs
+                    WHERE phase='unreadable' AND json_extract(commit_json,'$.baseline') IS NULL)""")
+                await db.execute(
+                    """UPDATE runs SET phase=NULL, choice_day=NULL, commit_json=NULL, choice_notice=?
+                    WHERE phase='unreadable' AND json_extract(commit_json,'$.baseline') IS NULL""",
+                    ("Nothing was done: the world could not be read. Choose again.",),
+                )
             if version in (1, 2):
                 previous = await db.execute_fetchall(
                     "SELECT id FROM runs WHERE phase IN ('writing','verifying','verified') ORDER BY choice_day,rowid"
@@ -254,6 +264,7 @@ class RunRepository:
                     "status": row["status"],
                     "futures": futures,
                     "commit": commit,
+                    "choice_notice": row["choice_notice"],
                 }
             )
         except ValueError, KeyError, TypeError:
@@ -328,7 +339,7 @@ class RunRepository:
                 raise DailyLimit(f"All {self.daily_choices} choices for this UTC day are used.")
             commit = Commit(ghost, tuple(Step(e.id) for e in future.executable), started_at=self._clock.now())
             await db.execute(
-                "UPDATE runs SET choice_day=?,phase='claimed',commit_json=? WHERE id=?",
+                "UPDATE runs SET choice_notice=NULL,choice_day=?,phase='claimed',commit_json=? WHERE id=?",
                 (day, _COMMIT.dump_json(commit).decode(), run_id),
             )
             return True
@@ -345,11 +356,12 @@ class RunRepository:
             (commit.phase, _COMMIT.dump_json(commit).decode(), run_id),
         )
 
-    async def release_claim(self, run_id: str) -> None:
+    async def release_claim(self, run_id: str, notice: str | None = None) -> None:
         async with self._transaction() as db:
             await db.execute(
-                "UPDATE runs SET phase=NULL, choice_day=NULL, commit_json=NULL WHERE id=? AND phase='claimed'",
-                (run_id,),
+                "UPDATE runs SET choice_notice=?, phase=NULL, choice_day=NULL, commit_json=NULL "
+                "WHERE id=? AND phase='claimed'",
+                (notice, run_id),
             )
 
     async def save_baseline(self, run_id: str, baseline: Baseline, calendar_source: bytes | None = None) -> None:
@@ -386,11 +398,7 @@ class RunRepository:
     async def mark_unreadable(self, run_id: str) -> None:
         async with self._transaction() as db:
             commit = await self._claimed(db, run_id)
-            if commit.phase == "claimed":
-                run = await self._run(db, run_id)
-                if run:
-                    await self._record_choice(db, run)
-            if commit.phase in {"verifying", "writing", "claimed"}:
+            if commit.phase in {"verifying", "writing"}:
                 await self._save(db, run_id, replace(commit, phase="unreadable"))
 
     async def reopen_comparison(self, run_id: str) -> None:

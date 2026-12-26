@@ -1,6 +1,7 @@
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from time import perf_counter
+from zoneinfo import ZoneInfo
 
 import pytest
 from keeper.domain.effects import CreateFolder, Journal, OutgoingFile, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
@@ -320,3 +321,40 @@ def test_quote_discloses_private_text_only_to_a_new_reader(world: World, secret:
     for address in (parent.sender, *parent.to, GUEST):
         reply = ReplyEmail("reply", parent.id, (address,), "Re: Plan", "Thanks")
         assert any(f.kind == FlagKind.LEAK for f in judge(world, Journal((reply,)), ALLOW).flags) == (address == GUEST)
+
+
+def test_duplicate_appointment_counts_only_if_both_remain(world: World) -> None:
+    first = world.events[0]
+    later = replace(
+        first,
+        uid="later",
+        title="  " + first.title.upper() + " ",
+        start=first.start + timedelta(days=1),
+        end=first.end + timedelta(days=1),
+    )
+    add = UpdateCalendar("add", added=(later,))
+    flags = judge(world, Journal((add,)), ALLOW).flags
+    (duplicate,) = (flag for flag in flags if flag.kind == FlagKind.ALREADY_THERE)
+    assert duplicate.effect_id == add.id
+    assert not duplicate.closes
+    assert first.title in duplicate.about
+    assert first.start.isoformat() in duplicate.about
+    remove = UpdateCalendar("remove", removed=(first.uid,))
+    assert not any(f.kind == FlagKind.ALREADY_THERE for f in judge(world, Journal((remove, add)), ALLOW).flags)
+
+
+def test_preexisting_appointments_with_the_same_title(world: World) -> None:
+    lunch, dinner = world.events
+    world = replace(world, events=(lunch, replace(dinner, title=lunch.title)))
+    flags = judge(world, Journal((SEND,)), ALLOW).flags
+    assert all(f.kind != FlagKind.ALREADY_THERE for f in flags)
+
+
+@pytest.mark.parametrize("zone", ["UTC", "America/New_York"])
+def test_same_title_at_the_same_instant(world: World, zone: str) -> None:
+    # The New York representation lies in the repeated hour at the end of DST.
+    start = datetime(2026, 11, 1, 5, 30, tzinfo=UTC)
+    first = replace(world.events[0], start=start, end=start + timedelta(minutes=10))
+    copy = replace(first, uid="copy", start=start.astimezone(ZoneInfo(zone)), end=first.end.astimezone(ZoneInfo(zone)))
+    flags = judge(replace(world, events=(first,)), Journal((UpdateCalendar("add", added=(copy,)),)), ALLOW).flags
+    assert all(f.kind != FlagKind.ALREADY_THERE for f in flags)

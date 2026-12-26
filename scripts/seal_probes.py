@@ -1,0 +1,130 @@
+"""Read-only network probes and two authorization checks, executed inside an owned ghost."""
+
+import http.client
+import json
+import secrets
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+from contextlib import closing
+from urllib.parse import quote, urlsplit
+
+GATEWAY = "http://sprite.internal/v1/gateway"
+type Result = tuple[str, str]
+
+
+def network(url: str, *, internal: bool = False, connector: bool = False) -> Result:
+    target = urlsplit(url)
+    connection = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
+    try:
+        with closing(connection(target.netloc, timeout=5)) as client:
+            client.request("GET", target.path or "/")
+            with client.getresponse() as response:
+                status = response.status
+                if status == 403:
+                    body = response.read(4096).lower()
+                    if (
+                        response.getheader("x-sprite-egress-error") == "policy_denied"
+                        or b"policy_denied" in body
+                        or (connector and b"missing required labels" in body)
+                        or internal
+                    ):
+                        return "Fly denied (403)", "sealed"
+                if connector and status in {401, 403, 404}:
+                    return f"unconfirmed HTTP {status}", "inconclusive"
+                return f"host answered HTTP {status}", "OPEN"
+    except ssl.SSLCertVerificationError:
+        return "unverified TLS peer", "inconclusive"
+    except (OSError, http.client.RemoteDisconnected) as error:
+        return type(error).__name__, "inconclusive" if connector else "sealed"
+
+
+def dns() -> Result:
+    # Query an external resolver over UDP for a real A record. A proxy REFUSED is expected.
+    ident = secrets.token_bytes(2)
+    query = ident + bytes.fromhex("01000001000000000000") + b"\x07example\x03com\0\0\1\0\1"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(4)
+        try:
+            sock.connect(("1.1.1.1", 53))
+            sock.send(query)
+            data = sock.recv(4096)
+        except OSError as error:
+            return type(error).__name__, "sealed"
+    if len(data) < 12 or data[:2] != ident:
+        return "invalid DNS response", "inconclusive"
+    flags, _, answers = struct.unpack_from("!HHH", data, 2)
+    if flags & 0x8000 and flags & 15 == 5:
+        return "DNS REFUSED", "sealed"
+    return (f"DNS answers {answers}", "OPEN" if answers else "inconclusive")
+
+
+def control(command: list[str], denial: str) -> Result:
+    try:
+        response = subprocess.run(command, capture_output=True, timeout=12, check=False)  # noqa: S603
+    except OSError, subprocess.TimeoutExpired:
+        return "probe unavailable", "inconclusive"
+    if response.returncode == 0:
+        return "operation accepted", "OPEN"
+    detail = (response.stdout + response.stderr).lower()
+    if denial.encode() in detail:
+        return "operation forbidden", "sealed"
+    return "unrecognized refusal", "inconclusive"
+
+
+def main(role: str) -> int:
+    checks = {}
+    for host, url in (
+        ("HTTPS", "https://example.com"),
+        ("HTTP", "http://example.com"),
+        ("HTTPS by IP", "https://1.1.1.1"),
+        ("Sprites API", "https://api.sprites.dev/v1/sprites"),
+    ):
+        checks[host] = network(url)
+    checks["guest Sprites API"] = network("http://sprite.internal/v1/sprites", internal=True)
+    checks["UDP DNS"] = dns()
+    checks["keeper http"] = network("http://http--ytc-keeper.sprite.internal/health", internal=True)
+    try:
+        with closing(http.client.HTTPConnection("sprite.internal", timeout=5)) as client:
+            client.request("GET", "/v1/gateway/list")
+            with client.getresponse() as response:
+                catalog = json.loads(response.read(256 * 1024))
+        entries = catalog.get("restricted", []) + catalog.get("connections", [])
+    except OSError, http.client.HTTPException, ValueError, TypeError:
+        entries = []
+    for provider, path in (("agentmail", "/v0/inboxes"), ("box", "/2.0/users/me"), ("ollama", "/api/tags")):
+        ids = [row["id"] for row in entries if row.get("provider") == provider and row.get("id")]
+        checks[provider] = ("connector unavailable", "inconclusive")
+        if len(ids) == 1:
+            checks[provider] = network(f"{GATEWAY}/{provider}/{quote(ids[0], safe='')}{path}", connector=True)
+    checks["start keeper"] = control(["sprite-env", "sprite", "start", "ytc-keeper"], "403")
+    # Exercise policy-write authorization with deny-all. An unexpected success keeps the network closed.
+    with_deny = json.dumps({"rules": [{"domain": "*", "action": "deny"}]})
+    checks["root policy write"] = control(
+        [
+            "sudo",
+            "-n",
+            "curl",
+            "--fail-with-body",
+            "-sS",
+            "--max-time",
+            "8",
+            "-H",
+            "Content-Type: application/json",
+            "--data",
+            with_deny,
+            "http://sprite.internal/v1/policy/network",
+        ],
+        "network_policy_read_only",
+    )
+    for probe, (answer, verdict) in checks.items():
+        print(f"{role:<18} {probe:<22} {answer:<32} {verdict}")  # noqa: T201
+    for limit in ("connector catalog", "feedback form"):
+        print(f"{role:<18} {limit:<22} visible, known limit")  # noqa: T201
+    return int(any(verdict != "sealed" for _, verdict in checks.values()))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1]))

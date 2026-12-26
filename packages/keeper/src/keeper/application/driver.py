@@ -146,7 +146,12 @@ class Driver:
                     remaining = (deadline - clock.now()).total_seconds()
                     if remaining > 0:
                         await self.commit.sleep(min(next(pauses, 300), remaining))
-            await self.repository.mark_unreadable(run_id)
+            if (await self.state(run_id)).claimed().phase == "claimed":
+                await self.repository.release_claim(
+                    run_id, "Nothing was done: the world could not be read. Choose again."
+                )
+            else:
+                await self.repository.mark_unreadable(run_id)
         finally:
             self.preflights.pop(run_id, None)
             if prepared and not prepared.done():

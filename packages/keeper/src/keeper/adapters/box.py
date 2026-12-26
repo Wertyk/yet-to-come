@@ -254,11 +254,11 @@ class FileWriter(_Tree):
         check_path(path)
         await self._with_current_ids(lambda: self._directory(_join(self._root, path)))
 
-    async def put(self, path: str, content: bytes) -> StoredFile:
+    async def put(self, path: str, content: bytes, *, replace_ids: frozenset[str] | None = None) -> StoredFile:
         check_path(path)
-        return await self._with_current_ids(lambda: self._put(path, content))
+        return await self._with_current_ids(lambda: self._put(path, content, replace_ids))
 
-    async def _put(self, path: str, content: bytes) -> StoredFile:
+    async def _put(self, path: str, content: bytes, replace_ids: frozenset[str] | None) -> StoredFile:
         directory, _, name = path.rpartition("/")
         parent = await self._directory(_join(self._root, directory) if directory else self._root)
         checksum = sha1(content, usedforsecurity=False).hexdigest()
@@ -297,6 +297,8 @@ class FileWriter(_Tree):
             identifier, spelling = result.id, result.name
         else:
             identifier, spelling = known.id, known.path.rpartition("/")[2]
+        if replace_ids is not None and identifier not in replace_ids:
+            raise ValueError("An unmanaged file occupies a seed path.")
         file = await self._gateway.write_json(
             "upload a file version",
             f"/upload/files/{quote(identifier, safe='')}/content",

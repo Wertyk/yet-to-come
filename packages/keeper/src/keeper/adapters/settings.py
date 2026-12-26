@@ -1,11 +1,13 @@
+import json
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AwareDatetime, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from ytc_contract.messages import Ghost
 
+from keeper.adapters.demo import SeedWorld
 from keeper.domain.world import bare_address, check_path
 
 
@@ -89,3 +91,60 @@ class Settings(BaseSettings):
             if self.runs_folder != "in_place" and (world.startswith(runs) or runs.startswith(world)):
                 raise ValueError("world_folder and runs_folder must be separate trees.")
         return self
+
+
+STATE = Path("/home/sprite/ytc/state")
+
+
+def connected_settings(path: Path = STATE / "settings.json") -> Settings:
+    values = json.loads(path.read_bytes())
+    book = values.pop("address_book")
+    for role, logical in Settings().addresses.items():
+        (real,) = (real for real, alias in book.items() if alias == logical)
+        values[role + "_inbox"] = real
+    return Settings.model_validate(values)
+
+
+def connector_url(settings: Settings, provider: str, identifier: str) -> str:
+    from urllib.parse import quote
+
+    return f"{settings.gateway_url.rstrip('/')}/{provider}/{quote(identifier, safe='')}"
+
+
+def connectors(catalog: dict[str, Any]) -> dict[str, str]:
+    result = {}
+    for provider in ("agentmail", "box", "ollama"):
+        matches = [c["id"] for c in catalog["connections"] if c["provider"] == provider]
+        if len(matches) != 1 or not isinstance(matches[0], str) or not matches[0]:
+            raise ValueError(f"Expected one connected {provider} connector.")
+        result[provider + "_connector"] = matches[0]
+    return result
+
+
+def configuration(catalog: dict[str, Any], boxes: list[dict[str, Any]], root: Path, state: Path) -> bytes:
+    if len(boxes) != 3 or len({b["inbox_id"] for b in boxes}) != 3:
+        raise ValueError("Expected three inboxes.")
+    roles = {"Family": "family", "Work": "work"}
+    addresses = Settings().addresses
+    book = {b["inbox_id"]: addresses[roles.get(b.get("display_name"), "owner")] for b in boxes}
+    if set(book.values()) != set(addresses.values()):
+        raise ValueError("Expected Family, Work and the owner.")
+    seed = SeedWorld.model_validate_json((root / "world.json").read_bytes())
+    data: dict[str, object] = {
+        **connectors(catalog),
+        "world": "connected",
+        "demo_root": str(root.resolve()),
+        "address_book": book,
+        "database": str(state / "keeper.sqlite"),
+        "story_file": str(state / "story.json"),
+        "owner_name": seed.owner,
+        "zone": seed.zone,
+        "now": seed.now.isoformat(),
+        "stop": "sprite",
+        "world_folder": "Yet to Come/World",
+        "runs_folder": "Yet to Come/Runs",
+    }
+    for ghost in ("past", "present", "future"):
+        data[ghost + "_sprite"] = "ytc-ghost-" + ghost
+        data[ghost + "_url"] = f"http://ghost--ytc-ghost-{ghost}.sprite.internal"
+    return json.dumps(data, sort_keys=True).encode()

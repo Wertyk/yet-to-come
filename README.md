@@ -15,3 +15,18 @@ uv run python scripts/rehearse.py "Sort out dinner on the 30th." --choose presen
 The command starts three loopback ghost processes, sandboxes their shell commands, and shows their steps, flags,
 promises and pairwise differences. It reads the invented household from `demo/`. The optional choice writes to a
 temporary demo mailbox and run folder and prints the comparison. Use `--letter TEXT` to include a visitor's letter.
+
+## Provisioning the Sprites
+
+Run `scripts/provision.sh` for initial setup or a repair. It registers the keeper as `http` on port 8080, sets
+the keeper's `url_auth` to `sprite`, and prints the setting. This makes a previously published demo private.
+The ghost template and its three forks use the `ghost` service. Provisioning restores private access to both
+the Sprite URL and the named service on each ghost.
+
+After provisioning, run `scripts/provision.sh --public`. It closes any public ghost URLs before prompting.
+Type `public` to publish the keeper. Share its short
+address, `https://<sprite>-<suffix>.sprites.app/`. Fly also opens the organization-qualified address for the same
+`http` service. [Fly Sprites quickstart](https://docs.fly.io/sprites/quickstart)
+
+For code updates during judging, run `scripts/provision.sh --keep-public`. It performs ordinary provisioning
+and prints the keeper's existing `url_auth`. A public keeper stays public and a private keeper stays private.

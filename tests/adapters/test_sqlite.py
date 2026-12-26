@@ -287,6 +287,7 @@ async def test_previous_schema_preserves_choices_and_their_futures(
         await repo.save_step("run", Step("s1", "attempted", 1), Step("s1"))
         original = await repo.get_run("run")
     with closing(sqlite3.connect(path, autocommit=True)) as db:
+        db.execute("ALTER TABLE runs DROP COLUMN choice_notice")
         db.execute("ALTER TABLE runs DROP COLUMN calendar_source")
         db.execute("PRAGMA user_version=1")
     async with RunRepository(path, clock) as migrated:
@@ -313,3 +314,41 @@ async def test_database_keeps_demo_choices_out_of_a_connected_world(tmp_path: Pa
     async with RunRepository(path, clock) as connected:
         with pytest.raises(ValueError, match="another world"):
             await connected.bind_world("connected")
+
+
+async def test_choice_notice_survives_restart_and_clears_on_new_claim(
+    tmp_path: Path, clock: ManualClock, future: Future
+) -> None:
+    path = tmp_path / "runs.db"
+    async with RunRepository(path, clock, daily_choices=1) as repo:
+        await ready(repo, "run", future)
+        await repo.claim_commit("run", "past")
+        await repo.release_claim("run", "Choose again.")
+    async with RunRepository(path, clock, daily_choices=1) as repo:
+        run = await repo.get_run("run")
+        assert run
+        assert run.choice_notice == "Choose again."
+        assert run.commit is None
+        await repo.claim_commit("run", "past")
+        run = await repo.get_run("run")
+        assert run
+        assert run.choice_notice is None
+
+
+async def test_v3_unstarted_unreadable_choice_is_released(tmp_path: Path, clock: ManualClock, future: Future) -> None:
+    path = tmp_path / "runs.sqlite"
+    async with RunRepository(path, clock, daily_choices=1) as repo:
+        await ready(repo, "run", future)
+        await repo.claim_commit("run", "past")
+    with closing(sqlite3.connect(path, autocommit=True)) as db:
+        db.execute("ALTER TABLE runs DROP COLUMN choice_notice")
+        db.execute("UPDATE runs SET phase='unreadable',commit_json=json_set(commit_json,'$.phase','unreadable')")
+        db.execute("INSERT INTO choices VALUES('run','{}')")
+        db.execute("PRAGMA user_version=3")
+    async with RunRepository(path, clock, daily_choices=1) as repo:
+        run = await repo.get_run("run")
+        assert run
+        assert run.choice_notice == "Nothing was done: the world could not be read. Choose again."
+        assert run.commit is None
+        assert await repo.recent_choices() == ()
+        assert await repo.claim_commit("run", "past")

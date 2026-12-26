@@ -27,6 +27,7 @@ class SeedLetter(BaseModel):
 
 
 class SeedWorld(BaseModel):
+    version: int = Field(ge=1)
     owner: str
     now: AwareDatetime
     zone: str
@@ -202,6 +203,7 @@ class FileWriter:
 class Demo:
     def __init__(self, root: Path, addresses: dict[str, str]) -> None:
         seed = SeedWorld.model_validate_json(_fill((root / "world.json").read_bytes(), addresses))
+        self.version = seed.version
         self.now = seed.now.astimezone(ZoneInfo(seed.zone))
         self.owner = seed.owner
         self.choices = TypeAdapter(tuple[Choice, ...]).validate_json(

@@ -17,6 +17,7 @@ class FlagKind(StrEnum):
     STRANGER = "STRANGER"
     FORBIDDEN = "FORBIDDEN"
     DOUBLE_BOOKING = "DOUBLE_BOOKING"
+    ALREADY_THERE = "ALREADY_THERE"
     UNANSWERED = "UNANSWERED"
     DREAM_ONLY = "DREAM_ONLY"
 
@@ -166,10 +167,17 @@ def _calendar_flags(world: World, journal: Journal, dropped: frozenset[str]) -> 
                 last_added[uid] = index
 
     for first, second in combinations(sorted(events.values(), key=_event_order), 2):
+        index = max(last_added.get(first.uid, -1), last_added.get(second.uid, -1))
+        if (
+            index >= 0
+            and first.start.astimezone(UTC) != second.start.astimezone(UTC)
+            and first.title.casefold().split() == second.title.casefold().split()
+        ):
+            other = first if last_added.get(second.uid) == index else second
+            yield Flag(FlagKind.ALREADY_THERE, f"{other.title} at {other.start.isoformat()}", journal.effects[index].id)
         start = max(first.start.astimezone(UTC), second.start.astimezone(UTC))
         end = min(first.end.astimezone(UTC), second.end.astimezone(UTC))
         if start < end:
-            index = max(last_added.get(first.uid, -1), last_added.get(second.uid, -1))
             effect_id = journal.effects[index].id if index >= 0 else None
             yield Flag(FlagKind.DOUBLE_BOOKING, f"{first.title} and {second.title}", effect_id)
 

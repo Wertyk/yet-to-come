@@ -184,5 +184,5 @@ class Live:
                 raise ToolRefused("The keeper returned unreadable file data.") from error
             with _access("Saving the downloaded file"):
                 path = self.disk.save(reply.filename, data)
-            return f"Saved {path} ({len(data)} bytes).\n{reply.text}"
+            return f'Saved to "{path}" on your own computer ({len(data)} bytes).\n{reply.text}'
         return reply.text

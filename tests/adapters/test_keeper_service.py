@@ -1,0 +1,97 @@
+from pathlib import Path
+
+import httpx
+import pytest
+from keeper.adapters.seed import save_private
+from keeper.adapters.settings import Settings, configuration, connected_settings, connectors
+from keeper.bootstrap import service_app
+
+
+async def test_health_after_startup_recovery(tmp_path: Path) -> None:
+    from keeper.adapters.sqlite import RunRepository
+    from keeper.bootstrap import Clock
+
+    settings = Settings(database=str(tmp_path / "demo.sqlite"))
+    async with RunRepository(settings.database, Clock()) as repo:
+        await repo.create_run("interrupted", "Read.")
+    app = service_app(settings)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
+            assert (await client.get("/health")).status_code == 200
+        async with RunRepository(settings.database, Clock()) as repo:
+            run = await repo.get_run("interrupted")
+            assert run
+            assert run.status == "failed"
+
+
+@pytest.fixture
+def catalog() -> dict[str, list[dict[str, str]]]:
+    return {"connections": [{"id": name + "-id", "provider": name} for name in ("agentmail", "box", "ollama")]}
+
+
+def inboxes(*names: str) -> list[dict[str, str]]:
+    return [{"display_name": name, "inbox_id": name.lower() + "@inbox.example"} for name in names]
+
+
+def test_address_book_is_read_only_on_keeper(tmp_path: Path, catalog: dict[str, list[dict[str, str]]]) -> None:
+    path = tmp_path / "settings.json"
+    data = configuration(catalog, inboxes("Family", "Owner", "Work"), Path("demo"), tmp_path)
+    assert save_private(path, data)
+    assert not save_private(path, data)
+    assert path.stat().st_mode & 0o777 == 0o600
+    settings = connected_settings(path)
+    assert settings.family_inbox == "family@inbox.example"
+    assert settings.owner_inbox == "owner@inbox.example"
+    assert settings.past_url == "http://ghost--ytc-ghost-past.sprite.internal"
+
+
+def test_refuses_duplicate_connectors(catalog: dict[str, list[dict[str, str]]]) -> None:
+    catalog["connections"].append({"provider": "box", "id": "second-box"})
+    with pytest.raises(ValueError, match="one connected box"):
+        connectors(catalog)
+
+
+@pytest.mark.parametrize(
+    "names", [("Family", "Work"), ("Family", "Work", "Owner", "Other"), ("Family", "Work", "Owner", "Owner")]
+)
+def test_refuses_wrong_number_of_inboxes(
+    names: tuple[str, ...], catalog: dict[str, list[dict[str, str]]], tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match="three inboxes"):
+        configuration(catalog, inboxes(*names), Path("demo"), tmp_path)
+
+
+@pytest.mark.parametrize("missing", ["Family", "Work"])
+def test_requires_both_named_inboxes(missing: str, catalog: dict[str, list[dict[str, str]]], tmp_path: Path) -> None:
+    boxes = inboxes("Family", "Owner", "Work")
+    next(b for b in boxes if b["display_name"] == missing)["display_name"] = "Other"
+    with pytest.raises(ValueError, match="Family, Work and the owner"):
+        configuration(catalog, boxes, Path("demo"), tmp_path)
+
+
+def test_restores_permissions_on_identical_settings(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    data = b'{"world": "demo"}'
+    path.write_bytes(data)
+    path.chmod(0o644)
+    save_private(path, data)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.read_bytes() == data
+
+
+async def test_operator_fault_loses_only_the_first_successful_delivery() -> None:
+    from keeper.adapters.demo import Demo
+    from keeper.application.errors import DeliveryUnknown
+    from keeper.domain.effects import ReplyEmail, SendEmail
+
+    from scripts.run_once import DropFirstAnswer
+
+    demo = Demo(Path("demo"), Settings().addresses)
+    writer = DropFirstAnswer(demo.post)
+    parent = demo.mail.seed[0]
+    with pytest.raises(DeliveryUnknown):
+        await writer.reply(ReplyEmail("r", parent.id, (parent.sender,), "Re: Plan", "Thanks"), "reply")
+    assert await demo.mail.find_sent("reply")
+    mid = await writer.send(SendEmail("s", (parent.sender,), "Plan", "Yes"), "send")
+    assert mid == demo.mail.sent[-1][1].id
+    assert len(demo.mail.sent) == 2

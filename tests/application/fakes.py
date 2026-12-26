@@ -299,7 +299,11 @@ class MemoryRepository:
             raise DailyLimit
         self.claim_days[run_id] = day
         self.choices[day] += 1
-        self.runs[run_id] = replace(run, commit=Commit(ghost, tuple(Step(e.id) for e in future.executable)))
+        self.runs[run_id] = replace(
+            run,
+            choice_notice=None,
+            commit=Commit(ghost, tuple(Step(e.id) for e in future.executable), started_at=self.clock.now()),
+        )
         self.trace.append("claim")
         return True
 
@@ -319,10 +323,10 @@ class MemoryRepository:
             raise Busy
         self._save(run_id, replace(self.runs[run_id].claimed(), phase="verifying", started_at=self.clock.now()))
 
-    async def release_claim(self, run_id: str) -> None:
+    async def release_claim(self, run_id: str, notice: str | None = None) -> None:
         run = self.runs[run_id]
         if run.claimed().phase == "claimed":
-            self.runs[run_id] = replace(run, commit=None)
+            self.runs[run_id] = replace(run, commit=None, choice_notice=notice)
             self.choices[self.claim_days.pop(run_id)] -= 1
 
     async def save_baseline(self, run_id: str, baseline: Baseline, calendar_source: bytes | None = None) -> None:

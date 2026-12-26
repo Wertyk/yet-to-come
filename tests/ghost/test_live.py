@@ -132,7 +132,7 @@ async def test_attachment_lands_on_disk_and_can_be_sent_on(name: str) -> None:
     assert isinstance(await Live(keeper, Shell(), disk)(BRIEF), Finished)
     assert disk.files[path] == data
     result = keeper.questions[1][0][-1].content
-    assert path in result
+    assert f'Saved to "{path}" on your own computer (5 bytes).' in result
     assert "5 bytes" in result
     assert encoded not in repr(keeper.questions)
     for _, args in keeper.actions[1:3]:
@@ -152,7 +152,7 @@ async def test_tool_preview_including_omission_notice_fits_and_the_whole_result_
     assert len(preview) <= 20000
     assert preview.startswith(result[:100])
     assert "again" in preview
-    assert any(path in preview and content == result.encode() for path, content in disk.files.items())
+    assert any(f'"{path}"' in preview and content == result.encode() for path, content in disk.files.items())
 
 
 async def test_tool_exception_is_recoverable_and_internal_failure_names_only_its_type() -> None:

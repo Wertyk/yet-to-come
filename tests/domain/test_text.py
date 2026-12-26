@@ -53,13 +53,23 @@ def test_readable_text_decodes_unicode_and_consumes_the_bom(prefix: bytes, encod
         "notes".encode("utf-32-be"),
         codecs.BOM_UTF16_BE + b"\x00",
         codecs.BOM_UTF32_LE + b"a\x00",
+        b"GIF89a\x01\x00",
+    ],
+)
+def test_readable_text_skips_binary_and_invalid_encodings(content: bytes) -> None:
+    assert readable_text(content) is None
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
         b"%PDF-1.4\n1 0 obj\n(Dinner at noon)\nendobj\n%%EOF",
         b"PK\x03\x04Notes",
         b"GIF89a\x01\x01\x01\x01",
     ],
 )
-def test_readable_text_skips_binary_and_invalid_encodings(content: bytes) -> None:
-    assert readable_text(content) is None
+def test_readable_text_decodes_text_with_a_file_header(content: bytes) -> None:
+    assert readable_text(content) == content.decode()
 
 
 @pytest.mark.parametrize(

@@ -67,6 +67,10 @@ class UploadFile:
     def __post_init__(self) -> None:
         check_path(self.path)
 
+    @property
+    def sha1(self) -> str:
+        return sha1(self.content, usedforsecurity=False).hexdigest()
+
 
 @dataclass(frozen=True, slots=True)
 class UpdateCalendar:

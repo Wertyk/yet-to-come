@@ -2,7 +2,6 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC
-from hashlib import sha1
 
 from keeper.domain.effects import CreateFolder, Effect, Journal, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.overlay import dream_only
@@ -31,6 +30,7 @@ class Observation:
     files: tuple[StoredFile, ...]
     folders: tuple[str, ...]
     events: tuple[CalendarEvent, ...]
+    calendar_present: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,12 +88,15 @@ def _matches_mail_text(effect: SendEmail | ReplyEmail, text: str) -> bool:
     return (before_quote is not None and before_quote.split() in allowed) or text.split() in allowed
 
 
-def _mail(effect: SendEmail | ReplyEmail, matches: list[SentMessage]) -> Outcome:
+def _mail_prediction(effect: SendEmail | ReplyEmail) -> Prediction:
     files = tuple((f.filename, len(f.content)) for f in effect.files)
     to = _addresses(effect.to)
     action = "Send the reply" if isinstance(effect, ReplyEmail) else "Send the letter"
     says = f"{action} “{_excerpt(effect.subject)}” to {to} with {_attachments(files)}."
-    prediction = Prediction(effect.id, f"{says} Its text begins “{_excerpt(effect.text)}”.")
+    return Prediction(effect.id, f"{says} Its text begins “{_excerpt(effect.text)}”.")
+
+
+def _mail(effect: SendEmail | ReplyEmail, prediction: Prediction, matches: list[SentMessage]) -> Outcome:
     if not matches:
         return Outcome(prediction, False, "No sent letter carried its label.")
     if len(matches) > 1:
@@ -108,23 +111,26 @@ def _mail(effect: SendEmail | ReplyEmail, matches: list[SentMessage]) -> Outcome
         differences.append(f"Its subject was “{_excerpt(sent.subject)}”.")
     if not _matches_mail_text(effect, sent.text):
         differences.append(f"Its text differed and began “{_excerpt(sent.text)}”.")
-    if sorted(sent.files) != sorted(files):
+    if sorted(sent.files) != sorted((f.filename, len(f.content)) for f in effect.files):
         differences.append(f"It carried {_attachments(sent.files)}.")
-    return Outcome(prediction, not differences, " ".join(differences) or f"One matching letter went to {to}.")
+    return Outcome(
+        prediction, not differences, " ".join(differences) or f"One matching letter went to {_addresses(effect.to)}."
+    )
 
 
-def _upload(effect: UploadFile, final: UploadFile, replaced: bool, found: StoredFile | None) -> Outcome:
-    size = len(final.content)
-    digest = sha1(final.content, usedforsecurity=False).hexdigest()
+def _upload_prediction(effect: UploadFile, final: UploadFile, replaced: bool) -> Prediction:
     says = f"Upload “{effect.path}” ({len(effect.content)} bytes)"
     if replaced:
-        says += f", later replaced by the {size}-byte version"
-    prediction = Prediction(effect.id, f"{says}. The final SHA-1 is {digest}.")
+        says += f", later replaced by the {len(final.content)}-byte version"
+    return Prediction(effect.id, f"{says}. The final SHA-1 is {final.sha1}.")
+
+
+def _upload(path: str, final: UploadFile, prediction: Prediction, found: StoredFile | None) -> Outcome:
     if found is None:
-        return Outcome(prediction, False, f"The file “{effect.path}” was missing.")
+        return Outcome(prediction, False, f"The file “{path}” was missing.")
     return Outcome(
         prediction,
-        found.sha1.casefold() == digest and found.size == size,
+        found.sha1.casefold() == final.sha1 and found.size == len(final.content),
         f"The file “{found.path}” contained {found.size} bytes with SHA-1 {found.sha1}.",
     )
 
@@ -143,22 +149,31 @@ def _same_event(expected: CalendarEvent | None, found: CalendarEvent | None) -> 
     )
 
 
-def _calendar(
+type FinalEvents = dict[str, tuple[int, CalendarEvent | None]]
+
+
+def _calendar_prediction(
     effect: UpdateCalendar,
     index: int,
-    final: dict[str, tuple[int, CalendarEvent | None]],
-    observed: dict[str, CalendarEvent],
-) -> Outcome:
+    final: FinalEvents,
+) -> Prediction:
     promises: list[str] = []
-    findings: list[str] = []
-    came_true = True
     for uid, original in effect.changes().items():
         position, expected = final[uid]
         says = f"Remove event “{uid}”" if original is None else f"Add {_event_details(original)}"
         if position > index:
             says += ", later removed" if expected is None else f", later replaced by {_event_details(expected)}"
         promises.append(says + ".")
+    return Prediction(effect.id, " ".join(promises) or "Make no calendar changes.")
 
+
+def _calendar(
+    effect: UpdateCalendar, prediction: Prediction, final: FinalEvents, observed: dict[str, CalendarEvent]
+) -> Outcome:
+    findings: list[str] = []
+    came_true = True
+    for uid in effect.changes():
+        _, expected = final[uid]
         found = observed.get(uid)
         if found is None:
             title = expected.title if expected is not None else uid
@@ -166,7 +181,6 @@ def _calendar(
         else:
             findings.append(f"The calendar listed {_event_details(found)}.")
         came_true = came_true and _same_event(expected, found)
-    prediction = Prediction(effect.id, " ".join(promises) or "Make no calendar changes.")
     return Outcome(prediction, came_true, " ".join(findings) or "There were no event changes to verify.")
 
 
@@ -179,17 +193,38 @@ def _delivery_summary(messages: tuple[SentMessage, ...], *, unexpected: bool = F
     return f"{len(messages)} {kind}{noun} went to {recipients}."
 
 
-def compare(effects: tuple[Effect, ...], seen: Observation) -> tuple[Outcome, ...]:
+def _final_versions(effects: tuple[Effect, ...]) -> tuple[dict[str, tuple[int, UploadFile]], FinalEvents]:
     uploads: dict[str, tuple[int, UploadFile]] = {}
     calendar: dict[str, tuple[int, CalendarEvent | None]] = {}
-    labels: set[str] = set()
     for index, effect in enumerate(effects):
         if isinstance(effect, UploadFile):
             uploads[path_key(effect.path)] = index, effect
         elif isinstance(effect, UpdateCalendar):
             calendar.update((uid, (index, event)) for uid, event in effect.changes().items())
-        elif isinstance(effect, (SendEmail, ReplyEmail)):
-            labels.add(label_of(effect.id))
+    return uploads, calendar
+
+
+def predictions(effects: tuple[Effect, ...]) -> tuple[Prediction, ...]:
+    uploads, calendar = _final_versions(effects)
+    promises: list[Prediction] = []
+    for index, effect in enumerate(effects):
+        if isinstance(effect, (SendEmail, ReplyEmail)):
+            promise = _mail_prediction(effect)
+        elif isinstance(effect, UploadFile):
+            last, version = uploads[path_key(effect.path)]
+            promise = _upload_prediction(effect, version, last > index)
+        elif isinstance(effect, CreateFolder):
+            promise = Prediction(effect.id, f"Create the folder “{effect.path}”.")
+        else:
+            promise = _calendar_prediction(effect, index, calendar)
+        promises.append(promise)
+    return (*promises, Prediction(None, "Nothing else left the building."))
+
+
+def compare(effects: tuple[Effect, ...], seen: Observation) -> tuple[Outcome, ...]:
+    uploads, calendar = _final_versions(effects)
+    promises = predictions(effects)
+    labels = {label_of(e.id) for e in effects if isinstance(e, (SendEmail, ReplyEmail))}
 
     sent: dict[str | None, list[SentMessage]] = defaultdict(list)
     for message in seen.sent:
@@ -198,15 +233,14 @@ def compare(effects: tuple[Effect, ...], seen: Observation) -> tuple[Outcome, ..
     folders = {path_key(path): path for path in seen.folders}
     events = {event.uid: event for event in seen.events}
     outcomes: list[Outcome] = []
-    for index, effect in enumerate(effects):
+    for effect, prediction in zip(effects, promises[:-1], strict=True):
         if isinstance(effect, (SendEmail, ReplyEmail)):
-            outcome = _mail(effect, sent[label_of(effect.id)])
+            outcome = _mail(effect, prediction, sent[label_of(effect.id)])
         elif isinstance(effect, UploadFile):
             path = path_key(effect.path)
-            last, version = uploads[path]
-            outcome = _upload(effect, version, last > index, files.get(path))
+            _, version = uploads[path]
+            outcome = _upload(effect.path, version, prediction, files.get(path))
         elif isinstance(effect, CreateFolder):
-            prediction = Prediction(effect.id, f"Create the folder “{effect.path}”.")
             folder = folders.get(path_key(effect.path))
             finding = (
                 f"The folder “{folder}” was present."
@@ -214,8 +248,10 @@ def compare(effects: tuple[Effect, ...], seen: Observation) -> tuple[Outcome, ..
                 else f"The folder “{effect.path}” was missing."
             )
             outcome = Outcome(prediction, folder is not None, finding)
+        elif seen.calendar_present:
+            outcome = _calendar(effect, prediction, calendar, events)
         else:
-            outcome = _calendar(effect, index, calendar, events)
+            outcome = Outcome(prediction, False, "The calendar file was missing.")
         outcomes.append(outcome)
 
     extra = tuple(message for message in seen.sent if message.label not in labels)
@@ -224,5 +260,5 @@ def compare(effects: tuple[Effect, ...], seen: Observation) -> tuple[Outcome, ..
         report += " " + _delivery_summary(extra, unexpected=True)
     elif seen.sent:
         report += " There were 0 unexpected letters."
-    outcomes.append(Outcome(Prediction(None, "Nothing else left the building."), not extra, report))
+    outcomes.append(Outcome(promises[-1], not extra, report))
     return tuple(outcomes)

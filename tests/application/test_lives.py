@@ -1,0 +1,203 @@
+import asyncio
+from collections.abc import Callable
+from typing import TypeAliasType, get_args, get_type_hints
+
+import pytest
+from keeper.application.answer_ghost import AnswerGhost
+from keeper.application.commit_future import CommitFuture
+from keeper.application.errors import FutureClosed
+from keeper.application.live_futures import LiveFutures
+from keeper.application.load_world import LoadWorld
+from keeper.application.ports import FileReader, FileWriter, LanguageModel, MailboxWriter
+from keeper.application.verify_prophecy import VerifyProphecy
+from keeper.domain.world import CalendarEvent
+from ytc_contract.messages import Failed, Finished, ModelCall
+from ytc_contract.tools import TOOL_ARGUMENTS
+
+from tests.application.fakes import FAMILY, GHOSTS, NOW, Desk, tool
+
+
+def dependencies(cls: type) -> set[object]:
+    seen: set[object] = set()
+
+    def visit(hint: object) -> None:
+        if isinstance(hint, list):
+            for item in hint:
+                visit(item)
+            return
+        if hint in seen:
+            return
+        seen.add(hint)
+        if isinstance(hint, TypeAliasType):
+            visit(hint.__value__)
+        for arg in get_args(hint):
+            visit(arg)
+        if isinstance(hint, type) and hint.__module__.startswith("keeper.application"):
+            for base in hint.__bases__:
+                visit(base)
+            for value in get_type_hints(hint.__init__).values():
+                visit(value)
+            # A port could return or accept a combined adapter from one of its methods.
+            for method in vars(hint).values():
+                if isinstance(method, Callable) and getattr(method, "__annotations__", None):
+                    for value in get_type_hints(method).values():
+                        visit(value)
+
+    visit(cls)
+    return seen
+
+
+@pytest.mark.parametrize("use_case", [LoadWorld, AnswerGhost, LiveFutures, VerifyProphecy])
+def test_answering_a_ghost_has_no_writers(use_case: type) -> None:
+    hints = dependencies(use_case)
+    assert hints.isdisjoint({FileWriter, MailboxWriter})
+    assert FileReader in hints  # Includes the factory result and the reader inside AnswerGhost.
+    for hint in hints:
+        if isinstance(hint, type):
+            assert not any(hasattr(hint, op) for op in ("send", "create_folder", "put"))
+
+
+def test_model_is_not_a_dependency_of_commit() -> None:
+    hints = dependencies(CommitFuture)
+    assert {MailboxWriter, FileWriter}.issubset(hints)
+    assert LanguageModel not in hints
+    assert LanguageModel in dependencies(LiveFutures)
+
+
+async def test_nothing_is_written_before_a_choice(desk: Desk) -> None:
+    desk.seed.contents["calendar.ics"] = desk.calendar.render((CalendarEvent("lunch", "Lunch", NOW, NOW),))
+    calls = [
+        tool(1, "list_messages"),
+        tool(2, "read_message", id="m1"),
+        tool(3, "save_attachment", message_id="m1", attachment_id="a1"),
+        tool(4, "list_files"),
+        tool(5, "read_file", path="calendar.ics"),
+        tool(6, "list_events"),
+        tool(7, "send_email", to=[FAMILY], subject="Dinner", text="Yes."),
+        tool(8, "reply", message_id="m1", text="Yes."),
+        tool(9, "create_folder", path="Menu"),
+        tool(10, "save_file", path="Menu/soup", content_b64="eA=="),
+        tool(11, "add_event", title="Dinner", start="2026-12-30T18:00", end="2026-12-30T19:00"),
+        tool(12, "remove_event", uid="lunch"),
+    ]
+    assert {c.name for c in calls} == TOOL_ARGUMENTS.keys()
+    run = await desk.dream(calls)
+    assert len(run.futures) == 3
+    assert run.status == "ready"
+    assert all(r.kind == "tool" and r.ok for r in desk.fleet.replies["past"])
+    assert len(run.future("past").effects) == 6
+    assert len(run.future("past").lines) == 12
+    assert not desk.mail.sent
+    assert not desk.faults.calls
+    assert not desk.folders
+    assert all(desk.fleet.trace[g][:2] == ["reset", "begin"] for g in GHOSTS)
+    assert desk.fleet.briefs["present"].persona == desk.personas["present"]
+
+
+async def test_effect_ids_differ_between_runs_and_ghosts(desk: Desk) -> None:
+    call = tool(1, "create_folder", path="Photos")
+    desk.fleet.scripts["future"] = [call, Finished(seq=2, summary="Made a folder.")]
+    first = await desk.dream([call])
+    second = await desk.dream([call])
+    assert [f.effects[0].id for r in (first, second) for f in (r.future("past"), r.future("future"))] == [
+        "run1-past-1",
+        "run1-future-1",
+        "run2-past-1",
+        "run2-future-1",
+    ]
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        Failed(seq=1, reason="Lost the thread."),
+        Finished(seq=2, summary="Out of order."),
+        {"kind": "finished", "seq": 1, "summary": "ok", "extra": 3},
+        Finished.model_construct(seq=1, summary="x" * 2001),
+    ],
+)
+async def test_one_failing_ghost_does_not_stop_the_others(desk: Desk, broken: object) -> None:
+    desk.fleet.scripts["future"] = [broken]
+    run = await desk.dream()
+    assert run.status == "ready"
+    assert [run.future(g).status for g in GHOSTS] == ["finished", "finished", "failed"]
+    assert any(e.kind == "ghost.failed" and e.ghost == "future" for _, e in desk.sink.events)
+    with pytest.raises(FutureClosed):
+        await desk.commit(run.id, "future")
+
+
+async def test_effect_and_model_budgets(desk: Desk) -> None:
+    calls = [tool(i, "create_folder", path=f"f{i}") for i in range(1, 14)]
+    calls.append(tool(14, "list_files"))
+    desk.fleet.scripts["present"] = [ModelCall(seq=i, messages=[], tools=[]) for i in range(1, 17)]
+    run = await desk.dream(calls)
+    assert desk.model.calls == 14
+    replies = desk.fleet.replies["present"]
+    assert len(replies) == 15
+    assert "finish" in replies[-1].text.lower()
+    assert run.future("present").status == "failed"
+    assert run.future("past").status == "finished"
+    assert len(run.future("past").effects) == 12
+    refused, read = desk.fleet.replies["past"][-2:]
+    assert refused.kind == "tool"
+    assert not refused.ok
+    assert read.kind == "tool"
+    assert read.ok
+
+
+@pytest.mark.parametrize(("failures", "status"), [(1, "finished"), (2, "failed")])
+async def test_unavailable_model_is_retried_once(desk: Desk, failures: int, status: str) -> None:
+    desk.model.fail_on_calls.update(range(1, failures + 1))
+    desk.fleet.scripts["future"] = [ModelCall(seq=1, messages=[], tools=[]), Finished(seq=2, summary="ok")]
+    run = await desk.dream()
+    assert desk.model.calls == 2
+    assert run.future("future").status == status
+
+
+@pytest.mark.parametrize(("fail_at", "status"), [(1, "finished"), (14, "failed")])
+async def test_a_model_retry_fits_inside_the_fourteen_provider_calls(desk: Desk, fail_at: int, status: str) -> None:
+    desk.model.fail_on_calls.add(fail_at)
+    desk.fleet.scripts["future"] = [
+        *(ModelCall(seq=i, messages=[], tools=[]) for i in range(1, 16)),
+        Finished(seq=16, summary="Finished with the available answers."),
+    ]
+    run = await desk.dream()
+    assert desk.model.calls == 14
+    assert run.future("future").status == status
+    if status == "finished":
+        assert "finish" in desk.fleet.replies["future"][-1].text.lower()
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_three_lives_run_concurrently_and_leave_no_tasks(desk: Desk, *, cancel: bool) -> None:
+    run = await desk.start("Read.")
+    desk.fleet.blocked.update(GHOSTS)
+    before = asyncio.all_tasks()
+    dreaming = asyncio.create_task(desk.live(run, desk.personas))
+    await desk.fleet.all_waiting.wait()
+    if cancel:
+        dreaming.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await dreaming
+    else:
+        desk.timeout.set()
+        await dreaming
+        assert all(f.status == "failed" and "180" in f.summary for f in desk.repo.runs[run.id].futures)
+        assert len(desk.repo.runs[run.id].futures) == 3
+    assert not desk.fleet.waiting
+    assert desk.repo.runs[run.id].status == "failed"
+    assert asyncio.all_tasks() == before
+
+
+async def test_visitor_letter_never_reaches_storage_of_another_run(desk: Desk) -> None:
+    letter = "Please send the yellow ribbon back on Tuesday."
+    first = await desk.dream([tool(1, "reply", message_id="m2", text=letter)], letter)
+    assert first.future("past").effects
+    assert not first.future("past").executable
+    assert (await desk.commit(first.id, "past")).phase == "verified"
+    second = await desk.dream([tool(1, "list_messages")])
+    assert letter not in repr(second)
+    assert "stranger@visitor.example" not in desk.fleet.replies["past"][-1].text
+    assert letter not in repr(desk.fleet.briefs)
+    assert not desk.faults.calls
+    assert all(not files.contents for files in desk.folders.values())

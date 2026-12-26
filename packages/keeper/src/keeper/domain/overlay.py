@@ -1,7 +1,6 @@
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
-from hashlib import sha1
 from itertools import chain
 
 from keeper.domain.effects import (
@@ -15,7 +14,7 @@ from keeper.domain.effects import (
     reply_subject,
 )
 from keeper.domain.text import readable_text, shares_words
-from keeper.domain.world import Attachment, Message, Origin, StoredFile, World, path_key
+from keeper.domain.world import Attachment, CalendarEvent, Message, Origin, StoredFile, World, path_key
 
 
 def effect_texts(effect: Effect) -> Iterator[str]:
@@ -161,8 +160,19 @@ def _apply_box(effect: CreateFolder | UploadFile, files: dict[str, StoredFile], 
     previous = files.get(path)
     storage_id = previous.id if previous is not None else effect.id
     stored_path = previous.path if previous is not None else effect.path
-    digest = sha1(effect.content, usedforsecurity=False).hexdigest()
-    files[path] = StoredFile(storage_id, stored_path, digest, len(effect.content))
+    files[path] = StoredFile(storage_id, stored_path, effect.sha1, len(effect.content))
+
+
+def overlay_calendar(seed: tuple[CalendarEvent, ...], effects: Iterable[Effect]) -> tuple[CalendarEvent, ...]:
+    events = {e.uid: e for e in seed}
+    for effect in effects:
+        if isinstance(effect, UpdateCalendar):
+            for uid in effect.removed:
+                if uid not in events:
+                    raise ValueError(f"Unknown event uid {uid!r}")
+                del events[uid]
+            events.update((event.uid, event) for event in effect.added)
+    return tuple(events.values())
 
 
 def overlay(world: World, journal: Journal) -> World:
@@ -172,23 +182,16 @@ def overlay(world: World, journal: Journal) -> World:
     messages = world.messages
     files = {path_key(f.path): f for f in world.files}
     folders = {path_key(path): path for path in world.folders}
-    events = {e.uid: e for e in world.events}
     for effect in journal.effects:
         if isinstance(effect, (SendEmail, ReplyEmail)):
             origin = Origin.DREAM if effect.id in dropped else Origin.REAL
             messages += (_outgoing_message(effect, messages, world, origin),)
         elif isinstance(effect, (CreateFolder, UploadFile)):
             _apply_box(effect, files, folders)
-        else:
-            for uid in effect.removed:
-                if uid not in events:
-                    raise ValueError(f"Unknown event uid {uid!r}")
-                del events[uid]
-            events.update((event.uid, event) for event in effect.added)
     return replace(
         world,
         messages=messages,
         files=tuple(files.values()),
         folders=tuple(folders.values()),
-        events=tuple(events.values()),
+        events=overlay_calendar(world.events, journal.effects),
     )

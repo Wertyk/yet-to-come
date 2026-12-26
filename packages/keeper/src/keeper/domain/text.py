@@ -21,9 +21,7 @@ _DATE = re.compile(
 
 
 def readable_text(content: bytes) -> str | None:
-    """Decode plain Unicode text. Some binary formats also have valid UTF-8 bytes."""
-    if content.startswith((b"%PDF-", b"GIF87a", b"GIF89a", b"PK\x03\x04")):
-        return None
+    """Decode plain Unicode text regardless of any claimed file format."""
     # The UTF-32 little-endian mark begins with the entire UTF-16 little-endian mark.
     if content.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
         encoding = "utf-32"

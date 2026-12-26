@@ -34,7 +34,7 @@ include = ["packages/contract/src", "packages/keeper/src", "packages/ghost/src",
 
 [tool.ty.environment]
 python-version = "3.15"
-root = ["packages/contract/src", "packages/keeper/src", "packages/ghost/src"]
+root = ["packages/contract/src", "packages/keeper/src", "packages/ghost/src", "."]
 
 [tool.ty.analysis]
 strict-generic-narrowing = true

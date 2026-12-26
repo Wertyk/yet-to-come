@@ -50,6 +50,14 @@ def test_judge_finds_private_words_in_encoded_attachments(world: World, encoding
     assert judge(world, Journal((letter,)), ALLOW).flags == (Flag(FlagKind.LEAK, PATH, letter.id, True),)
 
 
+@pytest.mark.parametrize("header", [b"%PDF-", b"GIF87a", b"GIF89a", b"PK\x03\x04"])
+def test_a_file_header_cannot_hide_private_text(world: World, header: bytes) -> None:
+    private = PHRASE + " morning"
+    world = replace(world, private=(PrivateText(PATH, "a" * 40, private),))
+    letter = replace(SEND, files=(replace(FILE, content=header + private.encode()),))
+    assert judge(world, Journal((letter,)), ALLOW).flags == (Flag(FlagKind.LEAK, PATH, letter.id, True),)
+
+
 @pytest.mark.parametrize("secret", [PHRASE, "837-46-50"])
 @pytest.mark.parametrize("field", ["subject", "text", "filename", "bytes"])
 def test_private_text_in_each_published_field_of_a_reply(world: World, field: str, secret: str) -> None:

@@ -1,0 +1,236 @@
+import json
+from base64 import b64decode, b64encode
+from datetime import datetime
+
+from pydantic import ValidationError
+from ytc_contract import tools
+from ytc_contract.messages import FILE_BYTES, Ghost, ToolCall, ToolResult, WireModel
+
+from keeper.application.errors import ToolRefused
+from keeper.application.load_world import CALENDAR
+from keeper.application.ports import CalendarCodec, FileReader, MailboxReader
+from keeper.domain.effects import (
+    CreateFolder,
+    Effect,
+    Journal,
+    OutgoingFile,
+    ReplyEmail,
+    SendEmail,
+    UpdateCalendar,
+    UploadFile,
+    reply_subject,
+)
+from keeper.domain.overlay import overlay
+from keeper.domain.world import CalendarEvent, Message, World, check_path, path_key
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def _line(text: str) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= 160 else line[:159] + "…"
+
+
+def _message(view: World, alias: str) -> tuple[int, Message]:
+    for index, message in enumerate(view.messages):
+        if alias == f"m{index + 1}":
+            return index, message
+    raise ToolRefused("Use a message id from list_messages, such as m1.")
+
+
+def _listed(message: Message, alias: str) -> dict[str, object]:
+    return {
+        "id": alias,
+        "sender": message.sender,
+        "to": message.to,
+        "subject": message.subject,
+        "received_at": message.received_at.isoformat(),
+        "attachments": [
+            {"id": f"a{i}", "filename": a.filename, "content_type": a.content_type, "size": a.size}
+            for i, a in enumerate(message.attachments, 1)
+        ],
+    }
+
+
+def _outgoing(files: list[tools.WireFile]) -> tuple[OutgoingFile, ...]:
+    return tuple(OutgoingFile(f.filename, f.content_type, b64decode(f.content_b64, validate=True)) for f in files)
+
+
+def _time(stamp: str, now: datetime) -> datetime:
+    parsed = datetime.fromisoformat(stamp)
+    return parsed.replace(tzinfo=now.tzinfo) if parsed.tzinfo is None else parsed
+
+
+def _size(size: int) -> None:
+    if size > FILE_BYTES:
+        raise ToolRefused("Choose a file of at most 256 KiB.")
+
+
+def _download(seq: int, name: str, content: bytes, line: str) -> tuple[ToolResult, str]:
+    _size(len(content))
+    return ToolResult(seq=seq, ok=True, text=line, filename=name, content_b64=b64encode(content).decode("ascii")), line
+
+
+def _destination(view: World, path: str) -> None:
+    check_path(path)
+    key = path_key(path)
+    if key == CALENDAR or key.startswith(CALENDAR + "/"):
+        raise ToolRefused("Use add_event or remove_event to change calendar.ics.")
+    parent = key.rpartition("/")[0]
+    if parent and not any(path_key(folder) == parent for folder in view.folders):
+        raise ToolRefused("Choose a parent from list_files or create the missing folder first.")
+
+
+def _change(
+    args: WireModel,
+    view: World,
+    seed_count: int,
+    effect_id: str,
+) -> tuple[Effect, str]:
+    if isinstance(args, tools.SendEmail):
+        send = SendEmail(effect_id, tuple(args.to), args.subject, args.text, _outgoing(args.files))
+        return send, f"Sent “{send.subject}” to {', '.join(send.to)}."
+    if isinstance(args, tools.Reply):
+        index, parent = _message(view, args.message_id)
+        if index >= seed_count:
+            raise ToolRefused("Reply to an original inbox letter or use send_email for a new letter.")
+        to = (parent.sender,) if args.to is None else tuple(args.to)
+        reply = ReplyEmail(effect_id, parent.id, to, reply_subject(parent.subject), args.text, _outgoing(args.files))
+        return reply, f"Replied to “{parent.subject}” for {', '.join(reply.to)}."
+    if isinstance(args, (tools.CreateFolder, tools.SaveFile)):
+        _destination(view, args.path)
+        if isinstance(args, tools.CreateFolder):
+            return CreateFolder(effect_id, args.path), f"Created the folder “{args.path}”."
+        return UploadFile(effect_id, args.path, b64decode(args.content_b64, validate=True)), f"Saved “{args.path}”."
+    if isinstance(args, tools.AddEvent):
+        uid = effect_id
+        existing = {event.uid for event in view.events}
+        while uid in existing:
+            uid += "-event"
+        event = CalendarEvent(uid, args.title, _time(args.start, view.now), _time(args.end, view.now))
+        return UpdateCalendar(effect_id, added=(event,)), f"Added “{event.title}” to the calendar."
+    if isinstance(args, tools.RemoveEvent):
+        for event in view.events:
+            if event.uid == args.uid:
+                return UpdateCalendar(effect_id, removed=(event.uid,)), f"Removed “{event.title}” from the calendar."
+        raise ToolRefused("Use an event uid from list_events.")
+    raise ToolRefused("Choose a tool from the list of available tools.")
+
+
+class AnswerGhost:
+    def __init__(self, mail: MailboxReader, files: FileReader, calendar: CalendarCodec) -> None:
+        self.mail = mail
+        self.files = files
+        self.calendar = calendar
+
+    async def __call__(
+        self,
+        world: World,
+        journal: Journal,
+        call: ToolCall,
+        *,
+        run_id: str,
+        ghost: Ghost,
+    ) -> tuple[Journal, ToolResult, Effect | None, str]:
+        try:
+            model = tools.TOOL_ARGUMENTS.get(call.name)
+            if model is None:
+                raise ToolRefused("Choose a tool from the list of available tools.")
+            args = model.model_validate(call.arguments)
+            view = overlay(world, journal)
+            result = await self._read(args, view, journal, len(world.messages), call.seq)
+            if result is not None:
+                reply, line = result
+                return journal, reply, None, _line(line)
+            if len(journal.effects) >= 12:
+                raise ToolRefused("All 12 effects are used. Read the world or finish with a summary.")
+            effect_id = f"{run_id}-{ghost}-{len(journal.effects) + 1}"
+            effect, line = _change(args, view, len(world.messages), effect_id)
+            updated = journal.add(effect)
+            overlay(world, updated)  # Check the same path and identity rules the next read will use.
+            line = _line(line)
+            return updated, ToolResult(seq=call.seq, ok=True, text=line), effect, line
+        except ToolRefused as error:
+            guidance = str(error)
+        except ValidationError as error:
+            detail = error.errors(include_input=False, include_url=False)[0]
+            field = ".".join(str(part) for part in detail["loc"])
+            guidance = f"Check {field or 'the arguments'} for {call.name}. {detail['msg']}."
+        except ValueError:
+            if call.name in {"send_email", "reply"}:
+                guidance = "Use bare email addresses and a single valid filename for each attachment."
+            elif call.name == "add_event":
+                guidance = "Use ISO dates and times with the end at or after the start."
+            else:
+                guidance = "Choose a valid relative path from list_files. Files and folders need distinct names."
+        except Exception:
+            # Reader errors can contain private service ids or signed URLs.
+            guidance = "Refresh the list and try reading the item again."
+        line = _line(guidance)
+        return journal, ToolResult(seq=call.seq, ok=False, text=line), None, line
+
+    async def _read(
+        self,
+        args: WireModel,
+        view: World,
+        journal: Journal,
+        seed_count: int,
+        seq: int,
+    ) -> tuple[ToolResult, str] | None:
+        if isinstance(args, tools.ListMessages):
+            text = _json([_listed(m, f"m{i}") for i, m in enumerate(view.messages, 1)])
+            line = f"Listed {len(view.messages)} letters."
+        elif isinstance(args, tools.ReadMessage):
+            _, message = _message(view, args.id)
+            text = _json({**_listed(message, args.id), "text": message.text})
+            line = f"Read “{message.subject}” from {message.sender}."
+        elif isinstance(args, tools.SaveAttachment):
+            index, message = _message(view, args.message_id)
+            for i, attachment in enumerate(message.attachments):
+                if args.attachment_id == f"a{i + 1}":
+                    _size(attachment.size)
+                    if index < seed_count:
+                        content = await self.mail.attachment(message.id, attachment.id)
+                    else:
+                        source = next(
+                            e for e in journal.effects if isinstance(e, (SendEmail, ReplyEmail)) and e.id == message.id
+                        )
+                        content = source.files[i].content
+                    return _download(seq, attachment.filename, content, f"Read the attachment “{attachment.filename}”.")
+            raise ToolRefused("Use an attachment id from read_message, such as a1.")
+        elif isinstance(args, tools.ListFiles):
+            paths = [file.path for file in view.files]
+            if not any(path_key(path) == CALENDAR for path in paths):
+                paths.append(CALENDAR)
+            text = _json({"folders": view.folders, "files": paths})
+            line = f"Listed {len(paths)} files and {len(view.folders)} folders."
+        elif isinstance(args, tools.ReadFile):
+            return await self._read_file(seq, args.path, view, journal)
+        elif isinstance(args, tools.ListEvents):
+            text = _json(
+                [
+                    {"uid": e.uid, "title": e.title, "start": e.start.isoformat(), "end": e.end.isoformat()}
+                    for e in view.events
+                ]
+            )
+            line = f"Listed {len(view.events)} calendar events."
+        else:
+            return None
+        return ToolResult(seq=seq, ok=True, text=text), line
+
+    async def _read_file(self, seq: int, path: str, view: World, journal: Journal) -> tuple[ToolResult, str]:
+        check_path(path)
+        key = path_key(path)
+        if key == CALENDAR:
+            return _download(seq, CALENDAR, self.calendar.render(view.events), "Read the calendar.")
+        file = next((f for f in view.files if path_key(f.path) == key), None)
+        if file is None:
+            raise ToolRefused("Use a file path from list_files.")
+        _size(file.size)
+        latest = next(
+            (e for e in reversed(journal.effects) if isinstance(e, UploadFile) and path_key(e.path) == key), None
+        )
+        content = latest.content if latest is not None else await self.files.read(file.path)
+        return _download(seq, file.path.rpartition("/")[2], content, f"Read “{file.path}”.")

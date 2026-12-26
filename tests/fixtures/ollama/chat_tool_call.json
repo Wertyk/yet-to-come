@@ -1,0 +1,29 @@
+{
+  "status": 200,
+  "body": {
+    "model": "deepseek-v4.1-flash",
+    "created_at": "2026-12-26T20:53:39.412845324Z",
+    "message": {
+      "role": "assistant",
+      "content": "I'll check your calendar for that day.",
+      "tool_calls": [
+        {
+          "id": "call_avt815dp",
+          "function": {
+            "index": 0,
+            "name": "list_events",
+            "arguments": {
+              "day": "2026-12-30"
+            }
+          }
+        }
+      ]
+    },
+    "done": true,
+    "done_reason": "stop",
+    "total_duration": 2526895307,
+    "prompt_eval_count": 308,
+    "prompt_eval_cached_count": 178,
+    "eval_count": 53
+  }
+}

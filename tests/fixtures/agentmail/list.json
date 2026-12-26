@@ -1,0 +1,38 @@
+{
+  "status": 200,
+  "body": {
+    "count": 1,
+    "messages": [
+      {
+        "organization_id": "pod_id-1",
+        "pod_id": "pod_id-1",
+        "inbox_id": "owner@inbox.example",
+        "thread_id": "42d374df-6cd8-416f-a25c-d8d723a76ed2",
+        "message_id": "<msg-e0ef@mail.example>",
+        "labels": [
+          "received",
+          "unread"
+        ],
+        "timestamp": "2026-12-26T20:50:52.000Z",
+        "from": "Family <family@inbox.example>",
+        "to": [
+          "owner@inbox.example"
+        ],
+        "subject": "Dinner on the 30th?",
+        "preview": "Hi!\n\nCan you come at 19:00?\n\nMia\n\n--\nSent via AgentMail",
+        "attachments": [
+          {
+            "attachment_id": "4477523f-2e3b-5a36-828e-07d35c1452ab",
+            "filename": "menu.pdf",
+            "size": 25,
+            "content_type": "application/pdf",
+            "content_disposition": "attachment"
+          }
+        ],
+        "size": 5005,
+        "updated_at": "2026-12-26T20:50:52.614Z",
+        "created_at": "2026-12-26T20:50:52.614Z"
+      }
+    ]
+  }
+}

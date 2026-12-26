@@ -1,0 +1,17 @@
+{
+  "status": 200,
+  "body": {
+    "model": "deepseek-v4.1-flash",
+    "created_at": "2026-12-26T20:53:40.981454878Z",
+    "message": {
+      "role": "assistant",
+      "content": "On **Wednesday, December 30, 2026**, you have one event:\n\n- **7:00 PM** — Dinner with Mia"
+    },
+    "done": true,
+    "done_reason": "stop",
+    "total_duration": 1465699268,
+    "prompt_eval_count": 378,
+    "prompt_eval_cached_count": 178,
+    "eval_count": 30
+  }
+}

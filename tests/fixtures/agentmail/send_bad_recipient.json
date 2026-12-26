@@ -1,0 +1,23 @@
+{
+  "status": 400,
+  "body": {
+    "name": "ValidationError",
+    "code": "validation_error",
+    "message": "Request validation failed",
+    "errors": [
+      {
+        "origin": "string",
+        "code": "invalid_format",
+        "format": "email",
+        "pattern": "/^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$/",
+        "path": [
+          "to",
+          0
+        ],
+        "message": "Invalid email address"
+      }
+    ],
+    "fix": "One or more request fields are invalid. Inspect the 'errors' array — each entry has a 'path' and 'message' — correct the offending fields and resend.",
+    "docs": "https://docs.agentmail.to/errors#validation_error"
+  }
+}

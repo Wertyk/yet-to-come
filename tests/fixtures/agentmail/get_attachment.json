@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "body": {
+    "attachment_id": "4477523f-2e3b-5a36-828e-07d35c1452ab",
+    "filename": "menu.pdf",
+    "size": 25,
+    "content_type": "application/pdf",
+    "content_disposition": "attachment",
+    "download_url": "https://cdn.agentmail.to/attachments/4477523f-2e3b-5a36-828e-07d35c1452ab?Expires=0&Signature=removed",
+    "expires_at": "2026-12-26T21:50:54.376Z"
+  }
+}

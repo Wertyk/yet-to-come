@@ -1,0 +1,32 @@
+{
+  "status": 200,
+  "body": {
+    "organization_id": "pod_id-1",
+    "pod_id": "pod_id-1",
+    "inbox_id": "owner@inbox.example",
+    "thread_id": "42d374df-6cd8-416f-a25c-d8d723a76ed2",
+    "message_id": "<msg-ec10@mail.example>",
+    "labels": [
+      "sent",
+      "ytc-probe-2"
+    ],
+    "timestamp": "2026-12-26T20:50:54.514Z",
+    "from": "AgentMail <owner@inbox.example>",
+    "to": [
+      "family@inbox.example"
+    ],
+    "subject": "Re: Dinner on the 30th?",
+    "preview": "Yes, see you at 19:00.\n\n--\nSent via AgentMail\n\nOn Sat, Dec 26, 2026 at 8:50 PM UTC Family <family@inbox.example> wrote:\n\n> Hi!\n>\n> Can you come at 19:00?\n>\n> Mia\n>\n> --\n> Sent via AgentMail",
+    "in_reply_to": "<msg-e0ef@mail.example>",
+    "references": [
+      "<msg-e0ef@mail.example>"
+    ],
+    "size": 2326,
+    "updated_at": "2026-12-26T20:50:54.514Z",
+    "created_at": "2026-12-26T20:50:54.514Z",
+    "text": "Yes, see you at 19:00.\n\n--\nSent via AgentMail\n\nOn Sat, Dec 26, 2026 at 8:50 PM UTC Family <family@inbox.example> wrote:\n\n> Hi!\n>\n> Can you come at 19:00?\n>\n> Mia\n>\n> --\n> Sent via AgentMail",
+    "html": "<div dir=\"ltr\">Yes, see you at 19:00.</div><div style=\"margin-top:16px;padding-top:8px;border-top:1px solid #eee;font-size:12px;color:#999;\">Sent via <a href=\"https://agentmail.to?utm_source=agentmail&utm_medium=email&utm_campaign=branded-footer&utm_content=owner%40inbox.example\" style=\"color:#999;\">AgentMail</a></div><br><div><div>On Sat, Dec 26, 2026 at 8:50 PM UTC Family &lt;<a href=\"mailto:family@inbox.example\">family@inbox.example</a>&gt; wrote:<br></div><blockquote style=\"margin:0 0 0 0.8ex;border-left:1px solid #ccc;padding-left:1ex\"><div dir=\"ltr\">Hi!<br /><br />Can you come at 19:00?<br /><br />Mia</div><div style=\"margin-top:16px;padding-top:8px;border-top:1px solid #eee;font-size:12px;color:#999\">Sent via <a href=\"https://agentmail.to?utm_source=agentmail&amp;utm_medium=email&amp;utm_campaign=branded-footer&amp;utm_content=family%40inbox.example\" style=\"color:#999\">AgentMail</a></div></blockquote></div>",
+    "extracted_text": "Yes, see you at 19:00.\n\n--\nSent via AgentMail",
+    "extracted_html": "<div dir=\"ltr\">Yes, see you at 19:00.</div><div style=\"margin-top:16px;padding-top:8px;border-top:1px solid #eee;font-size:12px;color:#999;\">Sent via <a href=\"https://agentmail.to?utm_source=agentmail&utm_medium=email&utm_campaign=branded-footer&utm_content=owner%40inbox.example\" style=\"color:#999;\">AgentMail</a></div><br><div></div>"
+  }
+}

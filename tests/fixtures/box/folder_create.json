@@ -1,0 +1,71 @@
+{
+  "status": 201,
+  "body": {
+    "type": "folder",
+    "id": "451477389215",
+    "etag": "0",
+    "name": "platform-probe",
+    "created_at": "2026-12-26T12:51:21-08:00",
+    "modified_at": "2026-12-26T12:51:21-08:00",
+    "description": "",
+    "size": 0,
+    "path_collection": {
+      "total_count": 1,
+      "entries": [
+        {
+          "type": "folder",
+          "id": "0",
+          "etag": null,
+          "name": "All Files"
+        }
+      ]
+    },
+    "created_by": {
+      "type": "user",
+      "id": "1000",
+      "name": "Owner",
+      "login": "owner@box.example"
+    },
+    "modified_by": {
+      "type": "user",
+      "id": "1000",
+      "name": "Owner",
+      "login": "owner@box.example"
+    },
+    "trashed_at": null,
+    "purged_at": null,
+    "content_created_at": "2026-12-26T12:51:21-08:00",
+    "content_modified_at": "2026-12-26T12:51:21-08:00",
+    "owned_by": {
+      "type": "user",
+      "id": "1000",
+      "name": "Owner",
+      "login": "owner@box.example"
+    },
+    "shared_link": null,
+    "folder_upload_email": null,
+    "parent": {
+      "type": "folder",
+      "id": "0",
+      "etag": null,
+      "name": "All Files"
+    },
+    "item_status": "active",
+    "item_collection": {
+      "total_count": 0,
+      "entries": [],
+      "offset": 0,
+      "limit": 100,
+      "order": [
+        {
+          "by": "type",
+          "direction": "ASC"
+        },
+        {
+          "by": "name",
+          "direction": "ASC"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "status": 200,
+  "body": {
+    "total_count": 1,
+    "entries": [
+      {
+        "type": "file",
+        "id": "2681294727606",
+        "etag": "1",
+        "name": "calendar.ics",
+        "sha1": "73456a61f965cc7b2511baec4c56515c8ad06a63",
+        "size": 25,
+        "modified_at": "2026-12-26T12:51:23-08:00"
+      }
+    ],
+    "offset": 0,
+    "limit": 1000,
+    "order": [
+      {
+        "by": "type",
+        "direction": "ASC"
+      },
+      {
+        "by": "name",
+        "direction": "ASC"
+      }
+    ]
+  }
+}

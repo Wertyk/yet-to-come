@@ -1,0 +1,12 @@
+{
+  "status": 400,
+  "body": {
+    "type": "error",
+    "status": 400,
+    "code": "item_name_invalid",
+    "context_info": "Names cannot contain non-printable ASCII, / or \\, leading or trailing whitespace, or any Unicode character outside of the basic multilingual plane. The special names \".\" or \"..\" are also unsupported.",
+    "help_url": "http://developers.box.com/docs/#errors",
+    "message": "Item name invalid",
+    "request_id": "5z2vlgikeyec0p6m"
+  }
+}

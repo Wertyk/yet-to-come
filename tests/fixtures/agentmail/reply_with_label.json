@@ -1,0 +1,7 @@
+{
+  "status": 200,
+  "body": {
+    "message_id": "<msg-ec10@mail.example>",
+    "thread_id": "42d374df-6cd8-416f-a25c-d8d723a76ed2"
+  }
+}

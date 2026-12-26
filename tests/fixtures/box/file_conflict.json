@@ -1,0 +1,25 @@
+{
+  "status": 409,
+  "body": {
+    "type": "error",
+    "status": 409,
+    "code": "item_name_in_use",
+    "context_info": {
+      "conflicts": {
+        "type": "file",
+        "id": "2681294727606",
+        "file_version": {
+          "type": "file_version",
+          "id": "2977947459606",
+          "sha1": "f8622c12ed0601edc58f09296a12b8a61a75fb89"
+        },
+        "etag": "0",
+        "sha1": "f8622c12ed0601edc58f09296a12b8a61a75fb89",
+        "name": "calendar.ics"
+      }
+    },
+    "help_url": "http://developers.box.com/docs/#errors",
+    "message": "Item with the same name already exists",
+    "request_id": "njqvg2ikeyeaquk6"
+  }
+}

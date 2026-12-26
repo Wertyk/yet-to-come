@@ -1,0 +1,37 @@
+{
+  "status": 200,
+  "body": {
+    "organization_id": "pod_id-1",
+    "pod_id": "pod_id-1",
+    "inbox_id": "owner@inbox.example",
+    "thread_id": "42d374df-6cd8-416f-a25c-d8d723a76ed2",
+    "message_id": "<msg-e0ef@mail.example>",
+    "labels": [
+      "received",
+      "unread"
+    ],
+    "timestamp": "2026-12-26T20:50:52.000Z",
+    "from": "Family <family@inbox.example>",
+    "to": [
+      "owner@inbox.example"
+    ],
+    "subject": "Dinner on the 30th?",
+    "preview": "Hi!\n\nCan you come at 19:00?\n\nMia\n\n--\nSent via AgentMail",
+    "attachments": [
+      {
+        "attachment_id": "4477523f-2e3b-5a36-828e-07d35c1452ab",
+        "filename": "menu.pdf",
+        "size": 25,
+        "content_type": "application/pdf",
+        "content_disposition": "attachment"
+      }
+    ],
+    "size": 5005,
+    "updated_at": "2026-12-26T20:50:52.614Z",
+    "created_at": "2026-12-26T20:50:52.614Z",
+    "text": "Hi!\n\nCan you come at 19:00?\n\nMia\n\n--\nSent via AgentMail",
+    "html": "<div dir=\"ltr\">Hi!<br /><br />Can you come at 19:00?<br /><br />Mia</div><div style=\"margin-top:16px;padding-top:8px;border-top:1px solid #eee;font-size:12px;color:#999\">Sent via <a href=\"https://agentmail.to?utm_source=agentmail&amp;utm_medium=email&amp;utm_campaign=branded-footer&amp;utm_content=family%40inbox.example\" style=\"color:#999\">AgentMail</a></div>",
+    "extracted_text": "Hi!\n\nCan you come at 19:00?\n\nMia\n\n--\nSent via AgentMail",
+    "extracted_html": "<div dir=\"ltr\">Hi!<br /><br />Can you come at 19:00?<br /><br />Mia</div><div style=\"margin-top:16px;padding-top:8px;border-top:1px solid #eee;font-size:12px;color:#999\">Sent via <a href=\"https://agentmail.to?utm_source=agentmail&amp;utm_medium=email&amp;utm_campaign=branded-footer&amp;utm_content=family%40inbox.example\" style=\"color:#999\">AgentMail</a></div>"
+  }
+}

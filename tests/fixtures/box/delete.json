@@ -1,0 +1,6 @@
+{
+  "status": 403,
+  "body": {
+    "error": "endpoint is not supported by the Box connector"
+  }
+}

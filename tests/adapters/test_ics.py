@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -67,3 +68,29 @@ def test_fixed_offsets_and_precise_instants_survive_rendering() -> None:
     assert restored.start.tzinfo == start.tzinfo
     assert restored.end == end
     assert restored.end.utcoffset() == end.utcoffset()
+
+
+def test_calendar_edit_preserves_unfolded_source_components() -> None:
+    codec = CalendarCodec("UTC")
+    source = document(
+        "UID:keep",
+        "X-EXTRA:one",
+        " two",
+        "DTSTART:20261230T100000Z",
+        "SUMMARY:Coffee",
+        "DESCRIPTION:Bring a mug",
+        "ATTENDEE:mailto:a@example.com",
+        "LOCATION:Home",
+        "BEGIN:VALARM",
+        "ACTION:DISPLAY",
+        "TRIGGER:-PT15M",
+        "END:VALARM",
+    )
+    source = source.replace(b"VERSION:2.0", b"VERSION:2.0\r\nX-HEADER:original")
+    (keep,) = codec.parse(source)
+    added = replace(keep, uid="new")
+    raw = codec.apply(source, (), (added,))
+    before = source.partition(b"END:VCALENDAR")[0].replace(b"\r\n ", b"")
+    assert before in raw.replace(b"\r\n ", b"")
+    assert codec.parse(raw) == (keep, added)
+    assert codec.parse(codec.apply(raw, ("keep",), ())) == (added,)

@@ -16,7 +16,8 @@ _DATE = re.compile(
     r"(?<!\d)(?=(?P<stamp>(?P<first>\d{4}|\d{1,2})(?P<sep>[-./\u2010\u2013])"
     r"(?P<middle>\d{1,2})(?P=sep)(?P<last>\d{4}|\d{1,2})(?!\d)"
     r"(?:[ T](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!\d))?"
-    rf"|\b(?P<compact>{_BASIC_DATE})T(?:[01]\d|2[0-3])(?:[0-5]\d){{2}}Z?\b))"
+    rf"|\b(?P<compact>{_BASIC_DATE})T(?:[01]\d|2[0-3])(?:[0-5]\d){{2}}Z?\b))",
+    re.IGNORECASE,
 )
 
 
@@ -120,6 +121,33 @@ def _outside_dates(text: str) -> Iterator[str]:
     yield text[start:]
 
 
+def _compact_date(raw: str) -> bool:
+    return re.fullmatch(_BASIC_DATE, raw) is not None and _valid_date(raw[:4], raw[4:6], raw[6:])
+
+
+def leak_word_runs(text: str) -> frozenset[tuple[str, ...]]:
+    """Eight shared words can disclose prose. A window made entirely of calendar dates cannot."""
+    normalized = _normalized(text).casefold()
+    dated = [m.span("stamp") for m in _DATE.finditer(normalized) if _valid_stamp(m)]
+    dated.extend(m.span() for m in _STANDALONE_DATE.finditer(normalized) if _compact_date(m[0]))
+    if not dated:
+        return word_runs(normalized)
+    spans = iter(sorted(dated))
+    start, end = next(spans)
+    window: deque[str] = deque(maxlen=8)
+    runs = set()
+    last_nondate = -8
+    for index, word in enumerate(_WORD.finditer(normalized)):
+        while end <= word.start():
+            start, end = next(spans, (len(normalized), len(normalized)))
+        if not (start <= word.start() and word.end() <= end):
+            last_nondate = index
+        window.append(word[0])
+        if len(window) == 8 and index - last_nondate < 8:
+            runs.add(tuple(window))
+    return frozenset(runs)
+
+
 def long_numbers(text: str) -> frozenset[str]:
     numbers: set[str] = set()
     for part in _outside_dates(_normalized(text)):
@@ -132,9 +160,19 @@ def long_numbers(text: str) -> frozenset[str]:
                 and _valid_date(raw[:4], raw[4:6], raw[6:])
             ):
                 continue
+            # Keep both interpretations when a leading group could be a list marker or a country code.
+            marker = re.match(r"\d+[.)] |^\d(?=[-.(])|^\d(?= \()", raw)
+            number = raw[marker.end() :] if marker else raw
+            date_parts = re.split(r"[ \u2013\u2010-]+", number)
+            if (len(date_parts) > 1 or marker) and all(_compact_date(part) for part in date_parts):
+                continue
             digits = _NON_DIGITS.sub("", raw)
             if len(digits) >= 7:
                 numbers.add(digits)
+            if marker:
+                suffix = _NON_DIGITS.sub("", number)
+                if len(suffix) >= 7:
+                    numbers.add(suffix)
     return frozenset(numbers)
 
 

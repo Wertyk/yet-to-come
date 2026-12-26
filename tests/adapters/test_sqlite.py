@@ -1,18 +1,20 @@
 import asyncio
 import json
 import sqlite3
+import sys
 from base64 import urlsafe_b64encode
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 from keeper.adapters.sqlite import RunRepository
-from keeper.application.errors import Busy, DailyLimit
+from keeper.application.errors import Busy, DailyLimit, FutureClosed
 from keeper.application.ports import Baseline, Future, Line, Step
 from keeper.domain.effects import CreateFolder, OutgoingFile, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
-from keeper.domain.judge import Verdict
+from keeper.domain.judge import Flag, FlagKind, Verdict
 from keeper.domain.prophecy import Outcome, predictions
 from keeper.domain.world import CalendarEvent
 
@@ -60,7 +62,7 @@ async def test_state_survives_a_restart(tmp_path: Path, clock: ManualClock, futu
         assert await first.claim_commit("one", "past")
         await first.create_run("two", "Read.")
         await first.save_baseline("one", baseline)
-        await first.save_step("one", Step("s1", "attempted", 1))
+        await first.save_step("one", Step("s1", "attempted", 1), Step("s1"))
         expected = await first.get_run("one")
 
     with closing(sqlite3.connect(path, autocommit=True)) as inspect:
@@ -83,7 +85,7 @@ async def test_state_survives_a_restart(tmp_path: Path, clock: ManualClock, futu
         await second.save_baseline("one", Baseline(clock.now(), frozenset()))
         assert run.claimed().baseline == baseline
         assert run.claimed().steps[0] == Step("s1", "attempted", 1)
-        await second.save_step("one", Step("s1", "unknown", 1))
+        await second.save_step("one", Step("s1", "unknown", 1), Step("s1", "attempted", 1))
         await second.finish_writes("one")
         assert await second.save_comparison("one", None)
 
@@ -106,52 +108,54 @@ async def test_state_survives_a_restart(tmp_path: Path, clock: ManualClock, futu
 
 async def test_two_claims_one_winner(tmp_path: Path, clock: ManualClock, future: Future) -> None:
     path = tmp_path / "keeper.sqlite"
-    async with RunRepository(path, clock) as a, RunRepository(path, clock) as b:
-        await ready(a, "one", future)
-        await ready(a, "two", future)
-        assert sorted(await asyncio.gather(a.claim_commit("one", "past"), b.claim_commit("one", "past"))) == [
+    async with RunRepository(path, clock) as repo:
+        await ready(repo, "one", future)
+        await ready(repo, "two", future)
+        assert sorted(await asyncio.gather(repo.claim_commit("one", "past"), repo.claim_commit("one", "past"))) == [
             False,
             True,
         ]
         with pytest.raises(Busy):
-            await b.claim_commit("two", "past")
-        await a.finish_writes("one")
-        assert await b.save_comparison("one", None)
+            await repo.claim_commit("two", "past")
+        await repo.save_baseline("one", Baseline(None, frozenset()))
+        await repo.finish_writes("one")
+        assert await repo.save_comparison("one", None)
         with pytest.raises(Busy):
-            await a.claim_commit("two", "past")
-        assert await b.save_comparison("one", ())
-        assert await a.claim_commit("two", "past")
+            await repo.claim_commit("two", "past")
+        assert await repo.save_comparison("one", ())
+        assert await repo.claim_commit("two", "past")
 
 
 async def test_two_concurrent_starts_reserve_one_slot(tmp_path: Path, clock: ManualClock) -> None:
     path = tmp_path / "keeper.sqlite"
-    a, b = RunRepository(path, clock), RunRepository(path, clock)
-    try:
-        results = await asyncio.gather(a.create_run("a", "Read"), b.create_run("b", "Read"), return_exceptions=True)
+    async with RunRepository(path, clock) as repo:
+        results = await asyncio.gather(
+            repo.create_run("a", "Read"), repo.create_run("b", "Read"), return_exceptions=True
+        )
         assert sum(r is None for r in results) == 1
         assert sum(isinstance(r, Busy) for r in results) == 1
-        assert len(await b.dreaming_runs()) == 1
-    finally:
-        await asyncio.gather(a.aclose(), b.aclose())
+        assert len(await repo.dreaming_runs()) == 1
 
 
 async def test_limits_count_utc_days_across_connections(tmp_path: Path, clock: ManualClock, future: Future) -> None:
     clock.moment = datetime(2026, 12, 27, 23, 59, tzinfo=UTC).astimezone(timezone(timedelta(hours=2)))
     path = tmp_path / "keeper.sqlite"
-    async with RunRepository(path, clock) as a, RunRepository(path, clock) as b:
+    async with RunRepository(path, clock) as repo:
         for i in range(40):
-            await ready(a, str(i), future)
+            await ready(repo, str(i), future)
             if i < 10:
-                assert await b.claim_commit(str(i), "past")
-                await b.finish_writes(str(i))
-                assert await a.save_comparison(str(i), ())
+                assert await repo.claim_commit(str(i), "past")
+                await repo.save_baseline(str(i), Baseline(None, frozenset()))
+                await repo.finish_writes(str(i))
+                assert await repo.save_comparison(str(i), ())
+    async with RunRepository(path, clock) as repo:
         with pytest.raises(DailyLimit):
-            await b.create_run("later", "Read")
+            await repo.create_run("later", "Read")
         with pytest.raises(DailyLimit):
-            await b.claim_commit("10", "past")
+            await repo.claim_commit("10", "past")
         clock.moment += timedelta(minutes=1)
-        assert await b.claim_commit("10", "past")
-        await b.create_run("later", "Read")
+        assert await repo.claim_commit("10", "past")
+        await repo.create_run("later", "Read")
 
 
 @pytest.mark.parametrize("bad", ["{", "{}", '{"future":{"ghost":"unknown"}}'])
@@ -193,3 +197,100 @@ async def test_damage_to_the_executable_journal_is_named_before_a_claim(
         with pytest.raises(ValueError, match="damaged"):
             await repo.claim_commit("damaged", "past")
         assert await repo.unfinished_commit() is None
+
+
+async def test_database_has_one_keeper(tmp_path: Path, clock: ManualClock) -> None:
+    path = tmp_path / "runs.db"
+    async with RunRepository(path, clock):
+        with pytest.raises(Busy, match="keeper"):
+            async with RunRepository(path, clock):
+                pass
+
+
+async def test_attempts_compare_the_previous_step_inside_the_transaction(
+    tmp_path: Path, clock: ManualClock, future: Future
+) -> None:
+    async with RunRepository(tmp_path / "runs.db", clock) as repo:
+        await ready(repo, "run", future)
+        await repo.claim_commit("run", "past")
+        await repo.save_baseline("run", Baseline(None, frozenset()))
+        previous = Step("s4")
+        for count in (1, 2):
+            attempted = Step("s4", "attempted", count)
+            results = await asyncio.gather(*(repo.save_step("run", attempted, previous) for _ in range(2)))
+            assert sorted(results) == [False, True]
+            previous = attempted
+
+
+async def test_startup_releases_a_preflight_claim(tmp_path: Path, clock: ManualClock, future: Future) -> None:
+    path = tmp_path / "runs.db"
+    async with RunRepository(path, clock) as repo:
+        await ready(repo, "run", future)
+        await repo.claim_commit("run", "past")
+        run = await repo.get_run("run")
+        assert run
+        assert run.claimed().phase == "claimed"
+    async with RunRepository(path, clock) as repo:
+        assert await repo.unfinished_commit() is None
+        assert await repo.claim_commit("run", "past")
+
+
+async def test_dead_keeper_releases_the_database_lock(tmp_path: Path, clock: ManualClock) -> None:
+    path = tmp_path / "runs.db"
+    script = """
+import asyncio
+import sys
+from keeper.adapters.sqlite import RunRepository
+from tests.application.fakes import ManualClock
+
+async def hold():
+    async with RunRepository(sys.argv[1], ManualClock()):
+        print("locked", flush=True)
+        await asyncio.Event().wait()
+
+asyncio.run(hold())
+"""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", script, str(path), stdout=asyncio.subprocess.PIPE
+    )
+    try:
+        assert process.stdout
+        assert await asyncio.wait_for(process.stdout.readline(), 10) == b"locked\n"
+        with pytest.raises(Busy, match="keeper"):
+            async with RunRepository(path, clock):
+                pass
+    finally:
+        if process.returncode is None:
+            process.kill()
+        await process.wait()
+    async with RunRepository(path, clock) as repo:
+        await repo.create_run("after", "Read.")
+
+
+async def test_claim_itself_refuses_a_closed_future(tmp_path: Path, clock: ManualClock, future: Future) -> None:
+    async with RunRepository(tmp_path / "runs.db", clock) as repo:
+        verdict = Verdict((Flag(FlagKind.LEAK, "private note", "s1", True),))
+        await ready(repo, "run", replace(future, verdict=verdict))
+        with pytest.raises(FutureClosed):
+            await repo.claim_commit("run", "past")
+        assert await repo.unfinished_commit() is None
+
+
+async def test_previous_schema_preserves_choices_and_their_futures(
+    tmp_path: Path, clock: ManualClock, future: Future
+) -> None:
+    path = tmp_path / "runs.db"
+    async with RunRepository(path, clock) as repo:
+        await ready(repo, "run", future)
+        await repo.claim_commit("run", "past")
+        await repo.save_baseline("run", Baseline(NOW, frozenset({"old"})))
+        await repo.save_step("run", Step("s1", "attempted", 1), Step("s1"))
+        original = await repo.get_run("run")
+    with closing(sqlite3.connect(path, autocommit=True)) as db:
+        db.execute("ALTER TABLE runs DROP COLUMN calendar_source")
+        db.execute("PRAGMA user_version=1")
+    async with RunRepository(path, clock) as migrated:
+        assert await migrated.get_run("run") == original
+        assert await migrated.unfinished_commit() == "run"
+    with closing(sqlite3.connect(path)) as db:
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()

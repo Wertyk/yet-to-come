@@ -104,28 +104,39 @@ class MemoryMail:
         self.contents = {("<real-id>", "<real-attachment>"): b"soup"}
         self.sent: list[tuple[datetime, SentMessage]] = []
         self.invisible = 0
-        self.read_barrier: asyncio.Barrier | None = None
 
     async def messages(self) -> Sequence[Message]:
         self.trace.append("messages")
-        if self.read_barrier is not None:
-            await self.read_barrier.wait()
         return tuple(self.inbox)
 
     async def attachment(self, message_id: str, attachment_id: str) -> bytes:
         self.trace.append("attachment")
         return self.contents[message_id, attachment_id]
 
-    async def find_sent(self, label: str) -> SentMessage | None:
+    async def find_sent(
+        self, label: str, exclude: frozenset[str] = frozenset(), since: datetime | None = None
+    ) -> SentMessage | None:
         self.trace.append("find " + label)
         if self.invisible:
             self.invisible -= 1
             return None
-        return next((letter for _, letter in self.sent if letter.label == label), None)
+        return next(
+            (
+                letter
+                for stamp, letter in self.sent
+                if letter.label == label and letter.id not in exclude and (since is None or stamp >= since)
+            ),
+            None,
+        )
 
-    async def sent_since(self, moment: datetime) -> Sequence[SentMessage]:
-        self.trace.append("sent_since " + moment.isoformat())
-        return tuple(letter for stamp, letter in self.sent if stamp > moment)
+    async def snapshot(self) -> Baseline:
+        page = sorted(self.sent, key=lambda pair: pair[0], reverse=True)[:50]
+        return Baseline(page[-1][0] if page else None, frozenset(m.id for _, m in page))
+
+    async def sent_since(self, moment: datetime | None, exclude: frozenset[str] = frozenset()) -> Sequence[SentMessage]:
+        return tuple(
+            letter for stamp, letter in self.sent if (moment is None or stamp >= moment) and letter.id not in exclude
+        )
 
 
 class MemoryMailWriter:
@@ -142,6 +153,7 @@ class MemoryMailWriter:
             email.text + "\n--\nSent via AgentMail",
             label,
             tuple((file.filename, len(file.content)) for file in email.files),
+            email.message_id if isinstance(email, ReplyEmail) else None,
         )
         self.mail.sent.append((self.mail.clock.now() + self.mail.offset, letter))
         return identifier
@@ -224,6 +236,10 @@ class MemoryCalendar:
     def parse(self, content: bytes) -> tuple[CalendarEvent, ...]:
         return self.events.validate_json(content)
 
+    def apply(self, source: bytes, removed: tuple[str, ...], added: tuple[CalendarEvent, ...]) -> bytes:
+        replaced = set(removed) | {e.uid for e in added}
+        return self.render((*[e for e in self.parse(source) if e.uid not in replaced], *added))
+
     def render(self, events: tuple[CalendarEvent, ...]) -> bytes:
         return self.events.dump_json(events)
 
@@ -237,6 +253,7 @@ class MemoryRepository:
         self.runs: dict[str, Run] = {}
         self.starts: Counter[date] = Counter()
         self.choices: Counter[date] = Counter()
+        self.claim_days: dict[str, date] = {}
 
     async def get_run(self, run_id: str) -> Run | None:
         return self.runs.get(run_id)
@@ -277,6 +294,7 @@ class MemoryRepository:
         day = self.clock.now().astimezone(UTC).date()
         if self.choices[day] >= 10:
             raise DailyLimit
+        self.claim_days[run_id] = day
         self.choices[day] += 1
         self.runs[run_id] = replace(run, commit=Commit(ghost, tuple(Step(e.id) for e in future.executable)))
         self.trace.append("claim")
@@ -285,18 +303,27 @@ class MemoryRepository:
     def _save(self, run_id: str, commit: Commit) -> None:
         self.runs[run_id] = replace(self.runs[run_id], commit=commit)
 
-    async def save_baseline(self, run_id: str, baseline: Baseline) -> None:
+    async def release_claim(self, run_id: str) -> None:
+        run = self.runs[run_id]
+        if run.claimed().phase == "claimed":
+            self.runs[run_id] = replace(run, commit=None)
+            self.choices[self.claim_days.pop(run_id)] -= 1
+
+    async def save_baseline(self, run_id: str, baseline: Baseline, calendar_source: bytes | None = None) -> None:
         commit = self.runs[run_id].claimed()
         if commit.baseline is None:
-            self._save(run_id, replace(commit, baseline=baseline))
+            self._save(run_id, replace(commit, phase="writing", baseline=baseline, calendar_source=calendar_source))
             self.trace.append("baseline")
 
-    async def save_step(self, run_id: str, step: Step) -> None:
+    async def save_step(self, run_id: str, step: Step, expected: Step) -> bool:
         commit = self.runs[run_id].claimed()
+        if commit.phase != "writing" or expected not in commit.steps:
+            return False
         self._save(
             run_id, replace(commit, steps=tuple(step if s.effect_id == step.effect_id else s for s in commit.steps))
         )
         self.trace.append(f"{step.effect_id} {step.status} {step.attempts}")
+        return True
 
     async def finish_writes(self, run_id: str) -> None:
         self._save(run_id, replace(self.runs[run_id].claimed(), phase="verifying"))

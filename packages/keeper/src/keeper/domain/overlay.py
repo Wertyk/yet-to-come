@@ -80,11 +80,20 @@ def dream_only(world: World, journal: Journal) -> frozenset[str]:
     dream_messages: set[str] = set()
     dream_folders: set[str] = set()
     dream_events: set[str] = set()
+    real_bytes = {f.sha1.casefold() for f in world.files}
+    real_bytes.update(a.sha1.casefold() for m in world.messages if m.origin == Origin.REAL for a in m.attachments)
+    dream_bytes: set[str] = set()
     real_messages = {m.id for m in world.messages if m.origin == Origin.REAL}
     real_folders = {path_key(path) for path in world.folders}
     real_events = {event.uid for event in world.events}
     for effect in journal.effects:
         marked = is_dream_only(effect, world)
+        hashes: set[str] = set()
+        if isinstance(effect, UploadFile):
+            hashes.add(effect.sha1)
+        elif isinstance(effect, (SendEmail, ReplyEmail)):
+            hashes.update(f.sha1 for f in effect.files)
+        marked = marked or any(h in dream_bytes and h not in real_bytes for h in hashes)
         if isinstance(effect, (SendEmail, ReplyEmail)):
             marked = marked or (isinstance(effect, ReplyEmail) and effect.message_id in dream_messages)
             if marked and effect.id not in real_messages:
@@ -109,6 +118,7 @@ def dream_only(world: World, journal: Journal) -> frozenset[str]:
                 real_events.difference_update(effect.removed)
                 real_events.update(added)
                 dream_events.difference_update(added)
+        (dream_bytes if marked else real_bytes).update(hashes)
         if marked:
             dropped.add(effect.id)
     return frozenset(dropped)

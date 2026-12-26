@@ -1,12 +1,14 @@
 import asyncio
+import traceback
 from dataclasses import replace
 from datetime import timedelta, timezone
 
 import pytest
 from keeper.application.errors import Busy, ComparisonUnavailable, DailyLimit, FutureClosed, WorldChanged
+from keeper.application.ports import Step
 from keeper.domain.prophecy import SentMessage
 from keeper.domain.world import CalendarEvent
-from ytc_contract.messages import Finished, ToolCall
+from ytc_contract.messages import Finished, Ghost, ToolCall
 
 from tests.application.fakes import FAMILY, NOW, OWNER, Desk, tool
 
@@ -70,7 +72,7 @@ async def test_unknown_stops_and_is_not_retried(desk: Desk) -> None:
         ("after", "ok", "done", 1),
         ("before", "ok", "done", 2),
         ("before", "before", "unknown", 2),
-        ("before", "after", "unknown", 2),
+        ("before", "after", "done", 2),
         ("before", "reject", "rejected", 2),
     ],
 )
@@ -121,7 +123,8 @@ async def test_changed_world_refuses_before_the_first_effect(desk: Desk) -> None
     with pytest.raises(WorldChanged):
         await desk.commit(run.id, "past")
     assert not desk.faults.calls
-    assert "claim" not in desk.trace
+    assert "claim" in desk.trace
+    assert await desk.repo.unfinished_commit() is None
 
 
 async def test_recipient_outside_the_list_is_refused_before_sending(desk: Desk) -> None:
@@ -136,7 +139,6 @@ async def test_recipient_outside_the_list_is_refused_before_sending(desk: Desk) 
 async def test_second_choose_returns_the_first_result(desk: Desk) -> None:
     desk.fleet.scripts["present"] = [send(), Finished(seq=2, summary="Dinner confirmed.")]
     run = await desk.dream([send()])
-    desk.mail.read_barrier = asyncio.Barrier(2)
     first, second = await asyncio.gather(desk.commit(run.id, "past"), desk.commit(run.id, "present"))
     assert first.ghost == second.ghost
     assert first.ghost in {"past", "present"}
@@ -216,7 +218,8 @@ async def test_letters_sent_before_the_commit_are_not_extra(desk: Desk, minutes:
     run = await desk.dream([send()])
     commit = await desk.commit(run.id, "past")
     assert commit.baseline
-    assert commit.baseline.ids == {"old"}
+    assert commit.baseline.ids == {"old", "older"}
+    assert commit.baseline.since == NOW - timedelta(minutes=65)
     assert commit.outcomes
     assert all(o.came_true for o in commit.outcomes)
     assert "1 letter" in commit.outcomes[-1].seen
@@ -335,3 +338,80 @@ async def test_restart_does_not_go_on_after_an_unknown_step(desk: Desk, monkeypa
     assert desk.faults.calls == ["send"]
     assert result.outcomes
     assert [o.came_true for o in result.outcomes] == [False, False, True]
+
+
+async def test_recovery_checks_the_current_recipients_before_sending(desk: Desk) -> None:
+    run = await desk.dream([send(), send(2), send(3)])
+    desk.faults.script["send"].append("crash")
+    with pytest.raises(asyncio.CancelledError):
+        await desk.commit(run.id, "past")
+    result = await desk.commit_with(frozenset({OWNER})).resume(run.id)
+    assert [s.status for s in result.steps] == ["done", "rejected", "pending"]
+    assert desk.faults.calls == ["send"]
+
+
+async def test_failed_world_read_releases_the_claim(desk: Desk) -> None:
+    run = await desk.dream([send()])
+    desk.seed.offline = True
+    with pytest.raises(ConnectionError):
+        await desk.commit(run.id, "past")
+    assert "claim" in desk.trace
+    assert await desk.repo.unfinished_commit() is None
+    assert desk.repo.choices.total() == 0
+    desk.seed.offline = False
+    assert (await desk.commit(run.id, "past")).phase == "verified"
+
+
+async def test_two_tabs_cannot_replace_the_first_appointment(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = [tool(1, "add_event", title="Coffee", start="2026-12-29", end="2026-12-30")]
+    first, second = await desk.dream(calls), await desk.dream(calls)
+    desk.folders.update({first.id: desk.seed, second.id: desk.seed})
+    waiting, proceed = asyncio.Event(), asyncio.Event()
+    claim = desk.repo.claim_commit
+
+    async def delayed_claim(run_id: str, ghost: Ghost) -> bool:
+        if run_id == second.id:
+            waiting.set()
+            await proceed.wait()
+        return await claim(run_id, ghost)
+
+    monkeypatch.setattr(desk.repo, "claim_commit", delayed_claim)
+    stale = asyncio.create_task(desk.commit(second.id, "past"))
+    await waiting.wait()
+    await desk.commit(first.id, "past")
+    proceed.set()
+    with pytest.raises(WorldChanged):
+        await stale
+    (appointment,) = desk.calendar.parse(desk.seed.contents["calendar.ics"])
+    assert appointment.uid.startswith(first.id)
+    assert desk.repo.choices.total() == 1
+
+
+@pytest.mark.parametrize("lost_attempt", [1, 2])
+async def test_stale_driver_stops_before_writing(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, lost_attempt: int
+) -> None:
+    calls = [send(), send(2)] if lost_attempt == 1 else [tool(1, "save_file", path="note", content_b64="eA=="), send(2)]
+    run = await desk.dream(calls)
+    desk.faults.script["put note"].append("before")
+    save = desk.repo.save_step
+
+    async def lose_race(run_id: str, step: Step, expected: Step) -> bool:
+        if step.status == "attempted" and step.attempts == lost_attempt:
+            assert await save(run_id, step, expected)
+        return await save(run_id, step, expected)
+
+    monkeypatch.setattr(desk.repo, "save_step", lose_race)
+    commit = await desk.commit(run.id, "past")
+    assert commit.phase == "writing"
+    assert commit.steps[0].status == "attempted"
+    assert commit.steps[1].status == "pending"
+    assert desk.faults.calls == ([] if lost_attempt == 1 else ["put note"])
+
+
+async def test_comparison_parser_error_hides_calendar_content(desk: Desk) -> None:
+    run = await desk.dream()
+    desk.files_of(run.id).contents["calendar.ics"] = b'["private-calendar-marker"]'
+    with pytest.raises(ComparisonUnavailable) as error:
+        await desk.commit(run.id, "past")
+    assert "private-calendar-marker" not in "".join(traceback.format_exception(error.value))

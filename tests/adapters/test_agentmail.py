@@ -9,6 +9,7 @@ import pytest
 from keeper.adapters.agentmail import MailboxReader, MailboxWriter
 from keeper.application.errors import ComparisonUnavailable, ToolRefused
 from keeper.domain.effects import OutgoingFile, ReplyEmail, SendEmail
+from keeper.domain.prophecy import Observation, compare
 
 from tests.adapters.mail_service import FAMILY, INCOMING, MESSAGES, OWNER, REPLY, MailService
 from tests.adapters.support import Connect, body, response, route
@@ -19,6 +20,9 @@ async def test_letters_outside_the_story_are_ignored(connect: Connect) -> None:
     service = MailService()
     service.page_size = 1
     service.letters.append({**service.letters[1], "message_id": "<later>", "timestamp": NOW.isoformat()})
+    service.letters.append(
+        {**service.letters[1], "message_id": "<older>", "timestamp": (NOW - timedelta(days=5)).isoformat()}
+    )
     story = {INCOMING: NOW, REPLY: NOW - timedelta(hours=2)}
     reader = MailboxReader(connect(service), OWNER, story)
     messages = await reader.messages()
@@ -35,11 +39,11 @@ async def test_letters_outside_the_story_are_ignored(connect: Connect) -> None:
         digest(service.content),
     )
     requests = list(service.requests)
-    assert len(requests) == 6  # Two pages, two letters, one metadata lookup, one signed download.
+    assert len(requests) == 7  # Three pages, two letters, one metadata lookup, one signed download.
     assert requests[0].url.params["ascending"] == "true"
     assert await reader.attachment(INCOMING, attachment.id) == service.content
     assert await reader.messages() == messages
-    assert [route(r) for r in service.requests[len(requests) :]] == [MESSAGES, MESSAGES]
+    assert [route(r) for r in service.requests[len(requests) :]] == [MESSAGES, MESSAGES, MESSAGES]
 
 
 async def test_missing_letter_of_the_story_is_an_error(connect: Connect) -> None:
@@ -94,7 +98,7 @@ async def test_all_pages_are_read(connect: Connect) -> None:
     recent = await reader.sent_since(since)
     assert {m.id for m in recent} == {REPLY, "<duplicate>"}
     assert next(m.files for m in recent if m.id == "<duplicate>") == (("menu.pdf", 25),)
-    assert any(r.url.params.get("after") == since.isoformat() for r in service.requests)
+    assert any(r.url.params.get("after") == (since - timedelta(microseconds=1)).isoformat() for r in service.requests)
     assert not await reader.sent_since(NOW)
 
 
@@ -121,7 +125,10 @@ async def test_only_the_fifty_newest_letters_load_with_five_requests_in_flight(c
 
 
 @pytest.mark.parametrize("redirect", [False, True])
-@pytest.mark.parametrize("bad", ["https://agentmail.to.foreign.example/f", "http://cdn.agentmail.to/f", "/relative"])
+@pytest.mark.parametrize(
+    "bad",
+    ["https://agentmail.to.foreign.example/f", "http://cdn.agentmail.to/f", "https://notagentmail.to/f", "/relative"],
+)
 async def test_download_from_a_foreign_host_is_refused(connect: Connect, bad: str, *, redirect: bool) -> None:
     service = MailService()
     if redirect:
@@ -233,3 +240,122 @@ async def test_recorded_sent_search_and_page_token(connect: Connect) -> None:
     assert await reader.find_sent("ytc-probe-1") == recent[1]
     assert recent[1].files == (("menu.pdf", 25),)
     assert recent[1].text == rows[1]["preview"]
+
+
+async def test_snapshot_reads_one_page_and_only_opens_new_ids(connect: Connect) -> None:
+    service = MailService()
+    template = service.letters[1]
+    service.letters = [
+        {**template, "message_id": str(i), "timestamp": (NOW + timedelta(seconds=i)).isoformat()} for i in range(60)
+    ]
+    reader = MailboxReader(connect(service), OWNER)
+    baseline = await reader.snapshot()
+    assert baseline.ids == {str(i) for i in range(10, 60)}
+    assert baseline.since == NOW + timedelta(seconds=10)
+    assert len(service.requests) == 1
+    assert service.requests[0].url.params["limit"] == "50"
+    service.page_size = 1
+    service.letters.extend(
+        [
+            {**service.letters[10], "message_id": mid, "labels": ["sent", *labels]}
+            for mid, labels in (("x", ["ytc-x"]), ("y", ["ytc-x"]), ("z", []))
+        ]
+    )
+    recent = await reader.sent_since(baseline.since, baseline.ids)
+    promise = SendEmail("x", (FAMILY,), "Dinner", "Yes.")
+    letter, extras = compare((promise,), Observation(recent, (), (), ()))
+    assert not letter.came_true
+    assert "twice" in letter.seen
+    assert not extras.came_true
+    assert "1 unexpected letter" in extras.seen
+    assert [(m.id, m.label) for m in recent] == [("x", "ytc-x"), ("y", "ytc-x"), ("z", None)]
+    assert [route(r).split("/")[-1] for r in service.requests if route(r) != MESSAGES] == ["x", "y", "z"]
+
+
+async def test_reader_evicts_previous_inbox_and_caps_comparison_cache(connect: Connect) -> None:
+    service = MailService()
+    reader = MailboxReader(connect(service), OWNER)
+    await reader.messages()
+    template = service.letters[1]
+    service.letters = [
+        {**template, "message_id": str(i), "timestamp": (NOW + timedelta(seconds=i)).isoformat()} for i in range(205)
+    ]
+    await reader.messages()
+    await reader.sent_since(NOW - timedelta(seconds=1))
+    assert set(reader._world) == {str(i) for i in range(155, 205)}
+    assert len(reader._letters) <= 200
+    assert all(key[0] != INCOMING for key in reader._locks)
+    assert not reader._parts
+
+
+async def test_sent_cc_is_observed(connect: Connect) -> None:
+    service = MailService()
+    service.letters[1]["cc"] = ["outsider@example.org"]
+    found = await MailboxReader(connect(service), OWNER).find_sent("ytc-probe-2")
+    assert found
+    assert "outsider@example.org" in found.to
+
+
+async def test_address_book_translates_the_full_quoted_reply(connect: Connect) -> None:
+    service = MailService()
+    logical = "family@home.example"
+    service.letters[1]["subject"] = FAMILY.upper()
+    reader = MailboxReader(connect(service), OWNER, address_book={FAMILY: logical})
+    messages = await reader.messages()
+    assert messages[0].sender == logical
+    reply = await reader.find_sent("ytc-probe-2")
+    assert reply
+    assert reply.subject == logical
+    assert logical in reply.text
+    assert FAMILY not in repr(messages)
+    assert reply.to == (logical,)
+
+
+@pytest.mark.parametrize("adapter", [MailboxReader, MailboxWriter])
+def test_book_is_one_to_one_after_normalizing_case(
+    connect: Connect, adapter: type[MailboxReader | MailboxWriter]
+) -> None:
+    with pytest.raises(ValueError, match="one to one"):
+        adapter(connect(MailService()), OWNER, address_book={OWNER: FAMILY, "other@example.net": FAMILY.upper()})
+
+
+async def test_a_text_attachment_uses_public_mailboxes_in_its_bytes_and_metadata(connect: Connect) -> None:
+    service = MailService()
+    logical = "mia@home.example"
+    service.content = f"Contact {FAMILY.upper()}".encode("utf-16")
+    item = service.letters[0]["attachments"][0]
+    item.update(size=len(service.content), filename="Contact " + FAMILY, content_type="text/plain")
+    reader = MailboxReader(connect(service), OWNER, {INCOMING: NOW}, {FAMILY: logical})
+    (letter,) = await reader.messages()
+    (attachment,) = letter.attachments
+    content = await reader.attachment(INCOMING, attachment.id)
+    assert attachment.filename == "Contact " + logical
+    assert content.decode("utf-16") == f"Contact {logical}"
+    assert (attachment.size, attachment.sha1) == (len(content), digest(content))
+
+
+async def test_old_label_outside_snapshot_window_is_not_opened(connect: Connect) -> None:
+    service = MailService()
+    reader = MailboxReader(connect(service), OWNER)
+    assert await reader.find_sent("ytc-probe-2", since=NOW) is None
+    assert all(route(r) == MESSAGES for r in service.requests)
+
+
+async def test_full_html_contains_quote_even_when_extracted_text_does_not(connect: Connect) -> None:
+    service = MailService()
+    service.letters[0].update(
+        text=None, extracted_text="Hello", html="<p>Hello</p><blockquote>Private words</blockquote>"
+    )
+    reader = MailboxReader(connect(service), OWNER, {INCOMING: NOW})
+    (message,) = await reader.messages()
+    assert message.text == "Hello"
+    assert "Private words" in message.quoted_text
+
+
+async def test_prose_can_quote_a_mailbox_next_to_an_unknown_address(connect: Connect) -> None:
+    service = MailService()
+    unknown = "other." + FAMILY
+    service.letters[0]["subject"] = f"'{FAMILY.upper()}' or {unknown}?"
+    reader = MailboxReader(connect(service), OWNER, {INCOMING: NOW}, {FAMILY: "family@home.example"})
+    (message,) = await reader.messages()
+    assert message.subject == f"'family@home.example' or {unknown}?"

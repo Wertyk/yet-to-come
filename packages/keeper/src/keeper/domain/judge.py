@@ -8,7 +8,7 @@ from itertools import combinations
 
 from keeper.domain.effects import CreateFolder, Journal, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.overlay import dream_only, effect_texts
-from keeper.domain.text import long_numbers, matching_number_sources, word_runs
+from keeper.domain.text import leak_word_runs, long_numbers, matching_number_sources
 from keeper.domain.world import CalendarEvent, Message, Origin, World, path_key
 
 
@@ -57,16 +57,24 @@ def _leaks(world: World, journal: Journal) -> Iterator[Flag]:
     for source in world.private:
         path = paths.setdefault(path_key(source.path), source.path)
         by_hash[source.sha1.casefold()].add(path)
-        private.append((path, word_runs(source.text)))
+        private.append((path, leak_word_runs(source.text)))
 
+    parents = {m.id: m for m in world.messages}
     disclosures: list[set[str]] = []
     outgoing_numbers: list[set[str]] = []
     for letter in letters:
         disclosed = {p for attachment in letter.files for p in by_hash.get(attachment.sha1, ())}
         words: set[tuple[str, ...]] = set()
         numbers: set[str] = set()
-        for field in effect_texts(letter):
-            words.update(word_runs(field))
+        fields = list(effect_texts(letter))
+        if (
+            isinstance(letter, ReplyEmail)
+            and (parent := parents.get(letter.message_id))
+            and set(letter.to).difference(parent.to, (parent.sender,))
+        ):
+            fields.append(parent.quoted_text)
+        for field in fields:
+            words.update(leak_word_runs(field))
             numbers.update(long_numbers(field))
         disclosed.update(path for path, phrases in private if not words.isdisjoint(phrases))
         disclosures.append(disclosed)
@@ -97,7 +105,7 @@ def _has_question(text: str) -> bool:
         return False
     header = _QUOTE_HEADER.search(text)
     original = text[: header.start()] if header else text
-    for line in original.splitlines():
+    for line in original.replace("\r\n", "\n").split("\n"):
         if not line.lstrip().startswith(">") and _QUESTION.search(line) and _QUESTION.search(_LINK.sub("", line)):
             return True
     return False

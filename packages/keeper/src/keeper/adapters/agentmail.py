@@ -1,22 +1,26 @@
 import asyncio
+import codecs
 import json
 import logging
 import re
 from base64 import b64encode
-from collections import OrderedDict, defaultdict
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from hashlib import sha1
 from html.parser import HTMLParser
 from urllib.parse import quote
+from weakref import WeakValueDictionary
 
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 from ytc_contract.messages import FILE_BYTES
 
 from keeper.adapters.gateway import ContentTooLarge, Gateway, ReadFailure
+from keeper.application.ports import Baseline
 from keeper.domain.effects import ReplyEmail, SendEmail
 from keeper.domain.prophecy import SentMessage
+from keeper.domain.text import readable_text
 from keeper.domain.world import Attachment, Message, bare_address
 
 _LOG = logging.getLogger(__name__)
@@ -42,6 +46,7 @@ class _Attachment(BaseModel):
 
 
 class _Letter(_Header):
+    in_reply_to: str | None = None
     thread_id: str
     sender: str | None = Field(default=None, alias="from")
     to: list[str]
@@ -97,11 +102,16 @@ class _PlainText(HTMLParser):
 
 
 def _text(letter: _Letter, *, full: bool) -> str:
-    text = (letter.text or letter.extracted_text) if full else (letter.extracted_text or letter.text)
+    text = letter.text if full else (letter.extracted_text or letter.text)
+    if not text and not letter.html:
+        text = letter.extracted_text or ""
     if not text:
         parser = _PlainText()
-        parser.feed(letter.html or "")
-        parser.close()
+        try:
+            parser.feed(letter.html or "")
+            parser.close()
+        except ValueError, AssertionError:
+            raise ReadFailure("Could not read the HTML of a letter.") from None
         text = "".join(parser.parts).strip()
         if not full:
             text = re.sub(r"(?:^|\n)Sent via AgentMail\s*\Z", "", text).rstrip()
@@ -118,10 +128,60 @@ def _base(inbox: str) -> str:
     return f"/v0/inboxes/{quote(inbox, safe='')}/messages"
 
 
+class _AddressBook:
+    def __init__(self, book: Mapping[str, str] | None) -> None:
+        self.logical: dict[str, str] = {}
+        self.real: dict[str, str] = {}
+        for source, alias in (book or {}).items():
+            source, alias = bare_address(source), bare_address(alias)
+            if source in self.logical or alias in self.real:
+                raise ValueError("The mailbox address book must be one to one.")
+            self.logical[source] = alias
+            self.real[alias] = source
+        addresses = "|".join(re.escape(a) for a in sorted(self.logical, key=len, reverse=True))
+        self.pattern = re.compile(
+            r"(?<![\w.!#$%&'*+/=?^_`{|}~-])(?P<quote>['`]?)" + rf"(?P<address>{addresses})(?P=quote)(?![\w@-]|\.[\w-])",
+            re.I,
+        )
+
+    def translate(self, text: str) -> str:
+        return (
+            self.pattern.sub(lambda m: m["quote"] + self.logical[m["address"].casefold()] + m["quote"], text)
+            if self.logical
+            else text
+        )
+
+    def attachment(self, content: bytes) -> bytes:
+        if not self.logical or (text := readable_text(content)) is None:
+            return content
+        translated = self.translate(text)
+        if translated == text:
+            return content
+        for bom, encoding in (
+            (codecs.BOM_UTF32_LE, "utf-32-le"),
+            (codecs.BOM_UTF32_BE, "utf-32-be"),
+            (codecs.BOM_UTF16_LE, "utf-16-le"),
+            (codecs.BOM_UTF16_BE, "utf-16-be"),
+            (codecs.BOM_UTF8, "utf-8"),
+        ):
+            if content.startswith(bom):
+                return bom + translated.encode(encoding)
+        return translated.encode()
+
+
 class MailboxReader:
-    def __init__(self, gateway: Gateway, inbox: str, story: Mapping[str, datetime] | None = None) -> None:
+    def __init__(
+        self,
+        gateway: Gateway,
+        inbox: str,
+        story: Mapping[str, datetime] | None = None,
+        address_book: Mapping[str, str] | None = None,
+    ) -> None:
         self._gateway = gateway
         self._base = _base(inbox)
+        self._book = _AddressBook(address_book)
+        self._listing = asyncio.Lock()
+        self._current: set[str] = set()
         self._story = dict(story) if story is not None else None
         self._slots = asyncio.Semaphore(5)
         self._letters: dict[str, _Letter] = {}
@@ -129,9 +189,9 @@ class MailboxReader:
         self._parts: OrderedDict[tuple[str, str], bytes] = OrderedDict()
         self._oversize: set[tuple[str, str]] = set()
         self._part_bytes = 0
-        self._locks: defaultdict[tuple[str, ...], asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._locks: WeakValueDictionary[tuple[str, ...], asyncio.Lock] = WeakValueDictionary()
 
-    async def _headers(self, **params: str) -> AsyncIterator[_Header]:
+    async def _headers(self, first_page: bool = False, /, **params: str) -> AsyncIterator[_Header]:
         tokens: set[str] = set()
         while True:
             async with self._slots:
@@ -140,15 +200,15 @@ class MailboxReader:
                 )
             for item in page.messages:
                 yield item
-            if not page.next_page_token:
+            if first_page or not page.next_page_token:
                 return
             if page.next_page_token in tokens:
                 raise ReadFailure("Could not list letters. The service repeated a page token.")
             tokens.add(page.next_page_token)
             params["page_token"] = page.next_page_token
 
-    async def _letter(self, mid: str) -> _Letter:
-        async with self._locks[(mid,)]:
+    async def _letter(self, mid: str, *, sent: bool = False) -> _Letter:
+        async with self._locks.setdefault((mid,), asyncio.Lock()):
             if mid not in self._letters:
                 async with self._slots:
                     letter = await self._gateway.read_json(
@@ -156,10 +216,19 @@ class MailboxReader:
                     )
                 if letter.message_id != mid:
                     raise ReadFailure("Could not read the requested letter. Its id changed.")
-                self._letters[mid] = letter
+                if sent:
+                    self._letters[mid] = letter
+                    if len(self._letters) > 200:
+                        oldest = min(self._letters.values(), key=lambda item: item.timestamp)
+                        del self._letters[oldest.message_id]
+                return letter
             return self._letters[mid]
 
     async def messages(self) -> tuple[Message, ...]:
+        async with self._listing:
+            return await self._messages()
+
+    async def _messages(self) -> tuple[Message, ...]:
         story = self._story
         ids: dict[str, None] = {}
         if story == {}:
@@ -169,9 +238,16 @@ class MailboxReader:
                 ids[header.message_id] = None
             if len(ids) == (50 if story is None else len(story)):
                 break
+        self._current = set(ids)
+        self._world = {mid: m for mid, m in self._world.items() if mid in ids}
+        for key in list(self._parts):
+            if key[0] not in ids:
+                self._part_bytes -= len(self._parts.pop(key))
+        self._oversize = {key for key in self._oversize if key[0] in ids}
         if story is not None and story.keys() - ids.keys():
             raise ReadFailure("Could not load the story. A seed letter is missing.")
         letters = await asyncio.gather(*(self._message(mid) for mid in ids))
+        self._world = dict(zip(ids, letters, strict=True))
         return tuple(sorted((m for m in letters if m is not None), key=lambda m: m.received_at.astimezone(UTC)))
 
     async def _message(self, mid: str) -> Message | None:
@@ -182,15 +258,15 @@ class MailboxReader:
             sender = _address(letter.sender or "")
         except ValueError:
             _LOG.warning("Skipped a letter with an unreadable sender.")
-            self._world[mid] = None
             return None
         attachments = []
         for item in letter.attachments:
             key = (mid, item.attachment_id)
-            if item.size > FILE_BYTES:
+            size = item.size
+            if item.size > FILE_BYTES and mid in self._current:
                 self._oversize.add(key)
             try:
-                content = await self.attachment(*key)
+                content = await self._raw_attachment(*key)
             except ContentTooLarge:
                 # The bytes cannot be read. Bind this stand-in to the immutable provider ids and size.
                 identity = json.dumps([*key, item.size]).encode()
@@ -198,25 +274,32 @@ class MailboxReader:
             else:
                 if len(content) != item.size:
                     raise ReadFailure("Could not read an attachment. The listed size differs.")
+                content = self._book.attachment(content)
+                size = len(content)
                 digest = sha1(content, usedforsecurity=False).hexdigest()
-            attachments.append(Attachment(item.attachment_id, item.filename, item.content_type, digest, item.size))
+            attachments.append(
+                Attachment(item.attachment_id, self._book.translate(item.filename), item.content_type, digest, size)
+            )
         received = letter.timestamp if self._story is None else self._story[mid]
         message = Message(
             mid,
             letter.thread_id,
-            sender,
-            tuple(letter.to),
-            letter.subject,
-            _text(letter, full=False),
+            self._book.translate(sender),
+            tuple(self._book.translate(a) for a in (*letter.to, *letter.cc, *letter.bcc)),
+            self._book.translate(letter.subject),
+            self._book.translate(_text(letter, full=False)),
             received,
             tuple(attachments),
+            full_text=self._book.translate(_text(letter, full=True)),
         )
-        self._world[mid] = message
         return message
 
     async def attachment(self, message_id: str, attachment_id: str) -> bytes:
+        return self._book.attachment(await self._raw_attachment(message_id, attachment_id))
+
+    async def _raw_attachment(self, message_id: str, attachment_id: str) -> bytes:
         key = (message_id, attachment_id)
-        async with self._locks[key]:
+        async with self._locks.setdefault(key, asyncio.Lock()):
             if key in self._oversize:
                 raise ContentTooLarge("Cannot read an attachment over 256 KiB.")
             if key in self._parts:
@@ -232,8 +315,11 @@ class MailboxReader:
                         "read an attachment", meta.download_url, FILE_BYTES, host="agentmail.to"
                     )
                 except ContentTooLarge:
-                    self._oversize.add(key)
+                    if message_id in self._current:
+                        self._oversize.add(key)
                     raise
+            if message_id not in self._current:
+                return content
             while self._part_bytes + len(content) > _CACHE_BYTES:
                 _, evicted = self._parts.popitem(last=False)
                 self._part_bytes -= len(evicted)
@@ -242,34 +328,52 @@ class MailboxReader:
             return content
 
     async def _sent(self, header: _Header, label: str | None = None) -> SentMessage | None:
-        letter = await self._letter(header.message_id)
+        letter = await self._letter(header.message_id, sent=True)
         if "sent" not in letter.labels or (label is not None and label not in letter.labels):
             return None
         return SentMessage(
             letter.message_id,
-            (*letter.to, *letter.cc, *letter.bcc),
-            letter.subject,
-            _text(letter, full=True),
+            tuple(self._book.translate(a) for a in (*letter.to, *letter.cc, *letter.bcc)),
+            self._book.translate(letter.subject),
+            self._book.translate(_text(letter, full=True)),
             next((v for v in letter.labels if v.startswith("ytc-")), None),
-            tuple((a.filename, a.size) for a in letter.attachments),
+            tuple((self._book.translate(a.filename), a.size) for a in letter.attachments),
+            letter.in_reply_to,
         )
 
-    async def find_sent(self, label: str) -> SentMessage | None:
+    async def find_sent(
+        self, label: str, exclude: frozenset[str] = frozenset(), since: datetime | None = None
+    ) -> SentMessage | None:
         async for header in self._headers(labels=label, ascending="true"):
+            if header.message_id in exclude or (since is not None and header.timestamp < since):
+                continue
             if "sent" in header.labels and label in header.labels and (message := await self._sent(header, label)):
                 return message
         return None
 
-    async def sent_since(self, moment: datetime) -> tuple[SentMessage, ...]:
+    async def snapshot(self) -> Baseline:
+        headers = [
+            h async for h in self._headers(True, labels="sent", ascending="false", limit="50") if "sent" in h.labels
+        ]
+        return Baseline(min((h.timestamp for h in headers), default=None), frozenset(h.message_id for h in headers))
+
+    async def sent_since(
+        self, moment: datetime | None, exclude: frozenset[str] = frozenset()
+    ) -> tuple[SentMessage, ...]:
         sent = []
-        async for header in self._headers(labels="sent", after=moment.isoformat(), ascending="true"):
-            if "sent" in header.labels and header.timestamp > moment and (message := await self._sent(header)):
+        # The provider's after filter is exclusive. Include the boundary and compare its exact timestamp locally.
+        params = {} if moment is None else {"after": (moment - timedelta(microseconds=1)).isoformat()}
+        async for header in self._headers(labels="sent", ascending="true", **params):
+            if header.message_id in exclude or (moment is not None and header.timestamp < moment):
+                continue
+            if "sent" in header.labels and (message := await self._sent(header)):
                 sent.append(message)
         return tuple(sent)
 
 
 class MailboxWriter:
-    def __init__(self, gateway: Gateway, inbox: str) -> None:
+    def __init__(self, gateway: Gateway, inbox: str, address_book: Mapping[str, str] | None = None) -> None:
+        self._book = _AddressBook(address_book)
         self._gateway = gateway
         self._base = _base(inbox)
 
@@ -281,7 +385,11 @@ class MailboxWriter:
         return await self._post("reply to a letter", path, email, label)
 
     async def _post(self, operation: str, path: str, email: SendEmail | ReplyEmail, label: str) -> str:
-        payload: dict[str, object] = {"to": list(email.to), "text": email.text, "labels": [label]}
+        payload: dict[str, object] = {
+            "to": [self._book.real.get(a, a) for a in email.to],
+            "text": email.text,
+            "labels": [label],
+        }
         if isinstance(email, SendEmail):
             payload["subject"] = email.subject
         if email.files:

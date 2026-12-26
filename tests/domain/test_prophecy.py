@@ -27,7 +27,7 @@ RECEIVED_BODY = json.loads((AGENTMAIL / "get_received.json").read_text(encoding=
 REPLY_BODY = json.loads((AGENTMAIL / "get_sent_reply.json").read_text(encoding="utf-8"))["body"]["text"]
 ANSWER = "Yes, see you at 19:00."
 FOOTER = "--\nSent via AgentMail"
-REPLY = ReplyEmail("reply", "original", (MIA,), "Re: Dinner on the 30th?", ANSWER)
+REPLY = ReplyEmail("reply", "original", (MIA,), "Re: Dinner on the 30th?", ANSWER, quote=RECEIVED_BODY)
 
 
 def test_empty_journal_has_one_true_outcome() -> None:
@@ -40,13 +40,14 @@ def test_empty_journal_has_one_true_outcome() -> None:
 
 def test_mail_matches_by_label_despite_footer_quoted_reply_and_reordered_metadata() -> None:
     assert label_of("case-Ab") == "ytc-case-Ab"
-    reply = ReplyEmail("reply", "original", (MIA,), "Re: Coffee", "Sounds good!")
+    reply = ReplyEmail("reply", "original", (MIA,), "Re: Coffee", "Sounds good!", quote="Coffee?")
     sent_reply = SentMessage(
         "reply-id",
         (MIA,),
         reply.subject,
         "Sounds  good!\n\n--\nSent via AgentMail\n\nOn Monday, Mia wrote:\n> Coffee?",
         label_of(reply.id),
+        in_reply_to=reply.message_id,
     )
     results = compare((LETTER, reply), replace(EMPTY, sent=(sent_reply, SENT)))
     assert [r.prediction.effect_id for r in results] == [LETTER.id, reply.id, None]
@@ -81,7 +82,15 @@ def test_mail_matches_by_label_despite_footer_quoted_reply_and_reordered_metadat
 )
 def test_compare_checks_the_whole_authored_letter(effect: SendEmail | ReplyEmail, body: str, matches: bool) -> None:
     files = tuple((f.filename, len(f.content)) for f in effect.files)
-    sent = SentMessage("sent", effect.to, effect.subject, body, label_of(effect.id), files)
+    sent = SentMessage(
+        "sent",
+        effect.to,
+        effect.subject,
+        body,
+        label_of(effect.id),
+        files,
+        effect.message_id if isinstance(effect, ReplyEmail) else None,
+    )
     outcome, last = compare((effect,), replace(EMPTY, sent=(sent,)))
     assert outcome.came_true is matches
     assert last.came_true
@@ -236,3 +245,40 @@ def test_replacements_win_per_uid_including_remove_and_add_in_one_change(world: 
     assert noop.came_true
     assert noop.prediction.says
     assert noop.seen
+
+
+def test_midnight_meeting_does_not_fulfill_an_all_day_promise(world: World) -> None:
+    start = world.now.replace(hour=0)
+    meeting = replace(world.events[0], start=start, end=start + timedelta(days=1))
+    effect = UpdateCalendar("add", (replace(meeting, all_day=True),))
+    assert not compare((effect,), replace(EMPTY, events=(meeting,)))[0].came_true
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\x85", "\f"])
+def test_reply_requires_the_parent_and_its_words(separator: str) -> None:
+    parent = "Looking" + separator + "forward"
+    effect = replace(REPLY, quote=parent)
+    text = ANSWER + "\nOn Monday someone wrote:\n> " + parent
+    sent = SentMessage("sent", effect.to, effect.subject, text, label_of(effect.id), in_reply_to=effect.message_id)
+    for observed, matches in (
+        (sent, True),
+        (replace(sent, in_reply_to="another"), False),
+        (replace(sent, text=text.replace("forward", "back")), False),
+    ):
+        assert compare((effect,), replace(EMPTY, sent=(observed,)))[0].came_true is matches
+
+
+def test_only_the_nested_part_of_a_quote_can_be_cut() -> None:
+    parent = "Coming at noon.\n--\nSent via AgentMail\nOn Monday Mia wrote:\n> Bring two cups."
+    effect = replace(REPLY, quote=parent)
+    prefix = ANSWER + "\nOn Tuesday Sam wrote:\n"
+    for quote, matches in (
+        ("> Coming at noon.", True),
+        ("> Coming at noon.\n> --\n> Sent via AgentMail\n> On Monday Mia wrote:\n>> Bring two", True),
+        ("> Coming", False),
+        ("> Coming at noon.\n> Please bring cash.", False),
+    ):
+        sent = SentMessage(
+            "sent", effect.to, effect.subject, prefix + quote, label_of(effect.id), in_reply_to=effect.message_id
+        )
+        assert compare((effect,), replace(EMPTY, sent=(sent,)))[0].came_true is matches

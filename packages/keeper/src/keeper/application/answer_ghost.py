@@ -97,7 +97,15 @@ def _change(
         if index >= seed_count:
             raise ToolRefused("Reply to an original inbox letter or use send_email for a new letter.")
         to = (parent.sender,) if args.to is None else tuple(args.to)
-        reply = ReplyEmail(effect_id, parent.id, to, reply_subject(parent.subject), args.text, _outgoing(args.files))
+        reply = ReplyEmail(
+            effect_id,
+            parent.id,
+            to,
+            reply_subject(parent.subject),
+            args.text,
+            _outgoing(args.files),
+            parent.quoted_text,
+        )
         return reply, f"Replied to “{parent.subject}” for {', '.join(reply.to)}."
     if isinstance(args, (tools.CreateFolder, tools.SaveFile)):
         _destination(view, args.path)

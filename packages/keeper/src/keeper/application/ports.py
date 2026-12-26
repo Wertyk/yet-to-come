@@ -26,8 +26,13 @@ class MailboxReader(Protocol):
         ...
 
     async def attachment(self, message_id: str, attachment_id: str) -> bytes: ...
-    async def find_sent(self, label: str) -> SentMessage | None: ...
-    async def sent_since(self, moment: datetime) -> Sequence[SentMessage]: ...
+    async def find_sent(
+        self, label: str, exclude: frozenset[str] = frozenset(), since: datetime | None = None
+    ) -> SentMessage | None: ...
+    async def snapshot(self) -> Baseline: ...
+    async def sent_since(
+        self, moment: datetime | None, exclude: frozenset[str] = frozenset()
+    ) -> Sequence[SentMessage]: ...
 
 
 class MailboxWriter(Protocol):
@@ -50,6 +55,7 @@ class FileWriter(Protocol):
 
 class CalendarCodec(Protocol):
     def parse(self, content: bytes) -> tuple[CalendarEvent, ...]: ...
+    def apply(self, source: bytes, removed: tuple[str, ...], added: tuple[CalendarEvent, ...]) -> bytes: ...
     def render(self, events: tuple[CalendarEvent, ...]) -> bytes: ...
 
 
@@ -130,7 +136,7 @@ class Step:
 
 @dataclass(frozen=True, slots=True)
 class Baseline:
-    since: datetime
+    since: datetime | None
     ids: frozenset[str]
 
 
@@ -139,8 +145,9 @@ class Commit:
     ghost: Ghost
     steps: tuple[Step, ...]
     baseline: Baseline | None = None
-    phase: Literal["writing", "verifying", "verified"] = "writing"
+    phase: Literal["claimed", "writing", "verifying", "verified"] = "claimed"
     outcomes: tuple[Outcome, ...] | None = None
+    calendar_source: bytes | None = None
 
 
 type RunResult = Literal["ready", "failed"]
@@ -207,12 +214,14 @@ class RunRepository(DreamRecorder, ComparisonRecorder, Protocol):
         """
         ...
 
-    async def save_baseline(self, run_id: str, baseline: Baseline) -> None:
-        """Install the pre-write mail snapshot only if it has never been stored."""
+    async def release_claim(self, run_id: str) -> None: ...
+
+    async def save_baseline(self, run_id: str, baseline: Baseline, calendar_source: bytes | None = None) -> None:
+        """Atomically install the snapshot and calendar source and move the claim into writing."""
         ...
 
-    async def save_step(self, run_id: str, step: Step) -> None:
-        """Durably record the step and its attempt count before the driver proceeds."""
+    async def save_step(self, run_id: str, step: Step, expected: Step) -> bool:
+        """Replace the expected step atomically. A stale driver receives False and stops."""
         ...
 
     async def finish_writes(self, run_id: str) -> None:

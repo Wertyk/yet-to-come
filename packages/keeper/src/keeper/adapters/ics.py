@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, date, datetime, time, tzinfo
 from hashlib import sha256
 from typing import Literal
@@ -45,6 +46,27 @@ def _moment(component: Event, field: _TimeField, value: date, zone: tzinfo) -> d
     )
 
 
+def _components(content: bytes) -> list[tuple[int, int]]:
+    """Locate direct children without re-encoding their properties or their nested components."""
+    spans = []
+    depth = 0
+    start = 0
+    for line in re.finditer(rb"(?m)^(?:BEGIN|END):[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*(?:\r?\n|$)", content, re.I):
+        if line[0][:6].upper() == b"BEGIN:":
+            if depth == 1:
+                start = line.start()
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 1:
+                spans.append((start, line.end()))
+    return spans
+
+
+def _uid(item: Component) -> str:
+    return str(item.get("UID", "")) or sha256(_ical(item)).hexdigest()
+
+
 class CalendarCodec:
     def __init__(self, zone: str | tzinfo) -> None:
         self._zone = ZoneInfo(zone) if isinstance(zone, str) else zone
@@ -58,10 +80,9 @@ class CalendarCodec:
             if "RRULE" in item or "RDATE" in item:
                 raise RepeatingEvents("Yet to Come cannot keep repeating events.")
             start = item.start
-            uid = str(item.get("UID", "")) or sha256(_ical(item)).hexdigest()
             result.append(
                 CalendarEvent(
-                    uid,
+                    _uid(item),
                     str(item.get("SUMMARY", "")),
                     _moment(item, "DTSTART", start, self._zone),
                     _moment(item, "DTEND", item.end, self._zone),
@@ -69,6 +90,29 @@ class CalendarCodec:
                 )
             )
         return tuple(result)
+
+    def apply(self, source: bytes, removed: tuple[str, ...], added: tuple[CalendarEvent, ...]) -> bytes:
+        calendar = Calendar.from_ical(source)
+        replaced = set(removed) | {event.uid for event in added}
+        chunks: list[bytes] = []
+        previous = 0
+        zones = set()
+        for (start, end), item in zip(_components(source), calendar.subcomponents, strict=True):
+            if item.name == "VTIMEZONE":
+                zones.add(str(item.get("TZID")))
+            if item.name == "VEVENT" and _uid(item) in replaced:
+                chunks.append(source[previous:start])
+                previous = end
+        closing = re.search(rb"(?im)^END:VCALENDAR\s*\Z", source)
+        if closing is None:
+            raise ValueError("Missing calendar ending.")
+        chunks.append(source[previous : closing.start()])
+        generated = Calendar.from_ical(self.render(added))
+        for item in generated.subcomponents:
+            if item.name != "VTIMEZONE" or str(item.get("TZID")) not in zones:
+                chunks.append(_ical(item))
+        chunks.append(source[closing.start() :])
+        return b"".join(chunks)
 
     def render(self, events: tuple[CalendarEvent, ...]) -> bytes:
         calendar = Calendar()

@@ -23,7 +23,7 @@ async def test_second_upload_becomes_a_new_version(connect: Connect) -> None:
     service.requests.clear()
     second = await writer.put("MENU/soup", b"second")
     assert first.id == second.id
-    assert service.requests == [("POST", f"/upload/files/{first.id}/content")]
+    assert [r for r in service.requests if r[0] == "POST"] == [("POST", f"/upload/files/{first.id}/content")]
     assert await reader.read("menu/soup") == b"second"
     assert await reader.folders() == ("Menu",)
     (listed,) = await reader.files()
@@ -36,6 +36,8 @@ async def test_recorded_conflict_shapes_and_parent_ids(connect: Connect) -> None
 
     def conflict(request: httpx.Request) -> httpx.Response:
         path = route(request)
+        if request.method == "GET":
+            return BoxService()(request)
         calls.append(path)
         if path == "/2.0/folders":
             return response("box/folder_conflict")
@@ -67,6 +69,8 @@ async def test_a_file_and_folder_cannot_take_each_others_names(connect: Connect)
 @pytest.mark.parametrize("wrong", ["size", "sha1"])
 async def test_a_mismatched_receipt_is_unknown(connect: Connect, wrong: str) -> None:
     def mismatch(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return BoxService()(request)
         receipt = body("box/file_upload")
         receipt["entries"][0].update(size=1, sha1=digest(b"x"))
         receipt["entries"][0][wrong] = 2 if wrong == "size" else digest(b"y")
@@ -194,6 +198,8 @@ async def test_wrong_folder_receipt_stops_before_uploading(connect: Connect) -> 
     calls = []
 
     def create(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return BoxService()(request)
         calls.append(route(request))
         return response("box/folder_create")  # Its name is platform-probe, not the requested root.
 
@@ -227,3 +233,33 @@ async def test_box_entry_budget_applies_below_the_configured_root(connect: Conne
     for i in range(2000):
         service.add(root, "file", str(i))
     assert len(await FileReader(connect(service), "World").files()) == 2000
+
+
+async def test_writer_resolves_moved_files_and_parents_again(connect: Connect) -> None:
+    service = BoxService()
+    writer = FileWriter(connect(service), "World")
+    original = await writer.put("Menu/note", b"one")
+    moved = service.add("0", "folder", "Outside")
+    service.nodes[original.id]["parent"] = moved
+    current = await writer.put("Menu/note", b"two")
+    assert current.id != original.id
+    assert service.contents[original.id] == b"one"
+    old_menu = service.nodes[current.id]["parent"]
+    service.nodes[old_menu]["parent"] = moved
+    await writer.create_folder("Menu/Sub")
+    assert service.child(old_menu, "Sub") is None
+
+
+async def test_upload_receipt_checks_the_parent(connect: Connect) -> None:
+    service = BoxService()
+
+    def exchange(request: httpx.Request) -> httpx.Response:
+        response = service(request)
+        if request.method == "POST":
+            data = response.json()
+            data["entries"][0]["parent"] = {"id": "elsewhere"}
+            return httpx.Response(201, json=data)
+        return response
+
+    with pytest.raises(DeliveryUnknown):
+        await FileWriter(connect(exchange), "").put("note", b"x")

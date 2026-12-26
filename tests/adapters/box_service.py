@@ -46,7 +46,10 @@ class BoxService:
                 200,
                 json={
                     **body("box/folder_items"),
-                    "entries": children[offset : offset + self.page_size],
+                    "entries": [
+                        {k: v for k, v in item.items() if k != "parent"}
+                        for item in children[offset : offset + self.page_size]
+                    ],
                     "offset": offset,
                     "limit": self.page_size,
                     "total_count": len(children),
@@ -64,7 +67,7 @@ class BoxService:
             existing = self.child(parent, name)
             if existing:
                 data = body("box/folder_conflict")
-                data["context_info"]["conflicts"] = [existing]
+                data["context_info"]["conflicts"] = [{**existing, "parent": {"id": parent}}]
                 return httpx.Response(409, json=data)
             identifier = self.add(parent, "folder", name)
             return httpx.Response(201, json={**body("box/folder_create"), "id": identifier, "name": name})
@@ -85,7 +88,7 @@ class BoxService:
             existing = self.child(parent, name)
             if existing:
                 data = body("box/file_conflict")
-                data["context_info"]["conflicts"] = existing
+                data["context_info"]["conflicts"] = {**existing, "parent": {"id": parent}}
                 return httpx.Response(409, json=data)
             identifier = self.add(parent, "file", name, content)
             data = body("box/file_upload")
@@ -96,7 +99,7 @@ class BoxService:
             self.nodes[identifier].update(sha1=digest(content), size=len(content))
             self.contents[identifier] = content
             data = body("box/file_new_version")
-        data["entries"][0].update(self.nodes[identifier])
+        data["entries"][0].update(self.nodes[identifier], parent={"id": self.nodes[identifier]["parent"]})
         return httpx.Response(201, json=data)
 
     def child(self, parent: str, name: str) -> dict[str, Any] | None:

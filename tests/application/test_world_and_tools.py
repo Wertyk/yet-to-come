@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import traceback
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import timedelta, timezone
@@ -231,3 +232,15 @@ async def test_world_lists_and_file_contents_are_read_concurrently(desk: Desk, m
     monkeypatch.setattr(desk.seed, "read", observe(desk.seed.read))
     await desk.load()
     assert peak == 3
+
+
+async def test_contact_parse_errors_name_the_row_and_hide_input(desk: Desk) -> None:
+    marker = "contact-marker"
+    desk.seed.contents["Contacts.csv"] = f"name,address\nMia,Mia <{FAMILY}>\nBad,{marker}@@example.org".encode()
+    with pytest.raises(ValueError, match=r"Contacts\.csv") as error:
+        await desk.load()
+    formatted = "".join(traceback.format_exception(error.value))
+    assert marker not in formatted
+    assert "row 3" in str(error.value)
+    desk.seed.contents["Contacts.csv"] = f"name,address\nMia,Mia <{FAMILY}>".encode()
+    assert (await desk.load()).contacts == {FAMILY}

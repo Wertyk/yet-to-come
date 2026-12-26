@@ -1,5 +1,5 @@
 from collections.abc import Awaitable, Callable
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 
 from keeper.application.errors import Busy, ComparisonUnavailable, FutureClosed
 from keeper.application.load_world import CALENDAR
@@ -25,6 +25,8 @@ async def find_sent_letters(
     seconds: int,
     clock: Clock,
     sleep: Callable[[float], Awaitable[None]],
+    exclude: frozenset[str] = frozenset(),
+    since: datetime | None = None,
 ) -> dict[str, SentMessage]:
     """Poll missing labels together, with one deadline for the whole set."""
     found: dict[str, SentMessage] = {}
@@ -33,7 +35,7 @@ async def find_sent_letters(
         if attempt and clock.now().astimezone(UTC) > deadline:
             break
         for label in sorted(labels - found.keys()):
-            message = await mail.find_sent(label)
+            message = await mail.find_sent(label, exclude, since)
             if message is not None:
                 found[label] = message
         remaining = (deadline - clock.now().astimezone(UTC)).total_seconds()
@@ -76,9 +78,9 @@ class VerifyProphecy:
         effects = run.future(commit.ghost).executable
         try:
             seen = await self._observe(run_id, effects, commit.baseline)
-        except Exception as error:
+        except Exception:
             if await self.repository.save_comparison(run_id, None):
-                raise ComparisonUnavailable("The observation is unfinished. Retry the comparison.") from error
+                raise ComparisonUnavailable("The observation is unfinished. Retry the comparison.") from None
         else:
             outcomes = compare(effects, seen)
             if await self.repository.save_comparison(run_id, outcomes):
@@ -94,8 +96,8 @@ class VerifyProphecy:
 
     async def _observe(self, run_id: str, effects: tuple[Effect, ...], baseline: Baseline) -> Observation:
         labels = {label_of(e.id) for e in effects if isinstance(e, (SendEmail, ReplyEmail))}
-        found = await find_sent_letters(self.mail, labels, 20, self.clock, self.sleep)
-        recent = await self.mail.sent_since(baseline.since)
+        found = await find_sent_letters(self.mail, labels, 20, self.clock, self.sleep, baseline.ids, baseline.since)
+        recent = await self.mail.sent_since(baseline.since, baseline.ids)
         by_id = {m.id: m for m in recent}
         by_id.update((m.id, m) for m in found.values())
         sent = tuple(m for mid, m in by_id.items() if mid not in baseline.ids)

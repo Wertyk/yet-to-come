@@ -16,8 +16,8 @@ class Origin(StrEnum):
 def bare_address(address: str) -> str:
     try:
         mailbox = Address(addr_spec=address)
-    except (HeaderParseError, ValueError) as error:
-        raise ValueError("Expected a single bare address") from error
+    except HeaderParseError, ValueError:
+        raise ValueError("Expected a single bare address") from None
     if not mailbox.username or not mailbox.domain:
         raise ValueError("Expected a single bare address")
     return mailbox.addr_spec.casefold()
@@ -65,6 +65,11 @@ class Message:
     received_at: datetime
     attachments: tuple[Attachment, ...] = ()
     origin: Origin = Origin.REAL
+    full_text: str | None = None
+
+    @property
+    def quoted_text(self) -> str:
+        return self.full_text if self.full_text is not None else self.text
 
     def __post_init__(self) -> None:
         _require_aware(self.received_at)
@@ -118,6 +123,7 @@ class World:
     events: tuple[CalendarEvent, ...]
     contacts: frozenset[str]
     private: tuple[PrivateText, ...]
+    calendar_source: bytes | None = None
 
     def __post_init__(self) -> None:
         _require_aware(self.now)
@@ -138,6 +144,7 @@ class World:
                     sorted(m.to),
                     m.subject,
                     m.text,
+                    m.quoted_text,
                     m.received_at.astimezone(UTC).isoformat(),
                     sorted((a.filename, a.sha1, a.size) for a in m.attachments),
                 )

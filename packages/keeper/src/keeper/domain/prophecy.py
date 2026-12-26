@@ -16,6 +16,7 @@ class SentMessage:
     text: str
     label: str | None
     files: tuple[tuple[str, int], ...] = ()
+    in_reply_to: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,27 +66,46 @@ def _attachments(files: tuple[tuple[str, int], ...]) -> str:
     return f"the attachment {names}" if len(files) == 1 else f"the attachments {names}"
 
 
-def _before_reply_quote(text: str) -> str | None:
-    """Find a terminal AgentMail quote while the header and quote lines are still distinct."""
-    lines = text.splitlines()
-    quoted = False
+def _reply_parts(text: str) -> tuple[str, str] | None:
+    lines = text.replace("\r\n", "\n").split("\n")
+    tail: list[str] = []
     for index in reversed(range(len(lines))):
-        line = lines[index].lstrip()
+        line = lines[index].strip(" \t")
+        if not line:
+            continue
         if line.startswith(">"):
-            quoted = True
-        elif line:
-            words = line.split()
-            if quoted and len(words) >= 3 and words[0] == "On" and words[-1] == "wrote:":
-                return "\n".join(lines[:index])
-            break
+            tail.append(line[1:].lstrip(" \t"))
+            continue
+        words = line.split()
+        if tail and len(words) >= 3 and words[0] == "On" and words[-1] == "wrote:":
+            return "\n".join(lines[:index]), "\n".join(reversed(tail))
+        break
     return None
 
 
+def _without_footer(text: str) -> list[str]:
+    words = text.split()
+    footer = ["--", "Sent", "via", "AgentMail"]
+    return words[:-4] if words[-4:] == footer else words
+
+
 def _matches_mail_text(effect: SendEmail | ReplyEmail, text: str) -> bool:
-    before_quote = _before_reply_quote(text) if isinstance(effect, ReplyEmail) else None
-    promise = effect.text.split()
-    allowed = (promise, [*promise, "--", "Sent", "via", "AgentMail"])
-    return (before_quote is not None and before_quote.split() in allowed) or text.split() in allowed
+    if isinstance(effect, ReplyEmail) and (parts := _reply_parts(text)):
+        text, quote = parts
+        if effect.quote is None:
+            return False
+        if _without_footer(quote) != _without_footer(effect.quote):
+            nested = _reply_parts(effect.quote)
+            if nested is None:
+                return False
+            # The service may omit its footer and all nested history, or truncate within that history.
+            words = quote.split()
+            authored = nested[0].split()
+            if _without_footer(quote) != _without_footer(nested[0]) and not (
+                len(words) >= len(authored) and words == effect.quote.split()[: len(words)]
+            ):
+                return False
+    return text.split() == effect.text.split() or _without_footer(text) == effect.text.split()
 
 
 def _mail_prediction(effect: SendEmail | ReplyEmail) -> Prediction:
@@ -93,6 +113,8 @@ def _mail_prediction(effect: SendEmail | ReplyEmail) -> Prediction:
     to = _addresses(effect.to)
     action = "Send the reply" if isinstance(effect, ReplyEmail) else "Send the letter"
     says = f"{action} “{_excerpt(effect.subject)}” to {to} with {_attachments(files)}."
+    if isinstance(effect, ReplyEmail):
+        says += " The reply includes the original letter as a quote."
     return Prediction(effect.id, f"{says} Its text begins “{_excerpt(effect.text)}”.")
 
 
@@ -109,6 +131,8 @@ def _mail(effect: SendEmail | ReplyEmail, prediction: Prediction, matches: list[
         differences.append(f"It went to {_addresses(sent.to)}.")
     if effect.subject != sent.subject:
         differences.append(f"Its subject was “{_excerpt(sent.subject)}”.")
+    if isinstance(effect, ReplyEmail) and sent.in_reply_to != effect.message_id:
+        differences.append("Its reply parent differed.")
     if not _matches_mail_text(effect, sent.text):
         differences.append(f"Its text differed and began “{_excerpt(sent.text)}”.")
     if sorted(sent.files) != sorted((f.filename, len(f.content)) for f in effect.files):

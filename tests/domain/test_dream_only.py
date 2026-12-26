@@ -180,7 +180,7 @@ def test_a_folder_and_its_contents_disappear_together(dream_world: World) -> Non
     inside = CreateFolder("inside", f"{QUOTE.upper()}/Plans")
     file = UploadFile("file", f"{inside.path}/letter.txt", b"floor plan")
     kept = CreateFolder("kept", "Trips")
-    kept_file = UploadFile("kept-file", "TRIPS/letter.txt", b"floor plan")
+    kept_file = UploadFile("kept-file", "TRIPS/letter.txt", b"independent plans")
     journal = Journal((folder, kept, inside, file, kept_file))
     assert dream_only(dream_world, journal) == {folder.id, inside.id, file.id}
     assert executable(dream_world, journal) == (kept, kept_file)
@@ -219,3 +219,13 @@ def test_address_search_handles_256_kib(world: World, visitor: Message, filler: 
     start = perf_counter()
     assert is_dream_only(replace(SEND, to=(address,)), mixed)
     assert perf_counter() - start < 2
+
+
+def test_dropped_bytes_follow_mail_and_renamed_files(dream_world: World) -> None:
+    upload = UploadFile("dream", QUOTE, FILE.content)
+    mail = replace(SEND, files=(FILE,))
+    renamed = replace(upload, id="copy", path="safe")
+    journal = Journal((upload, mail, renamed))
+    assert dream_only(dream_world, journal) == {"dream", "send", "copy"}
+    kept = replace(renamed, id="real")
+    assert dream_only(dream_world, Journal((kept, *journal.effects))) == {"dream"}

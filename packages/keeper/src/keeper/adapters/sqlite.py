@@ -1,11 +1,12 @@
 import asyncio
+import fcntl
 import sqlite3
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timezone
 from pathlib import Path
-from typing import Self
+from typing import BinaryIO, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiosqlite
@@ -18,19 +19,19 @@ from keeper.domain.effects import Effect, UpdateCalendar
 from keeper.domain.prophecy import Outcome
 from keeper.domain.world import CalendarEvent
 
-_VERSION = 1
+_VERSION = 2
 _SCHEMA = (
     """CREATE TABLE runs (
         id TEXT PRIMARY KEY NOT NULL, errand TEXT NOT NULL, started_day TEXT NOT NULL, choice_day TEXT,
         status TEXT NOT NULL CHECK (status IN ('dreaming','ready','failed')),
-        phase TEXT CHECK (phase IN ('writing','verifying','verified')), commit_json TEXT
+        phase TEXT CHECK (phase IN ('claimed','writing','verifying','verified')), commit_json TEXT, calendar_source BLOB
     )""",
     """CREATE TABLE futures (
         run_id TEXT NOT NULL REFERENCES runs(id), ghost TEXT NOT NULL, data TEXT NOT NULL,
         PRIMARY KEY (run_id, ghost)
     )""",
     "CREATE UNIQUE INDEX one_dream ON runs(status) WHERE status = 'dreaming'",
-    "CREATE UNIQUE INDEX one_execution ON runs((1)) WHERE phase IN ('writing','verifying')",
+    "CREATE UNIQUE INDEX one_execution ON runs((1)) WHERE phase IN ('claimed','writing','verifying')",
     "CREATE INDEX starts_per_day ON runs(started_day)",
     "CREATE INDEX choices_per_day ON runs(choice_day)",
 )
@@ -121,6 +122,7 @@ class RunRepository:
     def __init__(self, path: str | Path, clock: Clock) -> None:
         self._path = path
         self._clock = clock
+        self._owner: BinaryIO | None = None
         self._lock = asyncio.Lock()
         self._db: aiosqlite.Connection | None = None
 
@@ -137,33 +139,57 @@ class RunRepository:
             if self._db is not None:
                 await self._db.close()
                 self._db = None
+            self._unlock()
+
+    def _unlock(self) -> None:
+        if self._owner is not None:
+            self._owner.close()
+            self._owner = None
+
+    def _lock_database(self) -> None:
+        if self._path == ":memory:":
+            return
+        lock = Path(str(Path(self._path).resolve()) + ".lock").open("ab")  # noqa: SIM115 - held until aclose
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.close()
+            raise Busy("Another keeper already owns this database.") from None
+        self._owner = lock
 
     async def _connection(self) -> aiosqlite.Connection:
         if self._db is not None:
             return self._db
-        db = await aiosqlite.connect(self._path, isolation_level=None)
-        db.row_factory = sqlite3.Row
+        self._lock_database()
+        db = None
         try:
-            await db.execute("PRAGMA busy_timeout=10000")
-            await db.execute("PRAGMA foreign_keys=ON")
-            await self._version(db)
-            # Concurrent first opens can both hold a read lock while requesting the switch to WAL.
-            for attempt in range(3):
-                try:
-                    await db.execute_fetchall("PRAGMA journal_mode=WAL")
-                    break
-                except sqlite3.OperationalError as error:
-                    if error.sqlite_errorcode != sqlite3.SQLITE_BUSY or attempt == 2:
-                        raise
-                    await asyncio.sleep(0)
+            db = await aiosqlite.connect(self._path, isolation_level=None)
+            db.row_factory = sqlite3.Row
+            version = await self._version(db)
+            await db.execute_fetchall("PRAGMA journal_mode=WAL")
+            await db.execute("PRAGMA foreign_keys=OFF")
             await db.execute("BEGIN IMMEDIATE")
-            if await self._version(db) == 0:
+            if version == 0:
                 for statement in _SCHEMA:
                     await db.execute(statement)
-                await db.execute(f"PRAGMA user_version={_VERSION}")
+            elif version == 1:
+                # Rebuild the parent table to widen the phase constraint; preserve the futures' foreign key.
+                await db.execute(_SCHEMA[0].replace("CREATE TABLE runs", "CREATE TABLE migrated"))
+                await db.execute("INSERT INTO migrated SELECT *, NULL FROM runs")
+                await db.execute("DROP TABLE runs")
+                await db.execute("ALTER TABLE migrated RENAME TO runs")
+                for statement in _SCHEMA[2:]:
+                    await db.execute(statement)
+                await db.execute("""UPDATE runs SET phase=NULL, choice_day=NULL, commit_json=NULL
+                                    WHERE phase='writing' AND json_extract(commit_json,'$.baseline') IS NULL""")
+            await db.execute(f"PRAGMA user_version={_VERSION}")
+            await db.execute("UPDATE runs SET phase=NULL, choice_day=NULL, commit_json=NULL WHERE phase='claimed'")
             await db.commit()
+            await db.execute("PRAGMA foreign_keys=ON")
         except BaseException:
-            await db.close()
+            if db is not None:
+                await db.close()
+            self._unlock()
             raise
         self._db = db
         return db
@@ -201,6 +227,8 @@ class RunRepository:
                     raise ValueError("The stored ghost differs.")
                 futures.append(future)
             commit = _commit(row["commit_json"], run_id) if row["commit_json"] is not None else None
+            if commit and row["calendar_source"] is not None:
+                commit = replace(commit, calendar_source=row["calendar_source"])
             if (commit.phase if commit else None) != row["phase"]:
                 raise ValueError("The stored phase differs.")
             return _RUN.validate_python(
@@ -226,7 +254,7 @@ class RunRepository:
 
     async def unfinished_commit(self) -> str | None:
         async with self._transaction(write=False) as db:
-            row = await _row(db, "SELECT id FROM runs WHERE phase IN ('writing','verifying')")
+            row = await _row(db, "SELECT id FROM runs WHERE phase IN ('claimed','writing','verifying')")
             return str(row[0]) if row else None
 
     def _day(self) -> str:
@@ -263,7 +291,7 @@ class RunRepository:
                 raise FutureClosed("Choose a finished future.")
             if run.commit is not None:
                 return False
-            if await _row(db, "SELECT 1 FROM runs WHERE phase IN ('writing','verifying')"):
+            if await _row(db, "SELECT 1 FROM runs WHERE phase IN ('claimed','writing','verifying')"):
                 raise Busy("Another commit is unfinished.")
             future = run.future(ghost)
             if run.status != "ready" or future.status != "finished" or future.verdict.closed:
@@ -274,7 +302,7 @@ class RunRepository:
                 raise DailyLimit("All 10 choices for this UTC day are used.")
             commit = Commit(ghost, tuple(Step(e.id) for e in future.executable))
             await db.execute(
-                "UPDATE runs SET choice_day=?,phase='writing',commit_json=? WHERE id=?",
+                "UPDATE runs SET choice_day=?,phase='claimed',commit_json=? WHERE id=?",
                 (day, _COMMIT.dump_json(commit).decode(), run_id),
             )
             return True
@@ -291,19 +319,28 @@ class RunRepository:
             (commit.phase, _COMMIT.dump_json(commit).decode(), run_id),
         )
 
-    async def save_baseline(self, run_id: str, baseline: Baseline) -> None:
+    async def release_claim(self, run_id: str) -> None:
         async with self._transaction() as db:
-            commit = await self._claimed(db, run_id)
-            if commit.baseline is None and commit.phase == "writing":
-                await self._save(db, run_id, replace(commit, baseline=baseline))
+            await db.execute(
+                "UPDATE runs SET phase=NULL, choice_day=NULL, commit_json=NULL WHERE id=? AND phase='claimed'",
+                (run_id,),
+            )
 
-    async def save_step(self, run_id: str, step: Step) -> None:
+    async def save_baseline(self, run_id: str, baseline: Baseline, calendar_source: bytes | None = None) -> None:
         async with self._transaction() as db:
             commit = await self._claimed(db, run_id)
-            if commit.phase != "writing" or not any(s.effect_id == step.effect_id for s in commit.steps):
-                raise ValueError(f"No writable step with that id in run {run_id}.")
+            if commit.phase == "claimed":
+                await db.execute("UPDATE runs SET calendar_source=? WHERE id=?", (calendar_source, run_id))
+                await self._save(db, run_id, replace(commit, baseline=baseline, phase="writing"))
+
+    async def save_step(self, run_id: str, step: Step, expected: Step) -> bool:
+        async with self._transaction() as db:
+            commit = await self._claimed(db, run_id)
+            if commit.phase != "writing" or expected.effect_id != step.effect_id or expected not in commit.steps:
+                return False
             steps = tuple(step if s.effect_id == step.effect_id else s for s in commit.steps)
             await self._save(db, run_id, replace(commit, steps=steps))
+            return True
 
     async def finish_writes(self, run_id: str) -> None:
         async with self._transaction() as db:
@@ -316,7 +353,7 @@ class RunRepository:
             commit = await self._claimed(db, run_id)
             if commit.phase == "verified":
                 return False
-            if commit.phase == "writing":
+            if commit.phase != "verifying":
                 raise Busy("Wait for the commit to finish writing.")
             await self._save(
                 db, run_id, replace(commit, phase="verifying" if outcomes is None else "verified", outcomes=outcomes)

@@ -12,7 +12,12 @@ from keeper.adapters.gateway import Gateway, Multipart, ReadFailure, WriteReject
 from keeper.domain.world import StoredFile, check_path, path_key
 
 
+class _Parent(BaseModel):
+    id: str
+
+
 class _Item(BaseModel):
+    parent: _Parent | None = None
     type: str
     id: str = Field(min_length=1)
     name: str
@@ -217,12 +222,12 @@ class FileWriter(_Tree):
             raise ValueError("The created folder differs.")
         return item
 
-    async def _directory(self, path: str, *, confirm_leaf: bool = False) -> _Folder:
+    async def _directory(self, path: str) -> _Folder:
         parent = self._index.directories[""]
         for part in path.split("/") if path else ():
             key = path_key(_join(parent.path, part))
             existing = self._index.directories.get(key)
-            if existing is None or (confirm_leaf and key == path_key(path)):
+            if existing is None:
                 item = await self._gateway.write_json(
                     "create a folder",
                     "/2.0/folders",
@@ -236,6 +241,7 @@ class FileWriter(_Tree):
         return parent
 
     async def _with_current_ids[T](self, write: Callable[[], Awaitable[T]]) -> T:
+        await self._refresh()
         try:
             return await write()
         except WriteRejected as error:
@@ -246,7 +252,7 @@ class FileWriter(_Tree):
 
     async def create_folder(self, path: str) -> None:
         check_path(path)
-        await self._with_current_ids(lambda: self._directory(_join(self._root, path), confirm_leaf=True))
+        await self._with_current_ids(lambda: self._directory(_join(self._root, path)))
 
     async def put(self, path: str, content: bytes) -> StoredFile:
         check_path(path)
@@ -259,6 +265,8 @@ class FileWriter(_Tree):
 
         def receipt(data: bytes, expected_id: str | None = None) -> StoredFile:
             item = _Upload.model_validate_json(data).entries[0]
+            if item.parent is not None and item.parent.id != parent.id:
+                raise ValueError("The uploaded file is in a different folder.")
             if expected_id is not None and item.id != expected_id:
                 raise ValueError("The version belongs to a different file.")
             if path_key(item.name) != path_key(name):

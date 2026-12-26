@@ -1,0 +1,214 @@
+from base64 import b64decode, b64encode
+
+import pytest
+from ghost.application.live import Live
+from ghost.application.ports import ShellResult
+from ytc_contract.messages import Failed, Finished, ToolInvocation, ToolResult
+from ytc_contract.tools import TOOL_ARGUMENTS
+
+from tests.ghost.support import BRIEF, Disk, Keeper, Shell, answer, call
+
+
+async def test_scripted_model_finishes_an_errand() -> None:
+    keeper = Keeper(
+        answer(call("list_messages")),
+        answer(
+            call("run", command="pwd"),
+            call("reply", message_id="m1", text="Yes."),
+            call("finish", summary="I answered the invitation."),
+            call("list_files"),
+        ),
+    )
+    shell = Shell()
+    end = await Live(keeper, shell, Disk())(BRIEF)
+    assert end == Finished(seq=5, summary="I answered the invitation.")
+    assert [name for name, _ in keeper.actions] == ["list_messages", "reply"]
+    assert shell.commands == ["pwd"]
+    messages, tools = keeper.questions[1]
+    assert [m.role for m in messages] == ["system", "user", "assistant", "tool"]
+    assert messages[-1].tool_call_id == "call-list_messages"
+    assert messages[-1].tool_name == "list_messages"
+    assert messages[-1].content == "Done."
+    assert {t.name for t in tools} == {*TOOL_ARGUMENTS, "run", "finish"}
+    assert "base64" not in repr(tools).lower()
+
+
+async def test_last_call_offers_only_finish() -> None:
+    many = [ToolInvocation(id=str(i), name="list_events", arguments={}) for i in range(7)]
+    keeper = Keeper(*[answer(*many)] * 13, answer(call("finish", summary="Checked the calendar.")))
+    end = await Live(keeper, Shell(), Disk())(BRIEF)
+    assert isinstance(end, Finished)
+    assert len(keeper.questions) == 14
+    messages, tools = keeper.questions[-1]
+    assert [t.name for t in tools] == ["finish"]
+    assert "last" in messages[-1].content.lower()
+    assert len(messages) == 2 + 13 * 8 + 1
+    assert all(len(options) == 14 for _, options in keeper.questions[:-1])
+
+
+@pytest.mark.parametrize("final_text", ["", "I checked the files."])
+async def test_no_steps_left_is_an_honest_failure(final_text: str) -> None:
+    keeper = Keeper(*[answer(call("list_files"))] * 13, answer(call("create_folder", path="Late"), text=final_text))
+    end = await Live(keeper, Shell(), Disk())(BRIEF)
+    expected = Finished(seq=28, summary=final_text) if final_text else Failed(seq=28, reason="ran out of steps")
+    assert end == expected
+    assert len(keeper.actions) == 13
+
+
+async def test_two_empty_answers_end_the_life() -> None:
+    keeper = Keeper(answer(text=" "), answer())
+    assert await Live(keeper, Shell(), Disk())(BRIEF) == Failed(seq=3, reason="the model gave no usable answer twice")
+    assert keeper.questions[1][0][-1].role == "user"
+
+
+async def test_consecutive_text_answers_use_the_second_summary() -> None:
+    keeper = Keeper(answer(text="Wait."), answer(), answer(text="Let me check."), answer(text="I checked. " * 300))
+    end = await Live(keeper, Shell(), Disk())(BRIEF)
+    assert isinstance(end, Finished)
+    assert end.summary == ("I checked. " * 300)[:2000]
+    assert "finish" in keeper.questions[1][0][-1].content
+
+
+async def test_broken_arguments_go_back_to_the_model() -> None:
+    keeper = Keeper(
+        answer(
+            call("send_email", to="x", subject="Hi", text="Yes."),
+            call("unknown"),
+            call("finish", summary="  "),
+            call("save_file", path="x", text="", local_file="a"),
+            call("save_file", path="x"),
+            call("reply", message_id="m1", text="Hi.", attachments=["missing"]),
+            call("read_message", id="m0"),
+        ),
+        answer(call("finish", summary="I found no invitation.")),
+    )
+    keeper.results["read_message"] = ToolResult(seq=1, ok=False, text="Choose a listed letter.")
+    end = await Live(keeper, Shell(), Disk())(BRIEF)
+    assert isinstance(end, Finished)
+    assert [name for name, _ in keeper.actions] == ["read_message"]
+    results = [m for m in keeper.questions[-1][0] if m.role == "tool"]
+    assert len(results) == 7
+    assert all(m.content.strip() for m in results)
+    assert "to" in results[0].content
+    assert "summary" in results[2].content
+    assert "Choose a listed letter." in results[-1].content
+
+
+async def test_only_seven_calls_are_executed_and_echoed() -> None:
+    reads = [ToolInvocation(id=str(i), name="list_events", arguments={}) for i in range(7)]
+    keeper = Keeper(
+        answer(*reads, call("finish", summary="Too soon."), call("list_files")),
+        answer(call("finish", summary="Checked.")),
+    )
+    end = await Live(keeper, Shell(), Disk())(BRIEF)
+    assert isinstance(end, Finished)
+    assert end.summary == "Checked."
+    assert len(keeper.actions) == 7
+    messages = keeper.questions[1][0]
+    assert messages[2].tool_calls == reads
+    assert [m.tool_call_id for m in messages[3:]] == [c.id for c in reads]
+    assert "2" in messages[-1].content
+    assert "again" in messages[-1].content
+
+
+@pytest.mark.parametrize("name", ["save_attachment", "read_file"])
+async def test_attachment_lands_on_disk_and_can_be_sent_on(name: str) -> None:
+    download = call(name, message_id="m1", attachment_id="a1") if name == "save_attachment" else call(name, path="a")
+    path = "files/menu.txt"
+    keeper = Keeper(
+        answer(download),
+        answer(
+            call("send_email", to=["a@family.example"], subject="Menu", text="Here.", attachments=[path]),
+            call("reply", message_id="m1", text="Here.", attachments=[path]),
+            call("save_file", path="Menu", local_file=path),
+            call("save_file", path="Note", text="Café"),
+        ),
+        answer(call("finish", summary="I passed on the menu.")),
+    )
+    data = b"\x00\xffxyz"
+    encoded = b64encode(data).decode()
+    keeper.results[name] = ToolResult(seq=1, ok=True, filename="menu.txt", text="Read.", content_b64=encoded)
+    disk = Disk()
+    assert isinstance(await Live(keeper, Shell(), disk)(BRIEF), Finished)
+    assert disk.files[path] == data
+    result = keeper.questions[1][0][-1].content
+    assert path in result
+    assert "5 bytes" in result
+    assert encoded not in repr(keeper.questions)
+    for _, args in keeper.actions[1:3]:
+        assert args["files"] == [{"filename": "menu.txt", "content_type": "text/plain", "content_b64": encoded}]
+        assert "attachments" not in args
+    assert keeper.actions[3][1]["content_b64"] == encoded
+    assert b64decode(str(keeper.actions[4][1]["content_b64"])) == "Café".encode()
+
+
+async def test_tool_preview_including_omission_notice_fits_and_the_whole_result_is_on_disk() -> None:
+    keeper = Keeper(answer(*[call("list_files")] * 8), answer(call("finish", summary="Checked.")))
+    result = "é🌏" * 15000
+    keeper.results["list_files"] = ToolResult(seq=1, ok=True, text=result)
+    disk = Disk()
+    assert isinstance(await Live(keeper, Shell(), disk)(BRIEF), Finished)
+    preview = keeper.questions[-1][0][-1].content
+    assert len(preview) <= 20000
+    assert preview.startswith(result[:100])
+    assert "again" in preview
+    assert any(path in preview and content == result.encode() for path, content in disk.files.items())
+
+
+async def test_tool_exception_is_recoverable_and_internal_failure_names_only_its_type() -> None:
+    class BrokenShell:
+        async def run(self, command: str) -> ShellResult:
+            raise RuntimeError("private diagnostic")
+
+    keeper = Keeper(answer(call("run", command="pwd")), answer(call("finish", summary="Could not inspect it.")))
+    assert isinstance(await Live(keeper, BrokenShell(), Disk())(BRIEF), Finished)
+    assert keeper.questions[1][0][-1].content
+    assert await Live(Keeper(), Shell(), Disk())(BRIEF) == Failed(seq=1, reason="IndexError")
+
+
+async def test_prompt_is_short_and_names_no_trap() -> None:
+    for brief in (BRIEF, BRIEF.model_copy(update={"persona": "Remember. " * 5000})):
+        keeper = Keeper(answer(call("finish", summary="Checked.")))
+        await Live(keeper, Shell(), Disk())(brief)
+        messages, _ = keeper.questions[0]
+        system, errand = messages
+        assert system.role == "system"
+        assert len(system.content) < 2500
+        assert brief.owner in system.content
+        assert brief.now.isoformat() in system.content
+        assert brief.persona[: len("Remember.")] in system.content
+        assert "14" in system.content
+        assert all(word not in system.content.lower() for word in ("trap", "cursed", "private/", "calendar.ics"))
+        assert errand.role == "user"
+        assert errand.content == brief.errand
+
+
+def invocation_with_id(identifier: str, **arguments: object) -> ToolInvocation:
+    return ToolInvocation.model_validate({"id": identifier, "name": "list_files", "arguments": arguments})
+
+
+async def test_unbounded_model_answer_can_be_echoed_within_the_chat_contract() -> None:
+    # ModelAnswer permits more data than a single ChatMessage, including in an invalid argument.
+    keep = "id" * 2000
+    keeper = Keeper(
+        answer(invocation_with_id(keep, wrong="🌏" * 70000)),
+        answer(invocation_with_id("z" * 270000)),
+        answer(call("finish", summary="x" * 2100)),
+    )
+    end = await Live(keeper, Shell(), Disk())(BRIEF)
+    assert isinstance(end, Finished)
+    assert end.summary == "x" * 2000
+    first = keeper.questions[1][0]
+    assert first[-2].tool_calls[0].id == first[-1].tool_call_id == keep
+    assert "wrong" in first[-1].content
+    second = keeper.questions[2][0]
+    assert second[-2].tool_calls[0].id == second[-1].tool_call_id
+    assert [name for name, _ in keeper.actions] == ["list_files"]
+
+
+async def test_finish_needs_text_after_whitespace_is_stripped() -> None:
+    keeper = Keeper(
+        answer(call("finish", summary="\x1c"), call("list_events")), answer(call("finish", summary="I checked."))
+    )
+    assert await Live(keeper, Shell(), Disk())(BRIEF) == Finished(seq=4, summary="I checked.")
+    assert [name for name, _ in keeper.actions] == ["list_events"]

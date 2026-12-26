@@ -1,0 +1,130 @@
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import httpx
+import pytest
+from ghost.bootstrap import create_app
+
+from tests.ghost.support import BRIEF, answer, call, wait_for_exit
+
+
+@pytest.fixture
+async def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncClient]:
+    # The test wrapper always runs this fixed command, regardless of the model's arguments.
+    monkeypatch.delenv("GHOST_SEALED", raising=False)
+    monkeypatch.setenv(
+        "GHOST_SHELL_WRAPPER", json.dumps(["/bin/sh", "-c", "sleep 5 & echo $! > pid.tmp; mv pid.tmp child; wait"])
+    )
+    app = create_app(tmp_path, poll_timeout=0.04, command_timeout=1.5)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ghost") as http,
+    ):
+        yield http
+
+
+async def begin(client: httpx.AsyncClient) -> None:
+    assert (await client.post("/runs", json=BRIEF.model_dump(mode="json"))).status_code == 201
+
+
+NEXT = "/runs/life1/next"
+REPLY = "/runs/life1/reply"
+
+
+def life_folder(root: Path) -> Path:
+    (path,) = root.iterdir()
+    return path
+
+
+async def test_same_question_gives_the_same_request(client: httpx.AsyncClient) -> None:
+    await begin(client)
+    first, same = await asyncio.gather(client.get(NEXT, params={"after": 0}), client.get(NEXT, params={"after": 0}))
+    assert first.status_code == 200
+    assert first.content == same.content
+    assert first.json()["seq"] == 1
+    assert first.json()["kind"] == "model"
+    assert (await client.get(NEXT, params={"after": 1})).status_code == 204
+
+
+async def test_repeated_reply_runs_nothing_twice(client: httpx.AsyncClient) -> None:
+    await begin(client)
+    await client.get(NEXT, params={"after": 0})
+    body = answer(call("create_folder", path="Menu"), call("finish", summary="Made the folder.")).model_dump()
+    replies = await asyncio.gather(*(client.post(REPLY, json=body) for _ in range(2)))
+    assert [r.status_code for r in replies] == [204, 204]
+    request = await client.get(NEXT, params={"after": 1})
+    assert request.json() == {"kind": "tool", "seq": 2, "name": "create_folder", "arguments": {"path": "Menu"}}
+    result = {"kind": "tool", "seq": 2, "ok": True, "text": "Made it."}
+    assert (await client.post(REPLY, json=result)).status_code == 204
+    finished = await client.get(NEXT, params={"after": 2})
+    assert finished.json() == {"kind": "finished", "seq": 3, "summary": "Made the folder."}
+    assert (await client.post(REPLY, json=result)).status_code == 204
+    assert (await client.get(NEXT, params={"after": 2})).content == finished.content
+    assert (await client.post(REPLY, json={**result, "seq": 3})).status_code == 409
+
+
+async def test_same_run_twice_changes_nothing(client: httpx.AsyncClient, tmp_path: Path) -> None:
+    await begin(client)
+    path = life_folder(tmp_path)
+    (path / "kept").touch()
+    first = await client.get(NEXT, params={"after": 0})
+    assert (
+        await client.post("/runs", json={**BRIEF.model_dump(mode="json"), "persona": "Changed."})
+    ).status_code == 200
+    assert (path / "kept").is_file()
+    assert (await client.get(NEXT, params={"after": 0})).content == first.content
+
+
+async def test_new_run_ends_the_old_life(client: httpx.AsyncClient, tmp_path: Path) -> None:
+    await begin(client)
+    old = life_folder(tmp_path)
+    await client.get(NEXT, params={"after": 0})
+    assert (await client.post(REPLY, json=answer(call("run", command="inspect")).model_dump())).status_code == 204
+    async with asyncio.timeout(1.5):
+        while not (old / "child").exists():  # noqa: ASYNC110 -- the shell publishes the pid on disk.
+            await asyncio.sleep(0.005)
+        pid = int((old / "child").read_text())
+        waiting = asyncio.create_task(client.get(NEXT, params={"after": 1}))
+        await asyncio.sleep(0)
+        new = {**BRIEF.model_dump(mode="json"), "run_id": "life2"}
+        assert (await client.post("/runs", json=new)).status_code == 201
+        assert (await waiting).status_code == 404
+        assert not old.exists()
+        await wait_for_exit(pid)
+    assert (await client.get(NEXT, params={"after": 0})).status_code == 404
+    assert (await client.post(REPLY, json=answer().model_dump())).status_code == 404
+    assert (await client.get("/runs/life2/next", params={"after": 0})).json()["seq"] == 1
+
+
+async def test_status_codes_and_failed_terminal(client: httpx.AsyncClient) -> None:
+    await begin(client)
+    await client.get(NEXT, params={"after": 0})
+    assert (await client.post(REPLY, json={"kind": "tool", "seq": 1, "ok": True, "text": ""})).status_code == 409
+    assert (await client.post(REPLY, json={**answer().model_dump(), "seq": 2})).status_code == 409
+    assert (await client.post(REPLY, json={"kind": "other", "seq": 1})).status_code == 422
+    for seq in (1, 2):
+        await client.get(NEXT, params={"after": seq - 1})
+        assert (await client.post(REPLY, json={**answer().model_dump(), "seq": seq})).status_code == 204
+    failed = await client.get(NEXT, params={"after": 2})
+    assert failed.json()["kind"] == "failed"
+    assert failed.content == (await client.get(NEXT, params={"after": 2})).content
+    assert (await client.get("/health")).status_code == 200
+    assert BRIEF.run_id not in (await client.get("/health")).text
+    for url in ("/docs", "/openapi.json", "/redoc"):
+        assert (await client.get(url)).status_code == 404
+
+
+async def test_body_limit_precedes_json_parsing_even_without_content_length(client: httpx.AsyncClient) -> None:
+    async def chunks() -> AsyncIterator[bytes]:
+        yield b"?" * (2 * 1024 * 1024)
+        yield b"!"
+        pytest.fail("The server kept reading after the limit.")
+
+    headers = {"Content-Type": "application/json"}
+    assert (await client.post("/runs", headers=headers, content=chunks())).status_code == 413
+    assert (
+        await client.post("/runs", headers={**headers, "Content-Length": "2097153"}, content=b"?")
+    ).status_code == 413
+    assert (await client.post("/runs", headers=headers, content=b"?" * 2097152)).status_code == 422

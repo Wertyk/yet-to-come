@@ -1,0 +1,131 @@
+import asyncio
+import json
+from collections import Counter
+from contextlib import AsyncExitStack
+from pathlib import Path
+
+import httpx
+import pytest
+from ghost.bootstrap import create_app
+from keeper.adapters.ghosts import GhostFleet
+from keeper.application.live_futures import LiveFutures
+from ytc_contract.messages import ChatMessage, Ghost, ToolInvocation, ToolSpec
+
+from tests.application.fakes import GHOSTS, Desk
+
+
+class LoseResponse(httpx.AsyncBaseTransport):
+    def __init__(self, app: httpx.ASGITransport, *, interrupt: bool) -> None:
+        self.app = app
+        self.lost = {"next", "reply"} if interrupt else set()
+        self.requests: Counter[tuple[str, bytes]] = Counter()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        packet = await self.app.handle_async_request(request)
+        self.requests[str(request.url), request.content] += 1
+        verb = request.url.path.rsplit("/", 1)[-1]
+        # Lose the first model question and the acknowledgement of the model answer that asks to send a reply.
+        if verb in self.lost and (
+            request.url.params.get("after") == "0" or (verb == "reply" and json.loads(request.content)["seq"] == 3)
+        ):
+            self.lost.remove(verb)
+            await packet.aclose()
+            raise httpx.ReadError("The response was lost.", request=request)
+        return packet
+
+
+class Model:
+    def __init__(self) -> None:
+        self.calls: Counter[str] = Counter()
+
+    async def chat(self, messages: list[ChatMessage], tools: list[ToolSpec]) -> tuple[str, list[ToolInvocation]]:
+        self.calls[messages[0].content] += 1
+        if messages[-1].role == "user":
+            return "", [ToolInvocation(id="list", name="list_messages", arguments={})]
+        assert "Dinner?" in messages[-1].content
+        return "", [
+            ToolInvocation(id="answer", name="reply", arguments={"message_id": "m1", "text": "See you there."}),
+            ToolInvocation(id="done", name="finish", arguments={"summary": "I answered the invitation."}),
+        ]
+
+
+async def test_three_ghost_apps_rehearse_through_lost_connections(
+    desk: Desk,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GHOST_SHELL_WRAPPER", '["false"]')
+    stopped: list[Ghost] = []
+
+    async def stop(ghost: Ghost) -> None:
+        stopped.append(ghost)
+
+    urls = {ghost: f"http://{ghost}.example" for ghost in GHOSTS}
+    transports = {}
+    async with AsyncExitStack() as stack, asyncio.timeout(1.8):
+        for ghost in GHOSTS:
+            app = create_app(tmp_path / ghost, poll_timeout=0.1)
+            await stack.enter_async_context(app.router.lifespan_context(app))
+            transports[urls[ghost]] = LoseResponse(httpx.ASGITransport(app=app), interrupt=ghost == "present")
+        client = await stack.enter_async_context(httpx.AsyncClient(mounts=transports, trust_env=False))
+        fleet = GhostFleet(client, urls, stop, health_timeout=1)
+        model = Model()
+        live = LiveFutures(fleet, model, desk.answer, desk.repo, desk.sink, desk.allowed, desk.deadline)
+        run = await desk.start("Answer the invitation.")
+        before = run.world.fingerprint()
+        futures = await live(run, desk.personas)
+        assert [f.ghost for f in futures] == list(GHOSTS)
+        assert all(f.status == "finished" and f.summary == "I answered the invitation." for f in futures)
+        assert all(len(f.effects) == 1 for f in futures)
+        assert all([line.kind for line in f.lines] == ["read", "effect"] for f in futures)
+        assert sorted(model.calls.values()) == [2, 2, 2]
+        assert sorted(stopped) == sorted(GHOSTS)
+        interrupted = transports[urls["present"]]
+        assert not interrupted.lost
+        assert sorted(count for count in interrupted.requests.values() if count > 1) == [2, 2]
+        assert desk.repo.runs[run.id].status == "ready"
+        assert not desk.mail.sent
+        assert not desk.folders
+        assert not desk.faults.calls
+        assert (await desk.load()).fingerprint() == before
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_reset_waits_for_health_after_one_stop(*, recovers: bool) -> None:
+    trace: list[str] = []
+
+    async def stop(ghost: Ghost) -> None:
+        trace.append("stop " + ghost)
+
+    async def health(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/health"
+        trace.append("health")
+        if len(trace) == 2:
+            raise httpx.ConnectError("Waking up.")
+        if not recovers:
+            await asyncio.Event().wait()
+        return httpx.Response(200)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(health)) as client:
+        fleet = GhostFleet(client, {"past": "http://past.example"}, stop, health_timeout=0.1, health_interval=0.005)
+        if recovers:
+            await fleet.reset("past")
+        else:
+            with pytest.raises(TimeoutError):
+                await fleet.reset("past")
+    assert trace == ["stop past", "health", "health"]
+
+
+async def test_fleet_checks_the_size_of_an_untrusted_packet_before_decoding() -> None:
+    async def oversized(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"Content-Length": str(1 << 30)}, json={"kind": "finished", "seq": 1, "summary": "Done."}
+        )
+
+    async def stop(ghost: Ghost) -> None:
+        pytest.fail("A poll should never stop the ghost.")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(oversized)) as client:
+        fleet = GhostFleet(client, {"past": "http://past.example"}, stop)
+        with pytest.raises(ValueError, match="size"):
+            await fleet.next("past", "life1", 0)

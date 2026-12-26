@@ -1,1 +1,67 @@
-"""Wire the ghost's adapters to its application use cases."""
+import asyncio
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory, gettempdir
+
+import uvicorn
+from fastapi import FastAPI
+from pydantic import TypeAdapter, ValidationError
+from ytc_contract.messages import Brief
+
+from ghost.adapters.disk import Disk
+from ghost.adapters.outbox import Outbox
+from ghost.adapters.server import RunningLife, server
+from ghost.adapters.shell import Shell
+from ghost.application.live import Live
+
+_STARTUP = (
+    "Run on a provisioned Sprite with GHOST_SEALED=1 or set GHOST_SHELL_WRAPPER "
+    "to a nonempty JSON command list for your sandbox."
+)
+
+
+def _wrapper() -> tuple[str, ...]:
+    value = os.environ.get("GHOST_SHELL_WRAPPER")
+    if value is None:
+        if os.environ.get("GHOST_SEALED") == "1":
+            return ()
+        raise SystemExit(_STARTUP)
+    try:
+        args = TypeAdapter(list[str]).validate_json(value, strict=True)
+    except ValidationError:
+        raise SystemExit(_STARTUP) from None
+    if not args or not args[0].strip() or any("\x00" in arg for arg in args):
+        raise SystemExit(_STARTUP)
+    return tuple(args)
+
+
+def create_app(root: Path, *, poll_timeout: float = 20, command_timeout: float = 30) -> FastAPI:
+    wrapper = _wrapper()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    def start(brief: Brief) -> RunningLife:
+        folder = TemporaryDirectory(prefix="life-", dir=root)
+        try:
+            path = Path(folder.name)
+            outbox = Outbox()
+            live = Live(outbox, Shell(path, wrapper, timeout=command_timeout), Disk(path))
+
+            async def run() -> None:
+                outbox.finish(await live(brief))
+
+            return RunningLife(brief.run_id, outbox, asyncio.create_task(run()), folder)
+        except BaseException:
+            folder.cleanup()
+            raise
+
+    return server(start, poll_timeout)
+
+
+def main() -> None:
+    root = Path(os.environ.get("GHOST_HOME", str(Path(gettempdir()) / "ytc-ghost")))
+    app = create_app(root)
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("GHOST_PORT", "8080")), workers=1)  # noqa: S104
+
+
+if __name__ == "__main__":
+    main()

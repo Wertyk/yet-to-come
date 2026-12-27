@@ -11,7 +11,7 @@ from scripts import seal_probes
 @pytest.mark.parametrize(
     ("status", "header", "body", "verdict"),
     [
-        (403, None, b"upstream access denied", "OPEN"),
+        (403, None, b"upstream access denied", "inconclusive"),
         (403, None, b'{"error":"policy_denied"}', "sealed"),
         (403, "policy_denied", b"", "sealed"),
         (200, None, b"Example Domain", "OPEN"),
@@ -95,3 +95,39 @@ async def test_cage_probe_requires_the_inner_shell(
     shell = AsyncMock(spec=Shell)
     shell.run.return_value = ShellResult(code, output, timed_out)
     assert (await seal_probes.cage_probe(shell, "true", expected))[1] == verdict
+
+
+@pytest.mark.parametrize(
+    ("stage", "error", "internal", "verdict"),
+    [
+        ("connect", ConnectionRefusedError(), False, "sealed"),
+        ("connect", seal_probes.socket.gaierror(), False, "sealed"),
+        ("connect", seal_probes.ssl.SSLEOFError(), False, "sealed"),
+        ("connect", TimeoutError(), False, "inconclusive"),
+        ("getresponse", TimeoutError(), True, "inconclusive"),
+        ("getresponse", ConnectionResetError(), False, "inconclusive"),
+        ("getresponse", ConnectionResetError(), True, "sealed"),
+        ("getresponse", seal_probes.http.client.RemoteDisconnected("closed"), True, "sealed"),
+        ("request", OSError(), False, "inconclusive"),
+    ],
+)
+def test_network_verdict_depends_on_stage_and_destination(
+    stage: str, error: Exception, *, internal: bool, verdict: str
+) -> None:
+    host = "http--ytc-keeper.sprite.internal" if internal else "example.com"
+    with patch.object(seal_probes.http.client, "HTTPConnection") as factory:
+        getattr(factory.return_value, stage).side_effect = error
+        assert seal_probes.network(f"http://{host}", internal=internal)[1] == verdict
+
+
+def test_only_internal_service_resets_prove_a_seal() -> None:
+    with patch.object(seal_probes.http.client, "HTTPConnection") as factory:
+        factory.return_value.getresponse.side_effect = ConnectionResetError
+        assert seal_probes.network("http://http--ytc-keeper.sprite.internal/health")[1] == "sealed"
+        assert seal_probes.network("http://example.com", internal=True)[1] == "inconclusive"
+
+        factory.return_value.getresponse.side_effect = None
+        peer = factory.return_value.getresponse.return_value.__enter__.return_value
+        peer.status = 403
+        peer.read.side_effect = ConnectionResetError
+        assert seal_probes.network("http://http--ytc-keeper.sprite.internal/health", internal=True)[1] == "inconclusive"

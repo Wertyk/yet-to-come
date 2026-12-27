@@ -9,6 +9,19 @@ foreign_names() {
             and all(.automations[]; type == "object" and (.name | name_ok))
         then .automations[].name
         elif $kind == "services" and (.services | type) == "object" and all(.services | keys[]; name_ok)
-        then .services | keys[] | select(. != "ghost" and . != "http")
+        then .services | to_entries[] | select(.key != "ghost" and (.key != "http" or (.value | has("process")))) | .key
         else invalid end' || return 1
+}
+
+# Emit the private-service overrides to restore. The http endpoint also uses url_auth.
+open_endpoints() {
+    jq -nr --argjson c "$1" --argjson s "$2" '
+        def names_ok: all(keys[]; length > 0 and (test("[[:cntrl:]]") | not));
+        if ($c.url_auth | type) != "string" or ($c.service_url_auth | type) != "object"
+           or ($s.services | type) != "object" or ($c.service_url_auth | names_ok | not)
+           or ($s.services | names_ok | not) then error("Invalid service access inventory") else
+        ([if $c.url_auth != "sprite" then "http" else empty end]
+          + [$c.service_url_auth | to_entries[] | select(.value != "sprite") | .key]
+          + [$s.services | to_entries[] | select(.value.exposure != "authenticated") | .key])
+        | unique[] end'
 }

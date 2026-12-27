@@ -41,7 +41,8 @@ def test_every_copy_line_is_in_the_page() -> None:
         "In this future",
         "Let this one happen",
         "Read the whole letter",
-        "Only here",
+        "Only here: no other ghost did this. The wording of letters is not compared.",
+        "Give another errand",
         "Only in the dream: this will not be sent.",
         "0 letters left the building",
         "Someone else's ghosts are out. Yours are next.",
@@ -64,6 +65,7 @@ def test_each_window_puts_the_choice_before_the_slips_and_steps() -> None:
     for window in windows:
         parts = [
             "In this future",
+            'class="change-count"',
             'class="summary"',
             'class="flags"',
             "Let this one happen",
@@ -72,3 +74,14 @@ def test_each_window_puts_the_choice_before_the_slips_and_steps() -> None:
             ">Steps<",
         ]
         assert [window.index(part) for part in parts] == sorted(window.index(part) for part in parts)
+
+
+def test_hours_do_not_wrap_and_run_windows_can_scroll_to_the_top() -> None:
+    css = (STATIC / "app.css").read_text()
+    assert re.search(r"\.hours\s*\{[^}]*white-space:\s*nowrap", css)
+    assert re.search(r"\.run-shown \.windows\s*\{[^}]*min-height:\s*100vh", css)
+
+
+def test_the_left_frame_highlight_continues_to_the_sill() -> None:
+    css = (STATIC / "app.css").read_text()
+    assert re.search(r"\.frame-tail\s*\{[^}]*box-shadow:\s*inset 3px 0 #526453", css)

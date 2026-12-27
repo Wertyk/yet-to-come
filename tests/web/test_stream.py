@@ -10,6 +10,7 @@ from keeper.adapters.web.events import Events
 from keeper.adapters.web.views import Views
 from keeper.application.driver import Driver
 from keeper.application.ports import Event, Line
+from keeper.domain.prophecy import Outcome
 from starlette.types import Message
 
 from tests.application.fakes import FAMILY, OWNER, Desk
@@ -86,3 +87,58 @@ async def test_slow_stream_coalesces_and_disconnect_releases_its_place(monkeypat
         desk.fleet.release.set()
         assert (await driver.wait(run_id)).status == "ready"
         assert run_id not in events.progress
+
+
+async def test_open_stream_sees_another_visitors_choice_through_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+    desk = Desk()
+    events = Events()
+    desk.commit.events = events
+    driver = Driver(desk.start, desk.live, desk.commit, desk.repo, desk.repo, "Noa", (), learn=False)
+    views = Views({"owner": OWNER, "family": FAMILY, "work": "desk@test.example"})
+    app = create_app(events, views)
+    app.state.driver = driver
+    run = await desk.dream()
+    snapshot, claimed, verifying, verified = (asyncio.Event() for _ in range(4))
+    prepare = desk.commit.prepare
+    save = desk.repo.save_comparison
+
+    async def hold_preflight(run_id: str) -> None:
+        await claimed.wait()
+        await prepare(run_id)
+
+    async def hold_outcome(run_id: str, outcomes: tuple[Outcome, ...] | None) -> bool:
+        await verifying.wait()
+        return await save(run_id, outcomes)
+
+    monkeypatch.setattr(desk.commit, "prepare", hold_preflight)
+    monkeypatch.setattr(desk.repo, "save_comparison", hold_outcome)
+    path = f"/api/runs/{run.id}/events"
+    scope: dict[str, Any] = {
+        "type": "http",
+        "method": "GET",
+        "path": path,
+        "headers": [],
+        "query_string": b"",
+        "http_version": "1.1",
+        "asgi": {"spec_version": "2.3"},
+    }
+
+    async def receive() -> Message:
+        await verified.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        for frame in message.get("body", b"").decode().split("\n\n"):
+            if "event: snapshot" in frame:
+                snapshot.set()
+            if "event: run" in frame:
+                phase = json.loads(frame.partition("data: ")[2])["commit"]["phase"]
+                if phase in states:
+                    states[phase].set()
+
+    states = {"claimed": claimed, "verifying": verifying, "verified": verified}
+    async with driver, asyncio.timeout(2), asyncio.TaskGroup() as group:
+        group.create_task(app(scope, receive, send))
+        await snapshot.wait()
+        await driver.choose(run.id, "past")
+        await verified.wait()

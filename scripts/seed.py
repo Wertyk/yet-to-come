@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import sys
 
+from keeper.adapters.seed import UnresolvedDelivery
 from keeper.adapters.settings import connected_settings
 from keeper.bootstrap import connected_seed
 
@@ -31,6 +32,8 @@ if __name__ == "__main__":
     mode.add_argument("--check", action="store_true")
     try:
         raise SystemExit(asyncio.run(run(write=parser.parse_args().write)))
+    except UnresolvedDelivery as error:
+        raise SystemExit(str(error)) from None
     except Exception as error:
         raise SystemExit(
             f"Seed failed ({type(error).__name__}). Check the seed state, inbox labels and Box world."

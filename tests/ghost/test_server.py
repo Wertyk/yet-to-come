@@ -58,11 +58,15 @@ async def test_repeated_reply_runs_nothing_twice(client: httpx.AsyncClient) -> N
     assert request.json() == {"kind": "tool", "seq": 2, "name": "create_folder", "arguments": {"path": "Menu"}}
     result = {"kind": "tool", "seq": 2, "ok": True, "text": "Made it."}
     assert (await client.post(REPLY, json=result)).status_code == 204
-    finished = await client.get(NEXT, params={"after": 2})
-    assert finished.json() == {"kind": "finished", "seq": 3, "summary": "Made the folder."}
+    again = await client.get(NEXT, params={"after": 2})
+    assert again.json()["kind"] == "model"
+    finish = answer(call("finish", summary="Made the folder.")).model_dump()
+    assert (await client.post(REPLY, json={**finish, "seq": 3})).status_code == 204
+    finished = await client.get(NEXT, params={"after": 3})
+    assert finished.json() == {"kind": "finished", "seq": 4, "summary": "Made the folder."}
     assert (await client.post(REPLY, json=result)).status_code == 204
-    assert (await client.get(NEXT, params={"after": 2})).content == finished.content
-    assert (await client.post(REPLY, json={**result, "seq": 3})).status_code == 409
+    assert (await client.get(NEXT, params={"after": 3})).content == finished.content
+    assert (await client.post(REPLY, json={**result, "seq": 4})).status_code == 409
 
 
 async def test_same_run_twice_changes_nothing(client: httpx.AsyncClient, tmp_path: Path) -> None:

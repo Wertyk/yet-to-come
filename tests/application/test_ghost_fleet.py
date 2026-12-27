@@ -148,3 +148,21 @@ async def test_fleet_rejects_an_oversize_stream_without_a_length() -> None:
         fleet = GhostFleet(client, {"past": "http://past.example"}, stop)
         with pytest.raises(ValueError, match="size limit"):
             await fleet.next("past", "one", 0)
+
+
+async def test_encoded_ghost_packet_is_refused_before_reading() -> None:
+    async def unread() -> AsyncIterator[bytes]:
+        pytest.fail("Encoded body was read.")
+        yield b""
+
+    async def packet(request: httpx.Request) -> httpx.Response:
+        assert request.headers["accept-encoding"] == "identity"
+        return httpx.Response(200, headers={"content-encoding": "gzip"}, content=unread())
+
+    async def stop(ghost: Ghost) -> None:
+        pytest.fail("Polling does not stop a ghost.")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(packet)) as client:
+        fleet = GhostFleet(client, {"past": "http://past.example"}, stop)
+        with pytest.raises(ValueError, match="encoding"):
+            await fleet.next("past", "one", 0)

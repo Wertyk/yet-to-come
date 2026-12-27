@@ -6,7 +6,7 @@ from typing import Self
 from ytc_contract.messages import Ghost
 
 from keeper.application.commit_future import CommitFuture
-from keeper.application.errors import FutureClosed, WorldChanged, current_run, warn_attempt
+from keeper.application.errors import UNREAD_WORLD, FutureClosed, WorldChanged, current_run, warn_attempt
 from keeper.application.live_futures import LiveFutures
 from keeper.application.personas import persona
 from keeper.application.ports import Commit, Event, Run, RunReader, RunRepository
@@ -38,6 +38,7 @@ class Driver:
         self.learn = learn
         self.recover = recover
         self.tasks: dict[str, asyncio.Task[None]] = {}
+        self.handovers: set[asyncio.Task[object]] = set()
         self.lock = asyncio.Lock()
         self.preflights: dict[str, asyncio.Future[WorldChanged | None]] = {}
 
@@ -51,6 +52,9 @@ class Driver:
         return self
 
     async def __aexit__(self, *exc: object) -> None:
+        for handover in self.handovers:
+            handover.cancel()
+        await asyncio.gather(*self.handovers, return_exceptions=True)
         tasks = list(self.tasks.values())
         for task in tasks:
             task.cancel()
@@ -69,7 +73,20 @@ class Driver:
 
         task.add_done_callback(ended)
 
+    async def _handover[T](self, work: Coroutine[object, object, T]) -> T:
+        handover = asyncio.create_task(work)
+        self.handovers.add(handover)
+        handover.add_done_callback(self.handovers.discard)
+        try:
+            return await asyncio.shield(handover)
+        except asyncio.CancelledError:
+            await asyncio.shield(handover)
+            raise
+
     async def start(self, errand: str, letter: str | None = None) -> str:
+        return await self._handover(self._begin_run(errand, letter))
+
+    async def _begin_run(self, errand: str, letter: str | None) -> str:
         history = self.history
         if self.learn:
             history = (*history, *await self.repository.recent_choices())[-10:]
@@ -96,17 +113,15 @@ class Driver:
 
     async def choose(self, run_id: str, ghost: Ghost) -> Commit:
         # A disconnect cannot separate the durable claim from starting its driver.
-        claim = asyncio.create_task(self._begin_choice(run_id, ghost))
-        try:
-            prepared = await asyncio.shield(claim)
-        except asyncio.CancelledError:
-            await claim
-            raise
+        prepared = await self._handover(self._begin_choice(run_id, ghost))
         if prepared is not None:
             refusal = await asyncio.shield(prepared)
             if refusal:
                 raise refusal
-        return (await self.state(run_id)).claimed()
+        run = await self.state(run_id)
+        if run.commit is None and run.choice_notice:
+            raise WorldChanged(run.choice_notice)
+        return run.claimed()
 
     async def _begin_choice(self, run_id: str, ghost: Ghost) -> asyncio.Future[WorldChanged | None] | None:
         async with self.lock:
@@ -120,11 +135,14 @@ class Driver:
             return prepared
 
     async def look_again(self, run_id: str) -> Commit:
+        return await self._handover(self._begin_look_again(run_id))
+
+    async def _begin_look_again(self, run_id: str) -> Commit:
         async with self.lock:
             state = (await self.state(run_id)).claimed()
             if state.phase == "unreadable":
                 await self.repository.reopen_comparison(run_id)
-            elif state.phase != "verifying" or run_id in self.tasks:
+            elif state.phase not in {"claimed", "writing", "verifying"} or run_id in self.tasks:
                 return state
             self._spawn(run_id, self._execute(run_id))
             return (await self.state(run_id)).claimed()
@@ -133,9 +151,11 @@ class Driver:
         clock = self.commit.clock
         pauses = iter((5, 15, 30, 60))
         try:
-            state = (await self.state(run_id)).claimed()
-            deadline = (state.started_at or clock.now()) + timedelta(minutes=10)
-            while (remaining := (deadline - clock.now()).total_seconds()) > 0:
+            budget = timedelta(minutes=10)
+            deadline = clock.now() + budget
+            remaining = budget.total_seconds()
+            last_attempt = False
+            while remaining > 0:
                 action = "prepare"
                 try:
                     async with asyncio.timeout(remaining):
@@ -156,10 +176,16 @@ class Driver:
                     remaining = (deadline - clock.now()).total_seconds()
                     if remaining > 0:
                         await self.commit.sleep(min(next(pauses, 300), remaining))
+                    now = clock.now()
+                    remaining = (deadline - now).total_seconds()
+                    # Allow a second of timer jitter when distinguishing a suspension from a normal timeout.
+                    if not last_attempt and remaining < -1:
+                        last_attempt = True
+                        # Hours passed while suspended. Make one full attempt after waking.
+                        remaining = budget.total_seconds()
+                        deadline = now
             if (await self.state(run_id)).claimed().phase == "claimed":
-                await self.repository.release_claim(
-                    run_id, "Nothing was done: the world could not be read. Choose again."
-                )
+                await self.repository.release_claim(run_id, UNREAD_WORLD)
             else:
                 await self.repository.mark_unreadable(run_id)
         finally:

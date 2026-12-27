@@ -106,3 +106,51 @@ def test_rehearsal_cli_writes_three_pairs_and_comparison(
     assert packet["comparison"]["phase"] == "verified"
     assert all(item["came_true"] for item in packet["comparison"]["items"])
     assert "Comparison for future" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("layout", ["intermediate", "direct", "relative", "regular"])
+def test_sandbox_keeps_the_python_directory_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str) -> None:
+    base = tmp_path.resolve() / "python-3.15.3"
+    (base / "bin").mkdir(parents=True)
+    (base / "bin" / "python3.15").touch()
+    prefix = tmp_path / "venv"
+    python = prefix / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    link = base
+    if layout in {"intermediate", "relative"}:
+        link = base.with_name("python-3.15")
+        link.symlink_to(base, target_is_directory=True)
+    if layout == "regular":
+        python.touch()
+    else:
+        target = link / "bin" / "python3.15"
+        python.symlink_to(os.path.relpath(target, python.parent) if layout == "relative" else target)
+
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    monkeypatch.setattr(sys, "base_prefix", str(base))
+    argv = rehearse.sandbox(tmp_path / "past")
+    assert f"PYTHON_BASE={base}" in argv
+    assert f"PYTHON_LINK={link}" in argv
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Uses the macOS rehearsal profile.")
+def test_local_ghost_can_read_only_its_own_temporary_folder(tmp_path: Path) -> None:
+    import subprocess
+
+    own = tmp_path / "past"
+    own.mkdir()
+    sibling = tmp_path / "present.txt"
+    sibling.write_text("present")
+    argv = rehearse.sandbox(own)
+    probe = subprocess.run([*argv, "/usr/bin/true"], capture_output=True, check=False)  # noqa: S603
+    if b"sandbox_apply: Operation not permitted" in probe.stderr:
+        pytest.skip("This sandbox does not permit a nested macOS sandbox.")
+    assert probe.returncode == 0, probe.stderr
+    script = (
+        "from pathlib import Path; import sys; Path('own').write_text('yes'); assert Path('own').read_text()=='yes'\n"
+        "try: Path(sys.argv[1]).read_text()\nexcept PermissionError: pass\nelse: raise AssertionError('read sibling')"
+    )
+    result = subprocess.run(  # noqa: S603
+        [*argv, sys.executable, "-c", script, str(sibling)], cwd=own, capture_output=True, check=False
+    )
+    assert result.returncode == 0, result.stderr

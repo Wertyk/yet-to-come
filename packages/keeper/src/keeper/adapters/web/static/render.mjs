@@ -24,7 +24,7 @@ export function eventTime(event) {
   const end = event.end.slice(11, 16);
   if (event.start.slice(0, 10) !== event.end.slice(0, 10))
     return first + ', ' + start + ' – ' + day(event.end) + ', ' + end;
-  return first + ', ' + start + '\u00a0–\u00a0' + end;
+  return first + ', ' + start + ' – ' + end;
 }
 
 export function identity(owner, stamp) {

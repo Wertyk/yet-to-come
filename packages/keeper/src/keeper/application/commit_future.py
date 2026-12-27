@@ -3,7 +3,14 @@ from dataclasses import replace
 
 from ytc_contract.messages import Ghost
 
-from keeper.application.errors import DeliveryRejected, DeliveryUnknown, FutureClosed, WorldChanged, warn_attempt
+from keeper.application.errors import (
+    UNREAD_WORLD,
+    DeliveryRejected,
+    DeliveryUnknown,
+    FutureClosed,
+    WorldChanged,
+    warn_attempt,
+)
 from keeper.application.load_world import CALENDAR, LoadWorld
 from keeper.application.ports import (
     CalendarCodec,
@@ -98,7 +105,9 @@ class CommitFuture:
         try:
             world = await self.load()
             if world.fingerprint() != future.fingerprint:
-                raise WorldChanged("The world changed. Start another run before choosing.")
+                raise WorldChanged(
+                    "The world changed after these futures were made, so nothing was done. Ask the ghosts again."
+                )
             baseline = await self.mail.snapshot()
             calendar_source = None
             if any(isinstance(effect, UpdateCalendar) for effect in future.executable):
@@ -109,7 +118,10 @@ class CommitFuture:
             await self.events.publish(run_id, Event("commit.writing", future.ghost))
         except BaseException as error:
             if isinstance(error, WorldChanged) or not retry_reads:
-                await self.repository.release_claim(run_id)
+                await self.repository.release_claim(
+                    run_id,
+                    str(error) if isinstance(error, WorldChanged) else UNREAD_WORLD,
+                )
             raise
 
     async def resume(self, run_id: str) -> Commit:
@@ -118,6 +130,10 @@ class CommitFuture:
         commit = run.claimed()
         if commit.phase == "claimed":
             await self.prepare(run_id)
+            commit = (await self._run(run_id)).claimed()
+        if commit.phase == "verifying" and commit.needs_writes():
+            # A previous keeper could reopen an unreadable commit directly into verification.
+            await self.repository.reopen_comparison(run_id)
             commit = (await self._run(run_id)).claimed()
         if commit.phase in {"verified", "unreadable"}:
             return commit

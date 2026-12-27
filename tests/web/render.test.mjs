@@ -29,5 +29,5 @@ test('a calendar move becomes paper only after both changes in the chosen future
 
 test('the calendar slip gives the day once and keeps the hours together', () => {
   const event = {title:'Year-end call with Sam',start:'2026-12-30T18:30:00-05:00',end:'2026-12-30T19:30:00-05:00'};
-  assert.equal(eventTime(event), 'Wednesday, 30 December, 18:30\u00a0–\u00a019:30');
+  assert.equal(eventTime(event), 'Wednesday, 30 December, 18:30 – 19:30');
 });

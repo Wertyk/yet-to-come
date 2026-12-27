@@ -137,7 +137,11 @@ async def test_effect_and_model_budgets(desk: Desk) -> None:
     assert desk.fleet.trace["present"][-1] == "next 14"
     assert run.future("present").status == "failed"
     assert run.future("past").status == "finished"
-    assert len(run.future("past").effects) == 12
+    assert len(run.future("past").effects) == 8
+    for i, reply in enumerate(desk.fleet.replies["past"][:8], 1):
+        suffix = " Finish now." if i == 8 else ""
+        assert reply.text.endswith(f"Change {i} of 8.{suffix}")
+        assert " of 8." not in run.future("past").lines[i - 1].text
     refused, read = desk.fleet.replies["past"][-2:]
     assert refused.kind == "tool"
     assert not refused.ok
@@ -193,7 +197,7 @@ async def test_model_and_tool_activity_reaches_the_page(desk: Desk) -> None:
     assert [e.line for e in events if e.kind in {"ghost.step", "ghost.effect"}] == list(lines)
     assert [line.kind for line in lines] == ["thought", "computer", "computer", "read", "refused", "effect"]
     assert lines[0].text == "t" * 300
-    assert lines[1].text == lines[2].text == "Ran a command on its own computer"
+    assert lines[1].text == lines[2].text == "Sent a command to its own computer"
     assert [line.detail for line in lines[1:3]] == ["x" * 2000, "pwd"]
 
 
@@ -242,3 +246,16 @@ async def test_command_lines_match_the_calls_the_ghost_accepts(desk: Desk) -> No
     desk.model.answer = ("", [ToolInvocation(id=str(i), name="list_files", arguments={}) for i in range(7)] + [run])
     second = await desk.dream()
     assert not second.future("future").lines
+
+
+async def test_undelivered_model_answer_has_no_command_line(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    desk.model.answer = ("", [ToolInvocation(id="r", name="run", arguments={"command": "pwd"})])
+    desk.fleet.scripts["future"] = [ModelCall(seq=1, messages=[], tools=[])]
+
+    async def offline(*args: object) -> None:
+        raise ConnectionError
+
+    monkeypatch.setattr(desk.fleet, "reply", offline)
+    future = (await desk.dream()).future("future")
+    assert future.status == "failed"
+    assert not any(line.kind == "computer" for line in future.lines)

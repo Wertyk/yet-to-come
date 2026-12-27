@@ -189,7 +189,7 @@ async def test_unrelated_pending_label_stops_before_sending(services: SeedServic
     assert pending.read_text() == "ytc-seed-earlier-version-2"
 
 
-@pytest.mark.parametrize("field", ["text", "time", "attachment"])
+@pytest.mark.parametrize("field", ["text", "time", "attachment", "filename", "content_type"])
 async def test_check_names_the_changed_seed_letter(services: SeedServices, field: str) -> None:
     await services.seed().write()
     owner = services.boxes[OWNER]
@@ -202,6 +202,8 @@ async def test_check_names_the_changed_seed_letter(services: SeedServices, field
         story = json.loads(path.read_bytes())
         story[letter["message_id"]] = "2026-12-27T00:00:00Z"
         path.write_text(json.dumps(story))
+    elif field in {"filename", "content_type"}:
+        letter["attachments"][0][field] = "changed"
     else:
         owner.content = bytes(b ^ 1 for b in owner.content)
     issues = await services.seed().check()
@@ -215,3 +217,49 @@ async def test_check_counts_extra_files(services: SeedServices) -> None:
     cal = next(n for n in services.drive.nodes.values() if n["name"] == "calendar.ics")
     services.drive.add(cal["parent"], "file", "foreign@inbox.example")
     assert await services.seed().check() == ["Unexpected files (1)."]
+
+
+async def test_unresolved_delivery_keeps_intent_and_never_resends(services: SeedServices) -> None:
+    services.interrupt_at = 5
+    seed = services.seed()
+    with pytest.raises(DeliveryUnknown):
+        await seed.write()
+    pending = seed.story.with_suffix(".pending")
+    label = pending.read_text()
+    row = next(m for box in services.boxes.values() for m in box.letters if label in m["labels"])
+    row["labels"].remove(label)
+    with patch("keeper.adapters.seed.asyncio.sleep"), pytest.raises(ValueError, match="unresolved") as err:
+        await services.seed().write()
+    assert str(err.value) == (
+        f"The delivery of seed letter 5 is still unresolved. Look into the inbox, then delete "
+        f"{pending} to send it again, or run this again later."
+    )
+    assert len(services.sent) == 5
+    assert pending.read_text() == label
+
+
+async def test_check_counts_each_delivery_including_spam(services: SeedServices) -> None:
+    seed = services.seed()
+    await seed.write()
+    label = f"ytc-seed-{seed.demo.version}-5"
+    box, letter = next((b, m) for b in services.boxes.values() for m in b.letters if label in m["labels"])
+    box.letters.append({**letter, "message_id": "late", "labels": ["spam", "sent", label]})
+    assert await services.seed().check() == ["Seed letter 5 was delivered 2 times."]
+
+
+async def test_check_detects_split_threads(services: SeedServices) -> None:
+    await services.seed().write()
+    next(m for m in services.boxes[OWNER].letters if m["subject"].startswith("Re:"))["thread_id"] = "different"
+    assert any("thread" in issue for issue in await services.seed().check())
+
+
+async def test_seed_attachment_size_is_compared_even_with_a_matching_digest(services: SeedServices) -> None:
+    from dataclasses import replace
+
+    seed = services.seed()
+    await seed.write()
+    letters = seed.demo.mail.seed
+    i, letter = next((i, m) for i, m in enumerate(letters) if m.attachments)
+    (part,) = letter.attachments
+    letters[i] = replace(letter, attachments=(replace(part, size=part.size + 1),))
+    assert await seed.check() == [f'Seed letter {i + 1} "{letter.subject}" differs.']

@@ -22,11 +22,28 @@ from keeper.domain.difference import difference
 from ytc_contract.messages import Ghost
 
 
+def _python_link(prefix: Path, base: Path) -> Path:
+    python = prefix / "bin" / "python"
+    if not python.is_symlink():
+        return base
+    # Normalize relative targets without following uv's version directory link.
+    target = Path(os.path.abspath(python.parent / python.readlink()))
+    return target.parent.parent
+
+
 def sandbox(folder: Path) -> list[str]:
+    prefix = Path(sys.prefix).resolve()
+    base = Path(sys.base_prefix).resolve()
     return [
         "/usr/bin/sandbox-exec",
         "-D",
         f"HOME_DIR={folder.resolve()}",
+        "-D",
+        f"PYTHON_BASE={base}",
+        "-D",
+        f"PYTHON_LINK={_python_link(prefix, base)}",
+        "-D",
+        f"PYTHON_ENV={prefix}",
         "-f",
         str(Path(__file__).with_name("ghost.sb").resolve()),
     ]
@@ -150,6 +167,7 @@ def show(run: Run) -> None:
     for a, b in combinations(futures, 2):
         diff = difference(a, b)
         print(f"\n{a.ghost} / {b.ghost} share {diff.share:.0%} of their combined effects")
+        print(f"letters with other words: {diff.letters_with_other_words}")
         for ghost, items in ((a.ghost, diff.only_left), (b.ghost, diff.only_right)):
             for item in items:
                 print(f"  Only {ghost} ", *item)

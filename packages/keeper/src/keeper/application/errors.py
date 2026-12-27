@@ -1,6 +1,8 @@
 import logging
 from contextvars import ContextVar
 
+UNREAD_WORLD = "Nothing was done: the world could not be read. Choose again."
+
 current_run = ContextVar("keeper_run_id", default="unavailable")
 
 

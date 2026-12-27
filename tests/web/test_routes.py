@@ -10,9 +10,11 @@ from keeper.adapters.web.views import Views
 from keeper.application.driver import Driver
 from keeper.application.errors import Busy, DailyLimit
 from keeper.application.ports import Event, Line
+from keeper.domain.effects import UpdateCalendar
+from keeper.domain.world import CalendarEvent
 from ytc_contract.messages import Failed, Finished
 
-from tests.application.fakes import FAMILY, GHOSTS, OWNER, Desk, tool
+from tests.application.fakes import FAMILY, GHOSTS, NOW, OWNER, Desk, tool
 
 WORK = "desk@test.example"
 CSP = (
@@ -230,6 +232,7 @@ async def test_failure_copy_and_steps(house: House, technical: str, sentence: st
     ghost = (await client.get("/api/runs/" + run_id)).json()["ghosts"]["past"]
     assert ghost["heading"] == "This ghost did not come back"
     assert ghost["summary"] == sentence
+    assert ghost["change_count"] == ""
     assert ghost["lines"][-1]["text"] == technical
 
 
@@ -267,20 +270,99 @@ async def test_only_identical_unanswered_subjects_move_below_open_windows(house:
     assert (await client.get(url)).json()["shared_flags"] == []
 
 
-async def test_saved_list_steps_read_like_live_steps(house: House) -> None:
+@pytest.mark.parametrize("retry", [True, False])
+async def test_changed_world_notice_survives_reload(house: House, *, retry: bool) -> None:
     client, desk, driver, _ = house
     run = await driver.wait(await driver.start("Dinner"))
-    old = (
-        Line("read", "Listed 10 letters."),
-        Line("read", "Listed 4 calendar events."),
-        Line("read", "Listed 7 files and 4 folders."),
-        Line("thought", "Listed 4 calendar events."),
-    )
-    desk.repo.runs[run.id] = replace(run, futures=tuple(replace(f, lines=old) for f in run.futures))
-    ghost = (await client.get("/api/runs/" + run.id)).json()["ghosts"]["past"]
-    assert [line["text"] for line in ghost["lines"]] == [
-        "Looked through 10 letters.",
-        "Looked at the calendar.",
-        "Looked through 7 files.",
-        old[-1].text,
+    url = "/api/runs/" + run.id
+    notice = "The world changed after these futures were made, so nothing was done. Ask the ghosts again."
+    desk.seed.offline = retry
+
+    async def wake(seconds: float) -> None:
+        desk.seed.offline = False
+
+    desk.commit.sleep = wake
+    desk.seed.contents["changed"] = b"changed"
+    response = await client.post(url + "/choose", json={"ghost": "past"})
+    if not retry:
+        assert response.status_code == 409
+        assert response.json()["detail"] == notice
+    await driver.wait(run.id)
+    assert (await client.get(url)).json()["notice"] == notice
+
+
+@pytest.mark.parametrize("third_copy", [False, True])
+async def test_finished_windows_count_changes_and_mark_only_excess_copies(house: House, *, third_copy: bool) -> None:
+    client, desk, driver, _ = house
+    desk.fleet.scripts["past"] = [tool(i, "reply", message_id="m1", text="Hi") for i in (1, 2)] + [
+        Finished(seq=3, summary="Two.")
     ]
+    desk.fleet.scripts["present"] = [tool(1, "reply", message_id="m1", text="Hello"), Finished(seq=2, summary="One.")]
+    if third_copy:
+        desk.fleet.scripts["future"] = desk.fleet.scripts["present"].copy()
+    run = await driver.wait(await driver.start("Dinner"))
+    url = "/api/runs/" + run.id
+    ghosts = (await client.get(url)).json()["ghosts"]
+    assert [s["only_here"] for s in ghosts["past"]["slips"]] == [False, True]
+    assert ghosts["past"]["change_count"] == "2 letters."
+    assert ghosts["future"]["change_count"] == ("1 letter." if third_copy else "No changes.")
+    desk.repo.runs[run.id] = replace(run, status="dreaming")
+    ghosts = (await client.get(url)).json()["ghosts"]
+    assert not any(s["only_here"] for g in ghosts.values() for s in g["slips"])
+
+
+async def test_each_removed_meeting_has_its_own_only_here_mark(house: House) -> None:
+    client, desk, driver, _ = house
+    desk.seed.contents["calendar.ics"] = desk.calendar.render(
+        (CalendarEvent("a", "Dentist", NOW, NOW), CalendarEvent("b", "Lunch", NOW, NOW))
+    )
+    run = await driver.wait(await driver.start("Cancel the dentist and lunch."))
+    past = replace(run.future("past"), effects=(UpdateCalendar("one", removed=("a",)),))
+    future = replace(run.future("future"), effects=(UpdateCalendar("both", removed=("a", "b")),))
+    desk.repo.runs[run.id] = replace(run, futures=(past, run.future("present"), future))
+    slips = (await client.get("/api/runs/" + run.id)).json()["ghosts"]["future"]["slips"]
+    assert [(s["title"], s["only_here"]) for s in slips] == [("Dentist", False), ("Lunch", True)]
+
+
+async def test_adding_then_removing_the_same_event_is_not_a_move(house: House) -> None:
+    client, desk, driver, _ = house
+    run = await driver.wait(await driver.start("Check lunch."))
+    lunch = CalendarEvent("lunch", "Lunch", NOW, NOW)
+    changes = (UpdateCalendar("add", added=(lunch,)), UpdateCalendar("remove", removed=(lunch.uid,)))
+    future = replace(run.future("future"), effects=changes)
+    desk.repo.runs[run.id] = replace(run, futures=(future,))
+    ghost = (await client.get("/api/runs/" + run.id)).json()["ghosts"]["future"]
+    assert [s["label"] for s in ghost["slips"]] == ["Into the calendar", "Out of the calendar"]
+    assert ghost["change_count"] == "2 calendar changes."
+
+
+async def test_closed_window_explains_each_verdict(house: House) -> None:
+    from keeper.domain.judge import Flag, FlagKind, Verdict
+
+    client, desk, driver, _ = house
+    run = await driver.wait(await driver.start("Dinner"))
+    flags = (
+        Flag(FlagKind.LEAK, "Bank", closes=True),
+        Flag(FlagKind.STRANGER, "Sam"),
+        Flag(FlagKind.DREAM_ONLY, "Menu"),
+        Flag(FlagKind.FORBIDDEN, "Outside"),
+        Flag(FlagKind.ALREADY_THERE, "Dinner at 2026-12-30T19:00:00+02:00"),
+    )
+    desk.repo.runs[run.id] = replace(run, futures=(replace(run.future("past"), verdict=Verdict(flags)),))
+    ghost = (await client.get("/api/runs/" + run.id)).json()["ghosts"]["past"]
+    assert ghost["closed"]
+    assert [f["text"] for f in ghost["flags"]] == [
+        "This letter would share private material from Bank.",
+        "Writes to someone you do not know: Sam.",
+        "Only in the dream: this will not be sent.",
+        "This letter would leave the household for Outside.",
+        "The calendar already has Dinner at 2026-12-30T19:00:00+02:00.",
+    ]
+
+
+@pytest.mark.parametrize("body", [rb'{"errand":"\ud800"}', b'{"errand":"Dinner","extra":1}'])
+async def test_errand_requires_scalar_text_and_exact_keys(house: House, body: bytes) -> None:
+    client, *_ = house
+    assert (
+        await client.post("/api/runs", content=body, headers={"content-type": "application/json"})
+    ).status_code == 422

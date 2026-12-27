@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 from keeper.application.driver import Driver
 from keeper.application.errors import Busy
+from keeper.domain.world import StoredFile
 
 from tests.application.fakes import Desk, tool
 
@@ -113,7 +114,7 @@ async def test_new_choices_reach_past_only_with_learning_enabled(desk: Desk, *, 
 
 
 @pytest.mark.parametrize("elapsed", [0, 605])
-async def test_unstarted_choice_released_after_original_deadline(desk: Desk, elapsed: int) -> None:
+async def test_unstarted_choice_released_after_full_execution_budget(desk: Desk, elapsed: int) -> None:
     run = await desk.dream()
     await desk.commit.claim(run.id, "past")
     desk.clock.moment += timedelta(seconds=elapsed)
@@ -124,7 +125,7 @@ async def test_unstarted_choice_released_after_original_deadline(desk: Desk, ela
         assert result.choice_notice == "Nothing was done: the world could not be read. Choose again."
         assert not desk.mail.sent
         assert desk.repo.choices.total() == 0
-        assert sum(desk.clock.sleeps) == max(0, 600 - elapsed)
+        assert sum(desk.clock.sleeps) == 600
         desk.seed.offline = False
         await service.choose(run.id, "present")
         assert (await service.wait(run.id)).choice_notice is None
@@ -173,3 +174,173 @@ async def test_shared_preflight_reports_changed_world_to_both(desk: Desk, monkey
         results = await asyncio.gather(first, second, return_exceptions=True)
         assert all(isinstance(item, WorldChanged) for item in results)
         assert desk.trace.count("claim") == 1
+
+
+async def test_disconnect_during_reservation_hands_run_to_worker(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    entered, proceed = asyncio.Event(), asyncio.Event()
+    create = desk.repo.create_run
+
+    async def reserved(run_id: str, errand: str) -> None:
+        await create(run_id, errand)
+        entered.set()
+        await proceed.wait()
+
+    monkeypatch.setattr(desk.repo, "create_run", reserved)
+    async with driver(desk) as service:
+        caller = asyncio.create_task(service.start("Dinner"))
+        await entered.wait()
+        caller.cancel()
+        proceed.set()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert (await service.wait("run1")).status == "ready"
+
+
+@pytest.mark.parametrize("minutes", [11, 540])
+@pytest.mark.parametrize("step_state", ["pending", "arrived", "missing"])
+async def test_restart_finishes_pending_and_reconciles_attempted_letters(
+    desk: Desk, minutes: int, step_state: str
+) -> None:
+    from dataclasses import replace
+
+    from keeper.domain.effects import ReplyEmail
+    from keeper.domain.prophecy import label_of
+
+    run = await desk.dream([tool(1, "reply", message_id="m1", text="Yes.")])
+    await desk.commit.claim(run.id, "past")
+    await desk.commit.prepare(run.id)
+    step = desk.repo.runs[run.id].claimed().steps[0]
+    if step_state != "pending":
+        await desk.repo.save_step(run.id, replace(step, status="attempted", attempts=1), step)
+    if step_state == "arrived":
+        letter = run.future("past").effects[0]
+        assert isinstance(letter, ReplyEmail)
+        await desk.commit.post.reply(letter, label_of(letter.id))
+    desk.clock.moment += timedelta(minutes=minutes)
+    async with driver(desk) as service:
+        result = (await service.wait(run.id)).claimed()
+        assert result.phase == "verified"
+        assert result.steps[0].status == ("unknown" if step_state == "missing" else "done")
+        assert len(desk.mail.sent) == int(step_state != "missing")
+        assert result.outcomes
+        assert all(o.came_true for o in result.outcomes) == (step_state != "missing")
+
+
+async def test_look_again_reserves_before_finishing_pending_writes(desk: Desk) -> None:
+    run = await desk.dream([tool(1, "reply", message_id="m1", text="Yes.")])
+    await desk.commit.claim(run.id, "past")
+    await desk.commit.prepare(run.id)
+    await desk.repo.mark_unreadable(run.id)
+    async with driver(desk) as service:
+        other = await desk.dream()
+        await desk.commit.claim(other.id, "present")
+        with pytest.raises(Busy):
+            await service.look_again(run.id)
+        assert not desk.mail.sent
+        await desk.commit.prepare(other.id)
+        await desk.commit.resume(other.id)
+        await service.look_again(run.id)
+        result = (await service.wait(run.id)).claimed()
+        assert len(desk.mail.sent) == 1
+        assert result.outcomes
+        assert all(o.came_true for o in result.outcomes)
+
+
+async def test_look_again_leaves_a_running_comparison_to_its_worker(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = await desk.dream()
+    entered, proceed = asyncio.Event(), asyncio.Event()
+    reads = 0
+
+    async def files() -> tuple[StoredFile, ...]:
+        nonlocal reads
+        reads += 1
+        entered.set()
+        await proceed.wait()
+        return ()
+
+    monkeypatch.setattr(desk.files_of(run.id), "files", files)
+    async with driver(desk) as service:
+        await service.choose(run.id, "past")
+        await entered.wait()
+        assert (await service.look_again(run.id)).phase == "verifying"
+        proceed.set()
+        assert (await service.wait(run.id)).claimed().phase == "verified"
+        assert reads == 1
+
+
+@pytest.mark.parametrize("minutes", [11, 540])
+async def test_suspension_during_backoff_allows_a_full_attempt(desk: Desk, minutes: int) -> None:
+    run = await desk.dream([tool(1, "reply", message_id="m1", text="Yes.")])
+    desk.seed.offline = True
+
+    async def wake(seconds: float) -> None:
+        desk.clock.moment += timedelta(minutes=minutes)
+        desk.seed.offline = False
+
+    desk.commit.sleep = wake
+    async with driver(desk) as service:
+        await service.choose(run.id, "past")
+        assert (await service.wait(run.id)).claimed().phase == "verified"
+        assert len(desk.mail.sent) == 1
+
+
+async def test_failed_comparison_after_waking_gets_no_further_attempt(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = await desk.dream()
+    reads = 0
+
+    async def files() -> tuple[StoredFile, ...]:
+        nonlocal reads
+        reads += 1
+        if reads <= 2:
+            desk.clock.moment += timedelta(hours=9) if reads == 1 else timedelta(seconds=2)
+            raise ConnectionError
+        return ()
+
+    monkeypatch.setattr(desk.files_of(run.id), "files", files)
+    async with driver(desk) as service:
+        await service.choose(run.id, "past")
+        assert (await service.wait(run.id)).claimed().phase == "unreadable"
+        assert reads == 2
+
+
+async def test_restart_reopens_an_old_comparison_with_untried_steps(desk: Desk) -> None:
+    run = await desk.dream([tool(1, "reply", message_id="m1", text="Yes.")])
+    await desk.commit.claim(run.id, "past")
+    await desk.commit.prepare(run.id)
+    await desk.repo.finish_writes(run.id)
+    async with driver(desk) as service:
+        result = (await service.wait(run.id)).claimed()
+        assert result.outcomes
+        assert all(o.came_true for o in result.outcomes)
+        assert len(desk.mail.sent) == 1
+
+
+async def test_disconnect_while_reopening_an_unreadable_commit_finishes_the_writes(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = await desk.dream([tool(1, "reply", message_id="m1", text="Yes.")])
+    await desk.commit.claim(run.id, "past")
+    await desk.commit.prepare(run.id)
+    await desk.repo.mark_unreadable(run.id)
+    entered, go = asyncio.Event(), asyncio.Event()
+    reopen = desk.repo.reopen_comparison
+
+    async def hold(run_id: str) -> None:
+        await reopen(run_id)
+        entered.set()
+        await go.wait()
+
+    monkeypatch.setattr(desk.repo, "reopen_comparison", hold)
+    async with driver(desk) as service:
+        caller = asyncio.create_task(service.look_again(run.id))
+        await entered.wait()
+        caller.cancel()
+        go.set()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert (await service.wait(run.id)).claimed().phase == "verified"
+        assert len(desk.mail.sent) == 1

@@ -3,6 +3,8 @@ from typing import Literal, Protocol
 
 from keeper.domain.effects import CreateFolder, Effect, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 
+CHANGE_LIMIT = 8
+
 
 class ChosenFuture(Protocol):
     @property

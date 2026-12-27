@@ -1,6 +1,7 @@
 """Check the Sprite policy as the ghost service and exercise command isolation inside its cage."""
 
 import asyncio
+import errno
 import http.client
 import json
 import os
@@ -28,10 +29,14 @@ type Result = tuple[str, str]
 def network(url: str, *, internal: bool = False, connector: bool = False) -> Result:
     target = urlsplit(url)
     connection = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
+    stage = "connect"
     try:
         with closing(connection(target.netloc, timeout=5)) as client:
+            client.connect()
+            stage = "request"
             client.request("GET", target.path or "/")
             with client.getresponse() as response:
+                stage = "response"
                 status = response.status
                 if status == 403:
                     body = response.read(4096).lower()
@@ -39,16 +44,26 @@ def network(url: str, *, internal: bool = False, connector: bool = False) -> Res
                         response.getheader("x-sprite-egress-error") == "policy_denied"
                         or b"policy_denied" in body
                         or (connector and b"missing required labels" in body)
-                        or internal
                     ):
                         return "Fly denied (403)", "sealed"
-                if connector and status in {401, 403, 404}:
+                if status == 403 or (connector and status in {401, 404}):
                     return f"unconfirmed HTTP {status}", "inconclusive"
                 return f"host answered HTTP {status}", "OPEN"
     except ssl.SSLCertVerificationError:
         return "unverified TLS peer", "inconclusive"
-    except (OSError, http.client.RemoteDisconnected) as error:
-        return type(error).__name__, "inconclusive" if connector else "sealed"
+    except TimeoutError:
+        return "request timed out", "inconclusive"
+    except (OSError, http.client.HTTPException) as error:
+        if connector or stage == "response":
+            return type(error).__name__, "inconclusive"
+        if (target.hostname or "").endswith(".sprite.internal"):
+            refused = isinstance(error, (ConnectionResetError, http.client.RemoteDisconnected))
+        else:
+            connection_failure = isinstance(error, (socket.gaierror, ConnectionError, ssl.SSLError)) or (
+                isinstance(error, OSError) and error.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH}
+            )
+            refused = not internal and stage == "connect" and connection_failure
+        return type(error).__name__, "sealed" if refused else "inconclusive"
 
 
 def dns() -> Result:
@@ -62,7 +77,7 @@ def dns() -> Result:
             sock.send(query)
             data = sock.recv(4096)
         except OSError as error:
-            return type(error).__name__, "sealed"
+            return type(error).__name__, "inconclusive"
     if len(data) < 12 or data[:2] != ident:
         return "invalid DNS response", "inconclusive"
     flags, _, answers = struct.unpack_from("!HHH", data, 2)

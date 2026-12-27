@@ -13,7 +13,7 @@ import aiosqlite
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 from ytc_contract.messages import Ghost
 
-from keeper.application.errors import Busy, DailyLimit, FutureClosed
+from keeper.application.errors import UNREAD_WORLD, Busy, DailyLimit, FutureClosed
 from keeper.application.ports import Baseline, Clock, Commit, Future, Run, RunResult, Step
 from keeper.domain.choices import Choice, choice_from_future
 from keeper.domain.effects import Effect, UpdateCalendar
@@ -192,19 +192,21 @@ class RunRepository:
                 await db.execute("ALTER TABLE migrated RENAME TO runs")
                 for statement in _SCHEMA[2:]:
                     await db.execute(statement)
-                await db.execute("""UPDATE runs SET phase=NULL, choice_day=NULL, commit_json=NULL
-                                    WHERE phase='writing' AND json_extract(commit_json,'$.baseline') IS NULL""")
             if version < 4:
                 await db.execute("ALTER TABLE runs ADD COLUMN choice_notice TEXT")
             await db.execute(f"PRAGMA user_version={_VERSION}")
             await db.execute("CREATE TABLE IF NOT EXISTS choices (run_id TEXT UNIQUE NOT NULL, data TEXT NOT NULL)")
-            if version == 3:
-                await db.execute("""DELETE FROM choices WHERE run_id IN (SELECT id FROM runs
-                    WHERE phase='unreadable' AND json_extract(commit_json,'$.baseline') IS NULL)""")
+            if version in (1, 2, 3):
+                phase = "unreadable" if version == 3 else "writing"
+                await db.execute(
+                    """DELETE FROM choices WHERE run_id IN (SELECT id FROM runs
+                    WHERE phase=? AND json_extract(commit_json,'$.baseline') IS NULL)""",
+                    (phase,),
+                )
                 await db.execute(
                     """UPDATE runs SET phase=NULL, choice_day=NULL, commit_json=NULL, choice_notice=?
-                    WHERE phase='unreadable' AND json_extract(commit_json,'$.baseline') IS NULL""",
-                    ("Nothing was done: the world could not be read. Choose again.",),
+                    WHERE phase=? AND json_extract(commit_json,'$.baseline') IS NULL""",
+                    (UNREAD_WORLD, phase),
                 )
             if version in (1, 2):
                 previous = await db.execute_fetchall(
@@ -360,7 +362,7 @@ class RunRepository:
             (commit.phase, _COMMIT.dump_json(commit).decode(), run_id),
         )
 
-    async def release_claim(self, run_id: str, notice: str | None = None) -> None:
+    async def release_claim(self, run_id: str, notice: str = UNREAD_WORLD) -> None:
         async with self._transaction() as db:
             await db.execute(
                 "UPDATE runs SET choice_notice=?, phase=NULL, choice_day=NULL, commit_json=NULL "
@@ -408,13 +410,13 @@ class RunRepository:
     async def reopen_comparison(self, run_id: str) -> None:
         async with self._transaction() as db:
             commit = await self._claimed(db, run_id)
-            if commit.phase != "unreadable":
+            if commit.phase != "unreadable" and not (commit.phase == "verifying" and commit.needs_writes()):
                 return
             if commit.baseline is None:
                 raise FutureClosed("No pre-write snapshot exists for this comparison.")
-            if await _row(db, "SELECT 1 FROM runs WHERE phase IN ('claimed','writing','verifying')"):
+            if await _row(db, "SELECT 1 FROM runs WHERE id!=? AND phase IN ('claimed','writing','verifying')", run_id):
                 raise Busy("Another commit is unfinished.")
-            await self._save(db, run_id, replace(commit, phase="verifying", started_at=self._clock.now()))
+            await self._save(db, run_id, replace(commit, phase="writing" if commit.needs_writes() else "verifying"))
 
     async def save_step(self, run_id: str, step: Step, expected: Step) -> bool:
         async with self._transaction() as db:

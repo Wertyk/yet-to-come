@@ -126,6 +126,22 @@ async def test_two_claims_one_winner(tmp_path: Path, clock: ManualClock, future:
         assert await repo.claim_commit("two", "past")
 
 
+async def test_reopening_waits_for_the_other_commit_to_finish(clock: ManualClock, future: Future) -> None:
+    async with RunRepository(":memory:", clock) as repo:
+        await ready(repo, "one", future)
+        await ready(repo, "two", future)
+        await repo.claim_commit("one", "past")
+        await repo.save_baseline("one", Baseline(None, frozenset()))
+        await repo.mark_unreadable("one")
+        await repo.claim_commit("two", "past")
+        with pytest.raises(Busy):
+            await repo.reopen_comparison("one")
+        assert await repo.unfinished_commit() == "two"
+        await repo.release_claim("two")
+        await repo.reopen_comparison("one")
+        assert await repo.unfinished_commit() == "one"
+
+
 async def test_two_concurrent_starts_reserve_one_slot(tmp_path: Path, clock: ManualClock) -> None:
     path = tmp_path / "keeper.sqlite"
     async with RunRepository(path, clock) as repo:
@@ -303,6 +319,9 @@ async def test_released_claim_does_not_count_as_a_choice_of_the_day(clock: Manua
         await ready(repo, "b", future)
         await repo.claim_commit("a", "past")
         await repo.release_claim("a")
+        released = await repo.get_run("a")
+        assert released
+        assert released.choice_notice
         assert await repo.claim_commit("b", "past")
         assert not await repo.recent_choices()
 
@@ -335,16 +354,22 @@ async def test_choice_notice_survives_restart_and_clears_on_new_claim(
         assert run.choice_notice is None
 
 
-async def test_v3_unstarted_unreadable_choice_is_released(tmp_path: Path, clock: ManualClock, future: Future) -> None:
+@pytest.mark.parametrize(("version", "phase"), [(3, "unreadable"), (2, "writing"), (1, "writing")])
+async def test_old_choice_without_a_baseline_is_released_with_a_notice(
+    tmp_path: Path, clock: ManualClock, future: Future, version: int, phase: str
+) -> None:
     path = tmp_path / "runs.sqlite"
     async with RunRepository(path, clock, daily_choices=1) as repo:
         await ready(repo, "run", future)
         await repo.claim_commit("run", "past")
     with closing(sqlite3.connect(path, autocommit=True)) as db:
         db.execute("ALTER TABLE runs DROP COLUMN choice_notice")
-        db.execute("UPDATE runs SET phase='unreadable',commit_json=json_set(commit_json,'$.phase','unreadable')")
-        db.execute("INSERT INTO choices VALUES('run','{}')")
-        db.execute("PRAGMA user_version=3")
+        if version == 1:
+            db.execute("ALTER TABLE runs DROP COLUMN calendar_source")
+        db.execute("UPDATE runs SET phase=?,commit_json=json_set(commit_json,'$.phase',?)", (phase, phase))
+        if version == 3:
+            db.execute("INSERT INTO choices VALUES('run','{}')")
+        db.execute(f"PRAGMA user_version={version}")
     async with RunRepository(path, clock, daily_choices=1) as repo:
         run = await repo.get_run("run")
         assert run

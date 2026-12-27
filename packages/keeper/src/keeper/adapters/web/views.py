@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Any, cast
@@ -15,21 +16,6 @@ from keeper.domain.world import CalendarEvent
 
 GHOSTS: tuple[Ghost, ...] = ("past", "present", "future")
 type View = dict[str, Any]
-
-
-def _line(line: Line) -> View:
-    item = asdict(line)
-    # First-pass runs stored the inventory counts in this older wording.
-    if line.kind == "read" and line.text.startswith("Listed "):
-        if match := re.fullmatch(r"Listed (\d+) letters\.", line.text):
-            count = match[1]
-            item["text"] = f"Looked through {count} {'letter' if count == '1' else 'letters'}."
-        elif match := re.fullmatch(r"Listed (\d+) files and \d+ folders\.", line.text):
-            count = match[1]
-            item["text"] = f"Looked through {count} {'file' if count == '1' else 'files'}."
-        elif re.fullmatch(r"Listed \d+ calendar events\.", line.text):
-            item["text"] = "Looked at the calendar."
-    return item
 
 
 def _event(event: CalendarEvent) -> View:
@@ -92,7 +78,7 @@ def _flags(future: Future, *, shared_waiting: bool) -> list[View]:
     return flags
 
 
-def _slips(future: Future, others: set[tuple[str, ...]], complete: bool) -> list[View]:
+def _slips(future: Future, others: Counter[tuple[str, ...]], complete: bool) -> list[View]:
     calendar = {e.uid: e for e in future.seed_events}
     slips: list[View] = []
     # Each entry waits for the opposite calendar change with the same title.
@@ -126,7 +112,11 @@ def _slips(future: Future, others: set[tuple[str, ...]], complete: bool) -> list
         pending.setdefault((event.title, side), []).append((event.uid, item))
 
     for effect, keys in zip(future.effects, effect_signatures(future), strict=True):
-        slip: View = {"id": effect.id, "effect_ids": [effect.id], "only_here": complete and bool(keys - others)}
+        marks = []
+        for key in keys:
+            marks.append(complete and others[key] <= 0)
+            others[key] -= 1
+        slip: View = {"id": effect.id, "effect_ids": [effect.id], "only_here": any(marks)}
         if isinstance(effect, (ReplyEmail, SendEmail)):
             slip.update(
                 kind="letter",
@@ -138,10 +128,13 @@ def _slips(future: Future, others: set[tuple[str, ...]], complete: bool) -> list
                 attachments=[{"name": f.filename, "size": len(f.content)} for f in effect.files],
             )
         elif isinstance(effect, UpdateCalendar):
-            for uid in effect.changes():
+            flags = iter(marks)
+            for uid in effect.removed:
+                slip["only_here"] = next(flags)
                 if prior := calendar.pop(uid, None):
                     calendar_change(slip, prior, "before")
             for event in effect.added:
+                slip["only_here"] = next(flags)
                 calendar_change(slip, event, "after")
                 calendar[event.uid] = event
             continue
@@ -220,7 +213,7 @@ class Views:
                 "status": "failed" if complete else "working",
                 "activity": "This life stopped." if complete else progress.activity,
                 "revision": progress.revision,
-                "lines": [_line(line) for line in progress.lines],
+                "lines": [asdict(line) for line in progress.lines],
                 "slips": [],
                 "flags": [],
                 "heading": _FAILED_HEADING if complete else "",
@@ -228,7 +221,7 @@ class Views:
                 "closed": complete,
                 "promises": [],
             }
-        signatures = {f.ghost: set().union(*effect_signatures(f)) for f in run.futures}
+        signatures = {f.ghost: Counter(key for keys in effect_signatures(f) for key in keys) for f in run.futures}
         open_futures = [f for f in run.futures if f.status == "finished" and not f.verdict.closed]
         unanswered = [
             sorted(flag.about for flag in f.verdict.flags if flag.kind == FlagKind.UNANSWERED) for f in open_futures
@@ -238,9 +231,20 @@ class Views:
             scope = "both" if len(unanswered) == 2 else "all three"
             shared_flags.append(_waiting_flag(unanswered[0], f"In {scope} futures: "))
         for f in run.futures:
-            others = set().union(*(keys for ghost, keys in signatures.items() if ghost != f.ghost))
+            others: Counter[tuple[str, ...]] = Counter()
+            for ghost, keys in signatures.items():
+                if ghost != f.ghost:
+                    others |= keys
+            slips = _slips(f, others, complete)
+            counts = Counter(s["kind"] for s in slips)
+            quantities = [
+                (counts["letter"], "letter"),
+                (counts["calendar"], "calendar change"),
+                (counts["file"] + counts["folder"], "file"),
+            ]
+            count_line = ", ".join(f"{n} {noun}{'s' if n != 1 else ''}" for n, noun in quantities if n)
             failed = f.status == "failed"
-            lines = [_line(line) for line in f.lines]
+            lines = [asdict(line) for line in f.lines]
             if failed:
                 lines.append(asdict(Line("thought", f.summary)))
             ghosts[f.ghost].update(
@@ -250,7 +254,8 @@ class Views:
                 summary=_FAILURE_COPY.get(f.summary, _OTHER_FAILURE) if failed else f.summary,
                 activity="Finished." if f.status == "finished" else "This life stopped.",
                 lines=lines,
-                slips=_slips(f, others, complete),
+                slips=slips,
+                change_count=(count_line or "No changes") + "." if not failed else "",
                 flags=_flags(f, shared_waiting=bool(shared_flags) and f in open_futures),
                 promises=[p.says for p in f.predictions],
             )

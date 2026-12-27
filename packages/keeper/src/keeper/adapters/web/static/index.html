@@ -67,7 +67,7 @@
           <button type="button">Get me ready for New Year's Eve.</button>
         </div>
       </form>
-      <div class="queue"><p role="status" id="message"></p><button id="stop" hidden>Stop waiting</button></div>
+      <div class="queue"><p role="status" id="message"></p><a href="/" id="another" hidden>Give another errand</a><button id="stop" hidden>Stop waiting</button></div>
       <noscript>Turn on JavaScript to give the ghosts an errand and choose a future.</noscript>
     </section>
     <section class="windows" aria-label="Three futures">
@@ -88,7 +88,7 @@
                   <use href="#writing-table" width="240" height="110"/>
                 </svg>
               </div>
-              <div class="result" hidden><h3>In this future</h3><p class="summary" dir="auto"></p></div>
+              <div class="result" hidden><h3>In this future</h3><p class="change-count"></p><p class="summary" dir="auto"></p></div>
               <div class="flags"></div>
               <button class="choose action" hidden>Let this one happen</button>
             </div>
@@ -121,7 +121,7 @@
                   <use href="#writing-table" width="240" height="110"/>
                 </svg>
               </div>
-              <div class="result" hidden><h3>In this future</h3><p class="summary" dir="auto"></p></div>
+              <div class="result" hidden><h3>In this future</h3><p class="change-count"></p><p class="summary" dir="auto"></p></div>
               <div class="flags"></div>
               <button class="choose action" hidden>Let this one happen</button>
             </div>
@@ -154,7 +154,7 @@
                   <use href="#writing-table" width="240" height="110"/>
                 </svg>
               </div>
-              <div class="result" hidden><h3>In this future</h3><p class="summary" dir="auto"></p></div>
+              <div class="result" hidden><h3>In this future</h3><p class="change-count"></p><p class="summary" dir="auto"></p></div>
               <div class="flags"></div>
               <button class="choose action" hidden>Let this one happen</button>
             </div>
@@ -171,7 +171,8 @@
         </div>
       </article>
     </section>
-    <div class="shared-flags" hidden></div>
+    <p class="only-note shared-flags" hidden>Only here: no other ghost did this. The wording of letters is not compared.</p>
+    <div id="shared-flags" class="shared-flags" hidden></div>
     <div class="stoop">
       <div class="doorway"><div class="door"><div class="slot"></div></div></div>
     </div>

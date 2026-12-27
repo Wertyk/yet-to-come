@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 
 from pydantic import AwareDatetime, TypeAdapter
 
+from keeper.adapters.agentmail import MailboxReader
 from keeper.adapters.box import FileWriter
 from keeper.adapters.demo import Demo
 from keeper.adapters.gateway import ReadFailure
@@ -31,7 +32,25 @@ def save_private(path: Path, data: bytes) -> bool:
 
 
 def _letter_key(m: Message) -> tuple[object, ...]:
-    return m.sender, m.to, m.subject, m.text.replace("\r\n", "\n"), tuple(a.sha1 for a in m.attachments), m.received_at
+    return (
+        m.sender,
+        m.to,
+        m.subject,
+        m.text.replace("\r\n", "\n"),
+        tuple((a.filename, a.content_type, a.size, a.sha1) for a in m.attachments),
+        m.received_at,
+    )
+
+
+class UnresolvedDelivery(ValueError):
+    """The operator must resolve the pending seed intent before another send."""
+
+
+def _threads(messages: tuple[Message, ...]) -> Counter[frozenset[tuple[tuple[object, ...], int]]]:
+    groups: dict[str, Counter[tuple[object, ...]]] = {}
+    for message in messages:
+        groups.setdefault(message.thread_id, Counter())[_letter_key(message)] += 1
+    return Counter(frozenset(group.items()) for group in groups.values())
 
 
 class Seed:
@@ -42,7 +61,7 @@ class Seed:
         owner: str,
         story_file: Path,
         owner_mail: Callable[[Mapping[str, datetime]], ports.MailboxReader],
-        mailboxes: dict[str, tuple[ports.MailboxReader, ports.MailboxWriter]],
+        mailboxes: dict[str, tuple[MailboxReader, ports.MailboxWriter]],
         files: ports.FileReader,
         writer: FileWriter,
     ) -> None:
@@ -100,6 +119,11 @@ class Seed:
                     await asyncio.sleep(1)
                     if found := await reader.find_sent(label):
                         break
+                else:
+                    raise UnresolvedDelivery(
+                        f"The delivery of seed letter {number} is still unresolved. Look into the inbox, then delete "
+                        f"{intent} to send it again, or run this again later."
+                    )
             if found:
                 mid = found.id
             else:
@@ -141,15 +165,20 @@ class Seed:
         return sent_count
 
     async def check(self) -> list[str]:
+        issues = []
+        for number, message in enumerate(await self.demo.mail.messages(), 1):
+            reader, _ = self.mailboxes[message.sender]
+            delivered = await reader.count_sent(f"ytc-seed-{self.demo.version}-{number}")
+            if delivered != 1:
+                issues.append(f"Seed letter {number} was delivered {delivered} times.")
         if not self.story.exists():
-            return ["The seed story is missing."]
+            return [*issues, "The seed story is missing."]
         story = TypeAdapter(dict[str, AwareDatetime]).validate_json(self.story.read_bytes())
         expected = await LoadWorld(self.demo.mail, self.demo.files, self.calendar, self.owner, self.demo.now)()
 
         async def load(stamps: Mapping[str, datetime]) -> World:
             return await LoadWorld(self.owner_mail(stamps), self.files, self.calendar, self.owner, self.demo.now)()
 
-        issues = []
         try:
             actual = await load(story)
         except ReadFailure as error:
@@ -166,6 +195,12 @@ class Seed:
                 else:
                     subject = f' "{message.subject}"' if "@" not in message.subject else ""
                     issues.append(f"Seed letter {number}{subject} differs.")
+            if (
+                not any(remaining.values())
+                and len(expected.messages) == len(actual.messages)
+                and _threads(expected.messages) != _threads(actual.messages)
+            ):
+                issues.append("Seed letters belong to different threads.")
             if len(actual.messages) > len(expected.messages):
                 issues.append(f"Unexpected seed letters ({len(actual.messages) - len(expected.messages)}).")
 

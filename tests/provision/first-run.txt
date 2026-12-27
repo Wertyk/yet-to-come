@@ -16,8 +16,8 @@ fly sprites services register ytc-keeper http --description HEAD_REVISION --port
 fly sprites exec -s ytc-keeper --no-port-forward --timeout 12m -- curl -fsS --max-time 3 --retry 3 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/health
 fly sprites create ytc-ghost-template --label ytc-ghost --skip-console
 fly sprites config ytc-ghost-template --json
-fly sprites automations list ytc-ghost-template --json
 fly sprites services list ytc-ghost-template --json
+fly sprites automations list ytc-ghost-template --json
 fly sprites spend-limit ytc-ghost-template --json
 fly sprites spend-limit set ytc-ghost-template 1
 fly sprites exec -s ytc-ghost-template --no-port-forward --timeout 12m -- bash -c 'if [[ -x /home/sprite/ytc/current/.venv/bin/python && -f /home/sprite/ytc/current/.release ]]; then cat /home/sprite/ytc/current/.release; fi'
@@ -31,6 +31,9 @@ fly sprites exec -s ytc-ghost-template --stdin --no-port-forward --timeout 12m -
     ' release ghost GHOST_TREE_HASH
 fly sprites services list ytc-ghost-template --json
 fly sprites services register ytc-ghost-template ghost --description GHOST_TREE_HASH --port 8080 --protocol http --cwd /home/sprite/ytc/current --state running --restart always --env GHOST_SEALED=1 -- /home/sprite/ytc/current/.venv/bin/python -m ghost.bootstrap
+fly sprites config ytc-ghost-template --json
+fly sprites services list ytc-ghost-template --json
+fly sprites automations list ytc-ghost-template --json
 fly sprites exec -s ytc-ghost-template --no-port-forward --timeout 12m -- curl -fsS --max-time 3 --retry 3 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/health
 fly sprites network-policy show ytc-ghost-template --json
 fly sprites network-policy set ytc-ghost-template --yes --file -
@@ -38,8 +41,8 @@ fly sprites network-policy show ytc-ghost-template --json
 fly sprites exec -s ytc-ghost-template --no-port-forward --timeout 12m -- curl -fsS --max-time 3 --retry 3 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/health
 fly sprites fork ytc-ghost-template --name ytc-ghost-past --ephemeral-disk
 fly sprites config ytc-ghost-past --json
-fly sprites automations list ytc-ghost-past --json
 fly sprites services list ytc-ghost-past --json
+fly sprites automations list ytc-ghost-past --json
 fly sprites spend-limit ytc-ghost-past --json
 fly sprites spend-limit set ytc-ghost-past 5
 fly sprites network-policy show ytc-ghost-past --json
@@ -48,8 +51,8 @@ fly sprites services list ytc-ghost-past --json
 fly sprites exec -s ytc-ghost-past --no-port-forward --timeout 12m -- curl -fsS --max-time 3 --retry 3 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/health
 fly sprites fork ytc-ghost-template --name ytc-ghost-present --ephemeral-disk
 fly sprites config ytc-ghost-present --json
-fly sprites automations list ytc-ghost-present --json
 fly sprites services list ytc-ghost-present --json
+fly sprites automations list ytc-ghost-present --json
 fly sprites spend-limit ytc-ghost-present --json
 fly sprites spend-limit set ytc-ghost-present 5
 fly sprites network-policy show ytc-ghost-present --json
@@ -58,8 +61,8 @@ fly sprites services list ytc-ghost-present --json
 fly sprites exec -s ytc-ghost-present --no-port-forward --timeout 12m -- curl -fsS --max-time 3 --retry 3 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/health
 fly sprites fork ytc-ghost-template --name ytc-ghost-future --ephemeral-disk
 fly sprites config ytc-ghost-future --json
-fly sprites automations list ytc-ghost-future --json
 fly sprites services list ytc-ghost-future --json
+fly sprites automations list ytc-ghost-future --json
 fly sprites spend-limit ytc-ghost-future --json
 fly sprites spend-limit set ytc-ghost-future 5
 fly sprites network-policy show ytc-ghost-future --json

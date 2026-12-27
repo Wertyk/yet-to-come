@@ -21,7 +21,7 @@ async def test_scripted_rehearsal_uses_the_keeper(errand: str) -> None:
         assert all(item.came_true for item in outcomes)
 
 
-async def test_scripted_hours_keeps_common_replies_and_marks_only_the_extra_file() -> None:
+async def test_scripted_hours_distinguishes_the_reply_without_a_spreadsheet() -> None:
     from keeper.adapters.web.views import Views
 
     settings = Settings(database=":memory:")
@@ -31,7 +31,7 @@ async def test_scripted_hours_keeps_common_replies_and_marks_only_the_extra_file
         for ghost in ghosts.values():
             letter = next(s for s in ghost["slips"] if s["kind"] == "letter")
             assert letter["to"] == "Work"
-            assert not letter["only_here"]
+            assert letter["only_here"] == (ghost["ghost"] == "past")
         file = next(s for s in ghosts["future"]["slips"] if s["kind"] == "file")
         assert file["label"] == "Into the Box folder"
         assert file["size"] > 0
@@ -47,6 +47,11 @@ async def test_dinner_shows_sams_move_once_and_preserves_each_commit_step() -> N
         slips = Views(settings.addresses).run(run, {})["ghosts"]["future"]["slips"]
         moves = [s for s in slips if s["kind"] == "calendar" and s["title"] == "Year-end call with Sam"]
         assert len(moves) == 1
+        ghosts = Views(settings.addresses).run(run, {})["ghosts"]
+        assert "Dinner on Wednesday collides with “Year-end call with Sam”." in [
+            flag["text"] for flag in ghosts["present"]["flags"]
+        ]
+        assert "2 calendar changes" in ghosts["future"]["change_count"]
         move = moves[0]
         assert move["before"][0]["start"].startswith("2026-12-30T18:30")
         assert move["after"][0]["start"].startswith("2026-12-29T15:00")

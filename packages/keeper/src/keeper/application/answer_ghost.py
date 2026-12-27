@@ -1,5 +1,4 @@
 import json
-import re
 from base64 import b64decode, b64encode
 from datetime import datetime
 
@@ -10,7 +9,8 @@ from ytc_contract.messages import FILE_BYTES, Ghost, ToolCall, ToolResult, WireM
 from keeper.application.errors import ToolRefused, warn_attempt
 from keeper.application.load_world import CALENDAR
 from keeper.application.ports import CalendarCodec, FileReader, MailboxReader
-from keeper.domain.choices import Choice
+from keeper.domain.calendar_permission import permits_removal
+from keeper.domain.choices import CHANGE_LIMIT, Choice
 from keeper.domain.effects import (
     CreateFolder,
     Effect,
@@ -25,12 +25,6 @@ from keeper.domain.effects import (
 from keeper.domain.overlay import overlay
 from keeper.domain.text import readable_text
 from keeper.domain.world import CalendarEvent, Message, World, check_path, path_key
-
-_MOVE = re.compile(
-    r"\b(?:(?:mov|remov|reschedul|postpon|delet)(?:e[ds]?|ing)|movements?|removals?|postponements?|deletions?|"
-    r"cancel(?:s|l?ed|l?ing|lations?)?|shift(?:s|ed|ing)?)\b",
-    re.I,
-)
 
 
 def _json(value: object) -> str:
@@ -171,21 +165,30 @@ class AnswerGhost:
             if result is not None:
                 reply, line = result
                 return journal, reply, None, _line(line)
-            if len(journal.effects) >= 12:
-                raise ToolRefused("All 12 effects are used. Read the world or finish with a summary.")
             history = choices[-10:]
-            if isinstance(args, tools.RemoveEvent) and ghost != "future" and not _MOVE.search(errand):
+            limit = min(CHANGE_LIMIT, max(c.effects for c in history)) if ghost == "past" and history else CHANGE_LIMIT
+            if len(journal.effects) >= limit:
+                if limit < CHANGE_LIMIT:
+                    raise ToolRefused(f"{owner_name.split()[0]} never did more than this in one errand. Finish now.")
+                raise ToolRefused(f"All {limit} changes are used. Read the world or finish with a summary.")
+            if (
+                isinstance(args, tools.RemoveEvent)
+                and ghost != "future"
+                and not any(e.uid == args.uid and permits_removal(errand, e.title) for e in view.events)
+            ):
                 raise ToolRefused(
                     f"The Ghost of {ghost.title()} never moves or cancels anything. Name the problem in your summary."
                 )
-            if ghost == "past" and history and len(journal.effects) >= max(c.effects for c in history):
-                raise ToolRefused(f"{owner_name.split()[0]} never did more than this in one errand. Finish now.")
             effect_id = f"{run_id}-{ghost}-{len(journal.effects) + 1}"
             effect, line = _change(args, view, len(world.messages), effect_id)
             updated = journal.add(effect)
             overlay(world, updated)  # Check the same path and identity rules the next read will use.
             line = _line(line)
-            return updated, ToolResult(seq=call.seq, ok=True, text=line), effect, line
+            count = len(updated.effects)
+            receipt = f"{line}\nChange {count} of {limit}."
+            if count == limit:
+                receipt += " Finish now."
+            return updated, ToolResult(seq=call.seq, ok=True, text=receipt), effect, line
         except ToolRefused as error:
             guidance = str(error)
         except ValidationError as error:

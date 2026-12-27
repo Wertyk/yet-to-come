@@ -53,7 +53,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("errand", nargs="?")
-    mode.add_argument("--look-again", metavar="RUN_ID", help="Compare an unreadable commit with the observed world.")
+    mode.add_argument(
+        "--look-again", metavar="RUN_ID", help="finish the writes that were never tried and compare again"
+    )
     parser.add_argument("--letter")
     parser.add_argument("--choose", choices=("past", "present", "future"))
     parser.add_argument("--json", type=Path)

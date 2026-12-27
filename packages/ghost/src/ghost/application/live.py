@@ -1,6 +1,7 @@
 from base64 import b64decode, b64encode
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
+from dataclasses import replace
 from mimetypes import types_map
 from posixpath import basename, splitext
 
@@ -103,7 +104,7 @@ class Live:
                     offered = [t for t in tools.TOOLS if state.remaining > 1 or t.name == "finish"]
                     reply = await self.keeper.ask_model([_message(m) for m in state.question()], offered)
                     seq = reply.seq + 1
-                    kept, dropped = selected_calls(reply.tool_calls, last_turn=state.remaining == 1)
+                    kept, dropped = selected_calls(reply.tool_calls, last_turn=False)
                     state = state.answer(reply.text, _calls(kept), dropped)
             if state.kind == "finished":
                 return Finished(seq=seq, summary=state.text)
@@ -113,16 +114,37 @@ class Live:
 
     async def _batch(self, batch: Batch, use: Use) -> Life | End:
         replies: list[str] = []
+        life = batch.life
+        failed_call = False
         for index, call in enumerate(batch.calls):
             notice = batch.notice(index)
             try:
+                if life.remaining == 0 and call.name != "finish":
+                    raise ToolRefused("Only finish is available on the last turn.")
                 result = await self._tool(call, use)
                 if isinstance(result, End):
-                    return result
+                    refusal_text = life.finish_refusal(failed_call=failed_call)
+                    if refusal_text is None:
+                        return result
+                    if not life.remaining:
+                        return End("failed", refusal_text)
+                    life = replace(life, finish_refused=True)
+                    result = refusal_text
+                elif call.name in {"send_email", "reply", "create_folder", "save_file", "add_event", "remove_event"}:
+                    life = replace(
+                        life,
+                        changes=(*life.changes, result.partition("\n")[0]),
+                        has_letter=life.has_letter or call.name in {"reply", "send_email"},
+                    )
             except ToolRefused as refusal:
+                failed_call = True
                 result = str(refusal)
-            replies.append(self._preview(result, notice))
-        return batch.resume(tuple(replies))
+            try:
+                replies.append(self._preview(result, notice))
+            except ToolRefused as refusal:
+                failed_call = True
+                replies.append(str(refusal) + notice)
+        return replace(batch, life=life).resume(tuple(replies))
 
     def _preview(self, result: str, notice: str) -> str:
         if len(result) + len(notice) <= RESULT_LIMIT:
@@ -130,8 +152,10 @@ class Live:
         try:
             with _access("Saving the full tool result"):
                 path = self.disk.save("tool-result.txt", result.encode())
-        except ToolRefused:
-            return "The tool result was too large and could not be saved. Request a smaller result." + notice
+        except ToolRefused as error:
+            raise ToolRefused(
+                "The tool result was too large and could not be saved. Request a smaller result."
+            ) from error
         return preview(result, path, notice)
 
     def _read(self, path: str) -> bytes:
@@ -170,11 +194,14 @@ class Live:
             with _access("The shell command"):
                 shell = await self.shell.run(args.command)
             status = " (timed out)" if shell.timed_out else ""
-            return f"Exit code {shell.exit_code}{status}\n{shell.output}"
+            report = f"Exit code {shell.exit_code}{status}\n{shell.output}"
+            if shell.timed_out or shell.exit_code:
+                raise ToolRefused(report)
+            return report
 
         reply = await use(call.name, self._arguments(args))
         if not reply.ok:
-            return "Refused. " + reply.text
+            raise ToolRefused("Refused. " + reply.text)
         if isinstance(args, (ReadFile, SaveAttachment)):
             if reply.filename is None or reply.content_b64 is None:
                 raise ToolRefused("The keeper returned an incomplete file. Request it again.")

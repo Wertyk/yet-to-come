@@ -52,7 +52,9 @@ input { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--wood);
 .window { --light: #fdebc4; min-width: 0 }
 .frame-top,.frame-tail { background: var(--wood); border: 3px solid #102b23; padding-inline: 8px; box-shadow: 5px 5px #572420 }
 .frame-top { border-bottom: 0; padding-top: 7px; border-radius: 48% 48% 0 0 / 68px 68px 0 0; box-shadow: inset 3px 1px #526453, 5px 5px #572420 }
-.frame-tail { position: relative; border-top: 0; padding-bottom: 10px }
+.hours { white-space: nowrap }
+.run-shown .windows { min-height: 100vh; align-content: start }
+.frame-tail { box-shadow: inset 3px 0 #526453, 5px 5px #572420; position: relative; border-top: 0; padding-bottom: 10px }
 .present { --light: #e4f1da } .future { --light: #dde7f2 }
 .frame-tail::after { content: ""; display: block; position: absolute; bottom: -7px; left: -6px; right: -6px; height: 10px; background: var(--snow); border-bottom: 4px solid #bcc4bd; border-radius: 60% 10px 0 0 / 4px 4px 0 0 }
 .glass { position: relative; background: var(--light); border-radius: inherit; overflow: clip }

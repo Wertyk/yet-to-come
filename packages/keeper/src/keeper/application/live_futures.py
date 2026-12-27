@@ -154,6 +154,7 @@ class LiveFutures:
                     answers += 1
                     if reply.tool_calls and reply.text.strip():
                         await record(Line("thought", reply.text[:300]))
+                    await self.fleet.reply(ghost, run.id, reply)
                     kept, _ = selected_calls(reply.tool_calls, last_turn=answers == 14)
                     for call in kept:
                         if call.name == "run":
@@ -161,7 +162,7 @@ class LiveFutures:
                                 detail = RunCommand.model_validate(call.arguments).command[:2000]
                             except ValidationError:
                                 continue
-                            await record(Line("computer", "Ran a command on its own computer", detail))
+                            await record(Line("computer", "Sent a command to its own computer", detail))
                 else:
                     journal, reply, effect, text = await self.answer(
                         world,
@@ -177,7 +178,7 @@ class LiveFutures:
                         await record(Line("effect", text), effect.id)
                     else:
                         await record(Line("read" if reply.ok else "refused", text))
-                await self.fleet.reply(ghost, run.id, reply)
+                    await self.fleet.reply(ghost, run.id, reply)
                 after = request.seq
 
         try:

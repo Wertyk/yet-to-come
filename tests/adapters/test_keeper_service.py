@@ -103,7 +103,7 @@ async def test_operator_fault_loses_only_the_first_successful_delivery() -> None
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
-async def test_operator_look_again_compares_without_replaying_writes(
+async def test_operator_look_again_finishes_untried_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], *, interrupted: bool
 ) -> None:
     from keeper.adapters.sqlite import RunRepository
@@ -137,9 +137,9 @@ async def test_operator_look_again_compares_without_replaying_writes(
         stored = await repo.get_run(run.id)
         assert stored is not None
         commit = stored.claimed()
-        assert commit.steps[0].attempts == 0
+        assert commit.steps[0].attempts == 1
         assert commit.outcomes
-        assert not commit.outcomes[0].came_true
+        assert commit.outcomes[0].came_true
 
 
 def test_operator_directs_errands_to_the_running_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -203,3 +203,48 @@ async def test_health_and_run_page_while_comparison_is_still_reading(
             assert state["commit"]["phase"] == "verifying"
         resume.set()
         assert (await app.state.driver.wait(run.id)).claimed().phase == "verified"
+
+
+@pytest.mark.parametrize("shutdown", [False, True])
+async def test_sqlite_reservation_survives_disconnect_or_shutdown(tmp_path: Path, *, shutdown: bool) -> None:
+    import asyncio
+    import threading
+
+    from keeper.adapters.sqlite import RunRepository
+
+    from tests.application.fakes import Desk
+    from tests.application.test_driver import driver
+
+    desk = Desk()
+    path = tmp_path / "reservation.sqlite"
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    async with RunRepository(path, desk.clock) as repo:
+        svc = driver(desk)
+        svc.start_run.repository = svc.live.repository = svc.runs = svc.repository = repo
+        db = await repo._connection()
+
+        def trace(sql: str) -> None:
+            if sql == "COMMIT":
+                loop.call_soon_threadsafe(entered.set)
+                release.wait(timeout=2)
+
+        async with svc:
+            await db.set_trace_callback(trace)
+            start = asyncio.create_task(svc.start("Dinner"))
+            try:
+                await asyncio.wait_for(entered.wait(), 1)
+                start.cancel()
+                if not shutdown:
+                    release.set()
+                    with pytest.raises(asyncio.CancelledError):
+                        await start
+                    assert (await svc.wait("run1")).status == "ready"
+            finally:
+                release.set()
+        await asyncio.gather(start, return_exceptions=True)
+    async with RunRepository(path, desk.clock) as repo:
+        svc = driver(desk)
+        svc.runs = svc.repository = repo
+        async with svc:
+            assert not await repo.dreaming_runs()

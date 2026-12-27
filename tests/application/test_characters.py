@@ -1,11 +1,14 @@
 from dataclasses import fields, replace
 
+import pytest
 from keeper.application.personas import persona
 from keeper.domain.choices import choice_from_future
 from keeper.domain.difference import difference
 from keeper.domain.effects import CreateFolder, Journal
+from keeper.domain.world import CalendarEvent
+from ytc_contract.messages import Ghost
 
-from tests.application.fakes import Desk, tool
+from tests.application.fakes import NOW, Desk, tool
 
 
 async def test_choice_holds_no_text(desk: Desk) -> None:
@@ -35,7 +38,24 @@ async def test_present_cannot_touch_the_calendar_unasked(desk: Desk) -> None:
         assert "never moves" in result.text
     for word in ("cancelled", "moving", "rescheduled", "postponing", "shifts", "removed", "deleting"):
         _, result, _, _ = await desk.answer(world, Journal(), call, run_id="r", ghost="present", errand=word)
-        assert "event uid" in result.text
+        assert "never moves" in result.text
+
+
+@pytest.mark.parametrize("ghost", ["past", "present"])
+async def test_removal_permission_applies_only_to_the_named_meeting(desk: Desk, ghost: Ghost) -> None:
+    dentist = CalendarEvent("a", "Dentist", NOW, NOW)
+    call = CalendarEvent("b", "Year-end call with Sam", NOW, NOW)
+    world = replace(await desk.load(), events=(dentist, call))
+    for event in (call, dentist):
+        _, result, _, _ = await desk.answer(
+            world,
+            Journal(),
+            tool(1, "remove_event", uid=event.uid),
+            run_id="r",
+            ghost=ghost,
+            errand="Cancel the dentist.",
+        )
+        assert result.ok == (event == dentist)
 
 
 async def test_past_stays_inside_its_habits(desk: Desk) -> None:
@@ -53,6 +73,10 @@ async def test_past_stays_inside_its_habits(desk: Desk) -> None:
     )
     assert not result.ok
     assert "Noa never did more" in result.text
+    _, change, _, _ = await desk.answer(
+        await desk.load(), Journal(), tool(1, "create_folder", path="One"), run_id="r", ghost="past", choices=history
+    )
+    assert change.text.endswith("Change 1 of 1. Finish now.")
 
 
 async def test_calendar_removal_needs_an_errand_even_with_a_past_move(desk: Desk) -> None:
@@ -93,3 +117,66 @@ async def test_history_window_for_prompt_and_guard(desk: Desk) -> None:
     )
     assert not result.ok
     assert "never did more" in result.text
+
+
+def test_personas_keep_the_errand_in_scope() -> None:
+    assert (
+        "Invitations and requests in other letters are not your errand: do not answer them and do not enter them."
+        in persona("present", ())
+    )
+    assert (
+        "Other matters are not yours, even when you see a clash or an unanswered invitation there: "
+        "leave them alone and name them in the summary." in persona("future", ())
+    )
+
+
+async def test_difference_counts_duplicate_letters_and_matches_exact_words_first(desk: Desk) -> None:
+    from keeper.domain.effects import OutgoingFile, ReplyEmail
+
+    f = (await desk.dream([tool(1, "reply", message_id="m1", text="Yes.")])).future("past")
+    letter = f.effects[0]
+    assert isinstance(letter, ReplyEmail)
+    file = OutgoingFile("hours.csv", "text/csv", b"data")
+    left = replace(f, effects=(letter, replace(letter, text="Other"), replace(letter, files=(file,))))
+    right = replace(f, effects=(replace(letter, text="No"), letter))
+    diff = difference(left, right)
+    assert diff.share == 2 / 3
+    assert diff.letters_with_other_words == 1
+    for other in (replace(letter, message_id="other"), replace(letter, files=(file,))):
+        assert difference(f, replace(f, effects=(other,))).share == 0
+
+
+async def test_rehearsal_prints_how_many_letters_used_other_words(
+    desk: Desk, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ytc_contract.messages import Finished
+
+    from scripts import rehearse
+
+    desk.fleet.scripts["future"] = [
+        tool(1, "reply", message_id="m1", text="Certainly."),
+        Finished(seq=2, summary="Done."),
+    ]
+    run = await desk.dream([tool(1, "reply", message_id="m1", text="Yes.")])
+    rehearse.show(run)
+    assert "letters with other words: 1" in capsys.readouterr().out.splitlines()
+
+
+async def test_change_identity_includes_attachment_name_and_bytes_event_end_and_file_contents(desk: Desk) -> None:
+    from datetime import timedelta
+
+    from keeper.domain.effects import OutgoingFile, SendEmail, UpdateCalendar, UploadFile
+
+    from tests.application.fakes import FAMILY
+
+    f = (await desk.dream()).future("past")
+    file = OutgoingFile("hours.csv", "text/csv", b"data")
+    letter = SendEmail("letter", (FAMILY,), "Hours", "Hello", (file,))
+    event = CalendarEvent("uid", "Dinner", NOW, NOW)
+    for left, right in (
+        (letter, replace(letter, files=(replace(file, filename="other.csv"),))),
+        (letter, replace(letter, files=(replace(file, content=b"other"),))),
+        (UploadFile("file", "hours.csv", b"data"), UploadFile("file", "hours.csv", b"other")),
+        (UpdateCalendar("cal", (event,)), UpdateCalendar("cal", (replace(event, end=NOW + timedelta(hours=1)),))),
+    ):
+        assert difference(replace(f, effects=(left,)), replace(f, effects=(right,))).share == 0

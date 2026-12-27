@@ -25,6 +25,14 @@ esac
 inventory=$(sp list --prefix ytc- --json)
 jq -e '.sprites | type=="array"' <<<"$inventory" >/dev/null || die "Invalid Sprite inventory."
 exists() { jq -e --arg n "$1" 'any(.sprites[]; .name==$n)' <<<"$inventory" >/dev/null; }
+# Validate the complete inventory before any mutation, including a rebuild or publication.
+for node in "$keeper" "$template" "${ghosts[@]}"; do
+    wanted=ytc-ghost
+    if [[ $node == "$keeper" ]]; then wanted=ytc-keeper; fi
+    jq -e --arg n "$node" --arg l "$wanted" 'all(.sprites[] | select(.name==$n);
+        (.labels | type)=="array" and (.labels | index($l)) != null)' <<<"$inventory" >/dev/null ||
+        die "$node does not carry our $wanted label."
+done
 label() {
     local node=$1 wanted=$2
     if ! jq -e --arg n "$node" --arg l "$wanted" 'any(.sprites[]; .name==$n and .labels==[$l])' <<<"$inventory" >/dev/null; then
@@ -47,14 +55,24 @@ keeper_access() {
     log "$keeper url_auth=$auth"
 }
 private_ghost_config() {
-    local config
-    config=$(sp config "$1" --json)
-    if jq -e '.url_auth=="sprite" and (.service_url_auth.ghost // "sprite")=="sprite"' <<<"$config" >/dev/null; then
-        log "Skip $1 URL access (private)"
-    else
-        log "Restore private URL access on $1"
-        sp config update "$1" --url-auth sprite --private-service ghost >/dev/null
+    local node=$1 config listing open name
+    local -a args=()
+    config=$(sp config "$node" --json)
+    listing=$(sp services list "$node" --json)
+    open=$(open_endpoints "$config" "$listing")
+    if [[ -n $open ]]; then
+        while IFS= read -r name; do
+            if [[ $name != http ]] || jq -e '.service_url_auth.http != null and .service_url_auth.http != "sprite"' <<<"$config" >/dev/null; then
+                args+=(--private-service "$name")
+            fi
+        done <<<"$open"
+        sp config update "$node" --url-auth sprite ${args[@]+"${args[@]}"} >/dev/null
+        config=$(sp config "$node" --json)
+        listing=$(sp services list "$node" --json)
+        open=$(open_endpoints "$config" "$listing")
+        [[ -z $open ]] || die "$node still has public service access."
     fi
+    clean_ghost_inventory "$node" "$listing"
     if [[ ${2:-} == fork ]] && ! jq -e '.resources.ephemeral_disk == true' <<<"$config" >/dev/null; then
         die "Disk on $1 is durable. Use --rebuild-ghosts."
     fi
@@ -62,7 +80,7 @@ private_ghost_config() {
 clean_ghost_inventory() {
     local node=$1 automations services name
     automations=$(sp automations list "$node" --json | foreign_names automations "$node")
-    services=$(sp services list "$node" --json | foreign_names services "$node")
+    services=$(foreign_names services "$node" <<<"$2")
     while IFS= read -r name; do
         [[ -n $name ]] || continue
         log "Delete automation $name on $node"
@@ -96,8 +114,13 @@ seal() {
 if [[ $mode == --public ]]; then
     # Close any public ghost URLs before prompting. Confirmation publishes only the keeper.
     for node in "$template" "${ghosts[@]}"; do
-        if exists "$node"; then private_ghost_config "$node"; fi
+        if exists "$node"; then
+            private_ghost_config "$node"
+            label "$node" ytc-ghost
+        fi
     done
+    exists "$keeper" || die "Missing $keeper."
+    label "$keeper" ytc-keeper
     read -r -t 60 -p "Type public to publish the keeper: " word || die "Publication confirmation expired."
     [[ $word == public ]] || die "Publication requires the word public."
     sp config update "$keeper" --url-auth public
@@ -111,8 +134,12 @@ for amount in "$keeper_limit" "$template_limit" "$ghost_limit"; do
     jq -ne --arg n "$amount" '($n|tonumber) as $usd | $usd>=0.01 and $usd<=1000000' >/dev/null || die "USD limit out of range."
 done
 if [[ $mode == --rebuild-ghosts ]]; then
+    rebuild=()
     for node in "${ghosts[@]}" "$template"; do
-        if exists "$node"; then log "Rebuild: destroy $node"; sp destroy "$node" --yes --wait >/dev/null; fi
+        if exists "$node"; then rebuild+=("$node"); log "Rebuild: destroy $node"; fi
+    done
+    for node in ${rebuild[@]+"${rebuild[@]}"}; do
+        sp destroy "$node" --yes --wait >/dev/null
     done
     inventory=$(sp list --prefix ytc- --json)
 fi
@@ -123,11 +150,10 @@ done
 for node in "${ghosts[@]}"; do
     if exists "$node"; then
         private_ghost_config "$node" fork
-        clean_ghost_inventory "$node"
         label "$node" ytc-ghost
     fi
 done
-if exists "$template"; then private_ghost_config "$template"; clean_ghost_inventory "$template"; fi
+if exists "$template"; then private_ghost_config "$template"; fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # git archive from this directory limits HEAD to this subtree in the parent repository as well.
@@ -176,6 +202,7 @@ service() {
         log "Register $node service $name"
         sp services register "$node" "$name" --description "$tag" --port 8080 --protocol http --cwd "$base/current" \
             --state running --restart always ${env_args[@]+"${env_args[@]}"} -- "$base/current/.venv/bin/python" -m "$component.bootstrap" >/dev/null
+        if [[ $component == ghost ]]; then private_ghost_config "$node"; fi
     fi
 }
 health() {
@@ -194,7 +221,7 @@ install_release "$keeper" keeper "$revision"
 service "$keeper" http keeper "$revision"
 health "$keeper" http
 create "$template" ytc-ghost
-if ! exists "$template"; then private_ghost_config "$template"; clean_ghost_inventory "$template"; fi
+if ! exists "$template"; then private_ghost_config "$template"; fi
 cap "$template" "$template_limit"
 install_release "$template" ghost "$ghost_rev"
 service "$template" ghost ghost "$ghost_rev"
@@ -207,7 +234,6 @@ for node in "${ghosts[@]}"; do
         log "Fork $node"
         sp fork "$template" --name "$node" --ephemeral-disk >/dev/null
         private_ghost_config "$node" fork
-        clean_ghost_inventory "$node"
     fi
     cap "$node" "$ghost_limit"
     seal "$node"

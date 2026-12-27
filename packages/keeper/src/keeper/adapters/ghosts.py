@@ -14,10 +14,12 @@ _PACKET_LIMIT = 2 * 1024 * 1024
 
 
 async def _packet(response: httpx.Response) -> GhostRequest:
+    if response.headers.get("Content-Encoding", "identity").strip().lower() != "identity":
+        raise ValueError("Unsupported ghost packet encoding.")
     if int(response.headers.get("Content-Length", "0")) > _PACKET_LIMIT:
         raise ValueError("The ghost packet exceeds the size limit.")
     data = bytearray()
-    async for chunk in response.aiter_bytes():
+    async for chunk in response.aiter_raw():
         if len(data) + len(chunk) > _PACKET_LIMIT:
             raise ValueError("The ghost packet exceeds the size limit.")
         data.extend(chunk)
@@ -63,6 +65,7 @@ class GhostFleet:
     ) -> GhostRequest | None:
         data = body.model_dump_json().encode() if body is not None else None
         headers = {"Content-Type": "application/json"} if data is not None else {}
+        headers["Accept-Encoding"] = "identity"
         retry = True
         while True:
             try:

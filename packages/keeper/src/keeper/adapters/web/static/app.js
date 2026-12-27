@@ -39,6 +39,15 @@ function line(item) {
   return el('p', item.text, item.kind);
 }
 
+function dateLabel(event, tag = 'span') {
+  const node = el(tag);
+  const label = eventTime(event);
+  const range = label.match(/\d\d:\d\d – \d\d:\d\d$/);
+  if (range) node.append(label.slice(0, range.index), el('span', range[0], 'hours'));
+  else node.textContent = label;
+  return node;
+}
+
 function slip(item) {
   const node = el('section', undefined, 'slip dream');
   const only = el('small', 'Only here');
@@ -59,7 +68,7 @@ function slip(item) {
       for (const event of events) {
         const when = el('p', undefined, 'event-date');
         if (moved) when.append(el('span', side + ' ', 'sr-only'));
-        when.append(el(side === 'from' && moved ? 's' : 'span', eventTime(event)));
+        when.append(dateLabel(event, side === 'from' && moved ? 's' : 'span'));
         node.append(when);
       }
     }
@@ -126,6 +135,7 @@ function render(next) {
       const heading = panel.querySelector('.result h3');
       if (g?.heading && heading.textContent !== g.heading) heading.textContent = g.heading;
       panel.querySelector('.consequences').hidden = !g?.slips.length;
+      panel.querySelector('.change-count').textContent = g?.change_count || '';
       const summary = panel.querySelector('.summary');
       if (summary.textContent !== (g?.summary || '')) summary.textContent = g?.summary || '';
       rows(panel.querySelector('.slips'), g?.slips || [], slip);
@@ -150,7 +160,11 @@ function render(next) {
     activity(panel, g);
   }
   $('main').classList.toggle('run-shown', !!next);
-  const shared = $('.shared-flags');
+  $('.only-note').hidden = !windows.some(
+    panel => !panel.classList.contains('shut') && panel.querySelector('.slip small:not([hidden])')
+  );
+  $('#another').hidden = !next?.notice;
+  const shared = $('#shared-flags');
   rows(shared, next?.shared_flags || [], flag);
   shared.hidden = !shared.childElementCount;
   if (shared.firstElementChild) {
@@ -158,6 +172,7 @@ function render(next) {
     if (sharedHadFocus && document.activeElement === document.body) shared.querySelector('summary').focus();
   }
   if (!next || shared.firstElementChild) sharedWasOpen = sharedHadFocus = false;
+  if (previous?.notice && !next?.notice && message.textContent === previous.notice) message.textContent = '';
   const count = plate(next?.letters_sent || 0);
   if ($('.plate').textContent !== count) $('.plate').textContent = count;
   $('.stoop').classList.toggle('open', !!next?.commit);
@@ -309,7 +324,11 @@ async function loadWorld() {
     root.append(details(item.subject + ' · ' + item.sender, el('p', item.text, 'letter'),
       ...item.attachments.map(name => el('p', name))));
   }
-  root.append(el('h3', 'Calendar'), ...data.events.map(e => el('p', e.title + ' · ' + eventTime(e))),
+  root.append(el('h3', 'Calendar'), ...data.events.map(e => {
+    const row = el('p', e.title + ' · ');
+    row.append(dateLabel(e));
+    return row;
+  }),
               el('h3', 'Files'), ...data.files.map(path => el('p', path)));
   for (const [id, href] of Object.entries(data.links)) {
     if (!href) continue;

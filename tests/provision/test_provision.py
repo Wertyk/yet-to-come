@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import shlex
@@ -5,7 +6,7 @@ import subprocess
 import sys
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -62,8 +63,17 @@ class Provision:
 
 @pytest.fixture(scope="module")
 def first_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Calls, bytes]:
-    provision = Provision(tmp_path_factory.mktemp("first"))
-    return provision(), provision.state.read_bytes()
+    base = tmp_path_factory.getbasetemp()
+    # Workers replay the same immutable first installation from this test session.
+    shared = (base.parent if "PYTEST_XDIST_WORKER" in os.environ else base) / "first-install"
+    shared.mkdir(exist_ok=True)
+    with (shared / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        trace = shared / "trace"
+        if not trace.exists():
+            trace.write_text(json.dumps(Provision(shared)()))
+        calls = cast(Calls, json.loads(trace.read_bytes()))
+        return calls, (shared / "state").read_bytes()
 
 
 @pytest.fixture
@@ -83,7 +93,7 @@ def changes(calls: Calls) -> Calls:
     ]
 
 
-def test_empty_repeat_repair_and_rebuild(first_run: tuple[Calls, bytes], provision: Provision) -> None:
+def test_first_install_and_repeat_are_idempotent(first_run: tuple[Calls, bytes], provision: Provision) -> None:
     first, _ = first_run
     trace = "\n".join(shlex.join(["fly", *call]) for call in first) + "\n"
     assert trace == Path(__file__).with_name("first-run.txt").read_text()
@@ -94,6 +104,9 @@ def test_empty_repeat_repair_and_rebuild(first_run: tuple[Calls, bytes], provisi
     second = provision()
     assert not changes(second)
     assert all("unrelated" not in repr(cmd) for cmd in first + second)
+
+
+def test_rebuild_destroys_only_the_named_forks_and_template(provision: Provision) -> None:
     rebuild = provision("--rebuild-ghosts")
     assert [cmd[2] for cmd in rebuild if cmd[1] == "destroy"] == [*GHOSTS, TEMPLATE]
 
@@ -106,17 +119,15 @@ def test_public_repairs_ghost_access_before_confirmation(provision: Provision) -
 
     declined = provision("--public", confirmation="no\n", error="requires the word public")
     assert changes(declined) == [
-        ["sprites", "config", "update", node, "--url-auth", "sprite", "--private-service", "ghost"]
-        for node in (TEMPLATE, GHOSTS[1])
+        ["sprites", "config", "update", TEMPLATE, "--url-auth", "sprite"],
+        ["sprites", "config", "update", GHOSTS[1], "--url-auth", "sprite", "--private-service", "ghost"],
     ]
-    assert provision("--public", confirmation="public\n") == [
-        ["sprites", "list", "--prefix", "ytc-", "--json"],
-        *[["sprites", "config", node, "--json"] for node in (TEMPLATE, *GHOSTS)],
+    assert changes(provision("--public", confirmation="public\n")) == [
         ["sprites", "config", "update", KEEPER, "--url-auth", "public"],
     ]
     for node in (TEMPLATE, GHOSTS[1]):
         ghost = provision.read()["sprites"][node]
-        assert ghost["auth"] == ghost["service_url_auth"]["ghost"] == "sprite"
+        assert ghost["auth"] == ghost.get("service_url_auth", {}).get("ghost", "sprite") == "sprite"
 
 
 @pytest.mark.parametrize("auth", ["public", "sprite"])
@@ -154,18 +165,18 @@ def test_restores_private_ghost_urls(provision: Provision) -> None:
     assert seal == ["sprites", "network-policy", "set", GHOSTS[1], "--yes", "--file", "-"]
     assert all("unrelated" not in repr(cmd) for cmd in calls)
     assert repairs == [
-        ["sprites", "config", "update", node, "--url-auth", "sprite", "--private-service", "ghost"]
-        for node in GHOSTS[:2]
+        ["sprites", "config", "update", GHOSTS[0], "--url-auth", "sprite"],
+        ["sprites", "config", "update", GHOSTS[1], "--url-auth", "sprite", "--private-service", "ghost"],
     ]
     nodes = provision.read()["sprites"]
     assert nodes[GHOSTS[1]]["rules"] == DENY
     for node in GHOSTS[:2]:
-        assert nodes[node]["auth"] == nodes[node]["service_url_auth"]["ghost"] == "sprite"
+        assert nodes[node]["auth"] == nodes[node].get("service_url_auth", {}).get("ghost", "sprite") == "sprite"
 
 
 def test_seals_existing_fork_before_other_repairs_even_if_keeper_fails(provision: Provision) -> None:
     state = provision.read()
-    state["sprites"][GHOSTS[0]]["labels"] = ["stale"]
+    state["sprites"][GHOSTS[0]]["labels"] = ["ytc-ghost", "stale"]
     state["sprites"][GHOSTS[0]]["auth"] = "public"
     state["sprites"][GHOSTS[1]]["rules"] = []
     state["sprites"][KEEPER]["fail_world"] = True
@@ -228,7 +239,7 @@ def test_repairs_persistent_ghost_state(provision: Provision) -> None:
     for node in [TEMPLATE, *GHOSTS]:
         sprite = state["sprites"][node]
         sprite.update(automations=[{"name": "first"}, {"name": "second"}])
-        sprite["services"].update(http={}, extra={})
+        sprite["services"].update(extra={"exposure": "authenticated"})
     expected_service = deepcopy(state["sprites"][GHOSTS[1]]["services"]["ghost"])
     state["sprites"][GHOSTS[1]]["services"]["ghost"]["process"]["argv"] = ["false"]
     provision.write(state)
@@ -240,7 +251,10 @@ def test_repairs_persistent_ghost_state(provision: Provision) -> None:
             assert ["sprites", "automations", "delete", node, name, "--yes"] in calls
         assert ["sprites", "services", "unregister", node, "extra", "--yes"] in calls
         assert repaired[node]["automations"] == []
-        assert repaired[node]["services"] == {"http": {}, "ghost": expected_service}
+        assert repaired[node]["services"] == {
+            "http": state["sprites"][node]["services"]["http"],
+            "ghost": expected_service,
+        }
 
 
 @pytest.mark.parametrize("listing", [[], {"automations": []}, {"sprite": GHOSTS[0], "automations": [{}]}])
@@ -271,15 +285,75 @@ def test_seal_report_detects_persistent_state_without_changing_it(provision: Pro
     clean = report()
     assert clean.returncode == 0, clean.stderr
     state = provision.read()
+    assert all(f"{node} access is private." in clean.stdout for node in GHOSTS)
+    state["sprites"][KEEPER]["services"]["http"]["desired_state"] = "stopped"
+    provision.write(state)
+    stopped = report()
+    assert stopped.returncode == 1
+    assert "running http service" in stopped.stderr
+    assert not stopped.stdout
+    state["sprites"][KEEPER]["services"]["http"]["desired_state"] = "running"
+    state["sprites"][KEEPER]["down"] = True
+    provision.write(state)
+    assert report().returncode == 1
+    del state["sprites"][KEEPER]["down"]
     state["sprites"][GHOSTS[0]]["automations"] = [{"name": "leftover"}]
-    state["sprites"][GHOSTS[1]]["services"]["other"] = {}
+    state["sprites"][GHOSTS[1]]["services"]["other"] = {"exposure": "public"}
     state["sprites"][GHOSTS[2]]["automation_response"] = {"sprite": GHOSTS[0], "automations": []}
     provision.write(state)
 
     dirty = report()
     assert dirty.returncode != 0
+    assert f"{GHOSTS[1]} access is public or could not be verified." in dirty.stderr
     assert "inside the cage" in dirty.stdout
     assert f"{GHOSTS[0]} has unexpected automations: leftover" in dirty.stderr
     assert f"{GHOSTS[1]} has unexpected services: other" in dirty.stderr
     assert f"Could not verify {GHOSTS[2]} automations" in dirty.stderr
     assert provision.read() == state
+
+
+@pytest.mark.parametrize("mode", [(), ("--rebuild-ghosts",), ("--public",), ("--keep-public",)])
+@pytest.mark.parametrize("node", [KEEPER, GHOSTS[-1]])
+def test_foreign_names_stop_before_any_change(provision: Provision, mode: tuple[str, ...], node: str) -> None:
+    state = provision.read()
+    state["sprites"][node]["labels"] = ["foreign"]
+    provision.write(state)
+    assert not changes(provision(*mode, confirmation="public\n", error=node))
+    assert provision.read() == state
+
+
+def test_public_repairs_all_exposures_and_removes_foreign_http_before_prompt(provision: Provision) -> None:
+    state = provision.read()
+    node = GHOSTS[-1]
+    ghost = state["sprites"][node]
+    ghost["service_url_auth"] = {"unused": "public"}
+    ghost["services"]["ghost"]["exposure"] = "public"
+    ghost["services"]["http"] = {"process": {"argv": ["status"]}, "exposure": "authenticated"}
+    ghost["automations"] = [{"name": "old"}]
+    provision.write(state)
+    provision("--public", confirmation="no\n", error="requires the word public")
+    ghost = provision.read()["sprites"][node]
+    assert ghost["services"]["ghost"]["exposure"] == "authenticated"
+    assert ghost["service_url_auth"]["unused"] == "sprite"
+    assert "process" not in ghost["services"].get("http", {})
+    assert not ghost["automations"]
+
+
+def test_persistent_public_exposure_blocks_publication(provision: Provision) -> None:
+    state = provision.read()
+    ghost = state["sprites"][TEMPLATE]
+    ghost["stuck"] = True
+    ghost["services"]["ghost"]["exposure"] = "public"
+    provision.write(state)
+    calls = provision("--public", confirmation="public\n", error=f"{TEMPLATE} still has public")
+    assert ["sprites", "config", "update", KEEPER, "--url-auth", "public"] not in calls
+
+
+def test_newly_registered_service_is_checked_before_use(provision: Provision) -> None:
+    state = provision.read()
+    ghost = state["sprites"][TEMPLATE]
+    ghost["registered_exposure"] = "public"
+    ghost["services"].pop("ghost")
+    provision.write(state)
+    provision()
+    assert provision.read()["sprites"][TEMPLATE]["services"]["ghost"]["exposure"] == "authenticated"

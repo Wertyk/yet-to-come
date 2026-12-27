@@ -12,6 +12,7 @@ from typing import cast
 from keeper.application.answer_ghost import AnswerGhost
 from keeper.application.commit_future import CommitFuture
 from keeper.application.errors import (
+    UNREAD_WORLD,
     Busy,
     DailyLimit,
     DeliveryRejected,
@@ -319,11 +320,12 @@ class MemoryRepository:
         self._save(run_id, replace(self.runs[run_id].claimed(), phase="unreadable"))
 
     async def reopen_comparison(self, run_id: str) -> None:
-        if await self.unfinished_commit():
+        if (other := await self.unfinished_commit()) and other != run_id:
             raise Busy
-        self._save(run_id, replace(self.runs[run_id].claimed(), phase="verifying", started_at=self.clock.now()))
+        commit = self.runs[run_id].claimed()
+        self._save(run_id, replace(commit, phase="writing" if commit.needs_writes() else "verifying"))
 
-    async def release_claim(self, run_id: str, notice: str | None = None) -> None:
+    async def release_claim(self, run_id: str, notice: str = UNREAD_WORLD) -> None:
         run = self.runs[run_id]
         if run.claimed().phase == "claimed":
             self.runs[run_id] = replace(run, commit=None, choice_notice=notice)

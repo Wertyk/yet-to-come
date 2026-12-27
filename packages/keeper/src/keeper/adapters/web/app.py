@@ -225,8 +225,8 @@ def create_app(events: Events, views: Views, lifespan: Lifespan[FastAPI] | None 
             commit = await driver().choose(run_id, ghost)
         except FutureClosed:
             return error(409, "This future is unavailable, so choose a finished open window.")
-        except WorldChanged:
-            return error(409, "The world changed, so press Show me three futures again.")
+        except WorldChanged as refusal:
+            return error(409, str(refusal))
         except Busy:
             return error(409, "Another choice is being carried out, so try this window again shortly.")
         except DailyLimit:

@@ -4,20 +4,29 @@ import json
 import os
 import sys
 from copy import deepcopy
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
-STORE = Path(os.environ["STAND_IN"])
-STATE = STORE / "state"
+if TYPE_CHECKING:
+    from typing import Any
+
+STORE = os.environ["STAND_IN"]
+STATE = os.path.join(STORE, "state")
 args = sys.argv[1:]
 assert args[0] == "sprites"
-with (STORE / "calls").open("a") as log:
+with open(os.path.join(STORE, "calls"), "a") as log:
     log.write(json.dumps(args) + "\n")
-db: dict[str, Any] = (
-    json.loads(STATE.read_bytes())
-    if STATE.exists()
-    else {"sprites": {"unrelated": {"labels": ["unrelated"]}}, "grants": []}
-)
+
+
+def read_state() -> dict[str, Any]:
+    if not os.path.exists(STATE):
+        return {"sprites": {"unrelated": {"labels": ["unrelated"]}}, "grants": []}
+    with open(STATE) as saved:
+        stored = json.load(saved)
+    assert isinstance(stored, dict)
+    return stored
+
+
+db = read_state()
 nodes = db["sprites"]
 cmd = args[1]
 
@@ -31,7 +40,13 @@ if cmd == "list":
     result = {"sprites": [{"name": n, "labels": v["labels"]} for n, v in nodes.items()]}
 elif cmd == "create":
     assert args[2] not in nodes
-    nodes[args[2]] = {"labels": [opt("--label")], "rules": [], "services": {}, "rev": "", "limit": None}
+    platform = {
+        "exposure": "authenticated",
+        "endpoint": {"port": 8080},
+        "desired_state": "running",
+        "restart": "always",
+    }
+    nodes[args[2]] = {"labels": [opt("--label")], "rules": [], "services": {"http": platform}, "rev": "", "limit": None}
 elif cmd == "destroy":
     assert "--yes" in args
     assert "--wait" in args
@@ -50,8 +65,16 @@ elif cmd == "config":
             if "--url-auth" in args:
                 nodes[args[3]]["auth"] = opt("--url-auth")
             service_access = nodes[args[3]].setdefault("service_url_auth", {})
-            if "--private-service" in args:
-                service_access[opt("--private-service")] = "sprite"
+            for i, flag in enumerate(args):
+                if flag == "--private-service":
+                    name = args[i + 1]
+                    service_access[name] = "sprite"
+                    if name in nodes[args[3]]["services"] and not nodes[args[3]].get("stuck"):
+                        nodes[args[3]]["services"][name]["exposure"] = "authenticated"
+            if "--url-auth" in args and "http" in nodes[args[3]]["services"]:
+                nodes[args[3]]["services"]["http"]["exposure"] = (
+                    "authenticated" if opt("--url-auth") == "sprite" else "public"
+                )
     else:
         result = {
             "url_auth": nodes[args[2]].get("auth", "sprite"),
@@ -84,6 +107,8 @@ elif cmd == "exec":
         sys.stdout.write(node["rev"])
         sys.exit(0)
     elif tail[0] == "curl":
+        if node.get("down"):
+            sys.exit(1)
         assert node["services"]
         node["healthy"] = True
     else:
@@ -105,7 +130,7 @@ elif cmd == "services":
     if args[2] == "list":
         result = {"services": node["services"]}
     elif args[2] == "unregister":
-        assert args[4] != "http"
+        assert args[4] != "http" or "process" in node["services"]["http"]
         assert args[5:] == ["--yes"]
         del node["services"][args[4]]
     else:
@@ -120,6 +145,7 @@ elif cmd == "services":
             "desired_state": opt("--state"),
             "restart": opt("--restart"),
             "description": opt("--description"),
+            "exposure": node.get("registered_exposure", "authenticated"),
         }
 elif cmd == "grants":
     if args[2] == "list":
@@ -141,5 +167,6 @@ elif cmd == "grants":
             db["grants"].append(grant)
 else:
     raise AssertionError(args)
-STATE.write_text(json.dumps(db))
+with open(STATE, "w") as saved:
+    json.dump(db, saved)
 sys.stdout.write(json.dumps(result) + "\n")

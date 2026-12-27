@@ -349,6 +349,15 @@ class MailboxReader:
             letter.in_reply_to,
         )
 
+    async def count_sent(self, label: str) -> int:
+        return len(
+            {
+                h.message_id
+                async for h in self._headers(labels=label, ascending="true", include_spam="true")
+                if "sent" in h.labels and label in h.labels
+            }
+        )
+
     async def find_sent(
         self, label: str, exclude: frozenset[str] = frozenset(), since: datetime | None = None
     ) -> SentMessage | None:

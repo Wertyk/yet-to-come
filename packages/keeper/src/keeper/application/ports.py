@@ -13,7 +13,7 @@ from ytc_contract.messages import (
     ToolSpec,
 )
 
-from keeper.application.errors import FutureClosed
+from keeper.application.errors import UNREAD_WORLD, FutureClosed
 from keeper.domain.choices import Choice
 from keeper.domain.effects import Effect, ReplyEmail, SendEmail
 from keeper.domain.judge import Verdict
@@ -152,6 +152,10 @@ class Commit:
     started_at: datetime | None = None
     observation_end: Baseline | None = None
 
+    def needs_writes(self) -> bool:
+        next_status = next((step.status for step in self.steps if step.status != "done"), None)
+        return next_status in {"pending", "attempted"}
+
 
 type RunResult = Literal["ready", "failed"]
 
@@ -222,7 +226,7 @@ class RunRepository(DreamRecorder, ComparisonRecorder, Protocol):
     async def mark_unreadable(self, run_id: str) -> None: ...
     async def reopen_comparison(self, run_id: str) -> None: ...
 
-    async def release_claim(self, run_id: str, notice: str | None = None) -> None: ...
+    async def release_claim(self, run_id: str, notice: str = UNREAD_WORLD) -> None: ...
 
     async def save_baseline(self, run_id: str, baseline: Baseline, calendar_source: bytes | None = None) -> None:
         """Atomically install the snapshot and calendar source and move the claim into writing."""

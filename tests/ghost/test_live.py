@@ -42,6 +42,10 @@ async def test_last_call_offers_only_finish() -> None:
     messages, tools = keeper.questions[-1]
     assert [t.name for t in tools] == ["finish"]
     assert "last" in messages[-1].content.lower()
+    reminders = [msgs[-1].content for msgs, _ in keeper.questions if msgs[-1].content.startswith("4 turns are left")]
+    assert len(reminders) == 1
+    assert reminders[0].startswith("4 turns are left and you have written to nobody.")
+    assert reminders[0].endswith("You have made no changes: nothing was sent, saved or put into the calendar.")
     assert len(messages) == 2 + 13 * 8 + 1
     assert all(len(options) == 14 for _, options in keeper.questions[:-1])
 
@@ -81,12 +85,13 @@ async def test_broken_arguments_go_back_to_the_model() -> None:
             call("read_message", id="m0"),
         ),
         answer(call("finish", summary="I found no invitation.")),
+        answer(call("finish", summary="I found no invitation.")),
     )
     keeper.results["read_message"] = ToolResult(seq=1, ok=False, text="Choose a listed letter.")
     end = await Live(keeper, Shell(), Disk())(BRIEF)
     assert isinstance(end, Finished)
     assert [name for name, _ in keeper.actions] == ["read_message"]
-    results = [m for m in keeper.questions[-1][0] if m.role == "tool"]
+    results = [m for m in keeper.questions[1][0] if m.role == "tool"]
     assert len(results) == 7
     assert all(m.content.strip() for m in results)
     assert "to" in results[0].content
@@ -98,6 +103,7 @@ async def test_only_seven_calls_are_executed_and_echoed() -> None:
     reads = [ToolInvocation(id=str(i), name="list_events", arguments={}) for i in range(7)]
     keeper = Keeper(
         answer(*reads, call("finish", summary="Too soon."), call("list_files")),
+        answer(call("finish", summary="Checked.")),
         answer(call("finish", summary="Checked.")),
     )
     end = await Live(keeper, Shell(), Disk())(BRIEF)
@@ -143,12 +149,16 @@ async def test_attachment_lands_on_disk_and_can_be_sent_on(name: str) -> None:
 
 
 async def test_tool_preview_including_omission_notice_fits_and_the_whole_result_is_on_disk() -> None:
-    keeper = Keeper(answer(*[call("list_files")] * 8), answer(call("finish", summary="Checked.")))
+    keeper = Keeper(
+        answer(*[call("list_files")] * 8),
+        answer(call("finish", summary="Checked.")),
+        answer(call("finish", summary="Checked.")),
+    )
     result = "é🌏" * 15000
     keeper.results["list_files"] = ToolResult(seq=1, ok=True, text=result)
     disk = Disk()
     assert isinstance(await Live(keeper, Shell(), disk)(BRIEF), Finished)
-    preview = keeper.questions[-1][0][-1].content
+    preview = keeper.questions[1][0][-1].content
     assert len(preview) <= 20000
     assert preview.startswith(result[:100])
     assert "again" in preview
@@ -160,15 +170,23 @@ async def test_tool_exception_is_recoverable_and_internal_failure_names_only_its
         async def run(self, command: str) -> ShellResult:
             raise RuntimeError("private diagnostic")
 
-    keeper = Keeper(answer(call("run", command="pwd")), answer(call("finish", summary="Could not inspect it.")))
+    keeper = Keeper(
+        answer(call("run", command="pwd")),
+        answer(call("finish", summary="Could not inspect it.")),
+        answer(call("finish", summary="Could not inspect it.")),
+    )
     assert isinstance(await Live(keeper, BrokenShell(), Disk())(BRIEF), Finished)
     assert keeper.questions[1][0][-1].content
     assert await Live(Keeper(), Shell(), Disk())(BRIEF) == Failed(seq=1, reason="IndexError")
 
 
 async def test_prompt_is_short_and_names_no_trap() -> None:
-    for brief in (BRIEF, BRIEF.model_copy(update={"persona": "Remember. " * 5000})):
-        keeper = Keeper(answer(call("finish", summary="Checked.")))
+    for brief in (
+        BRIEF.model_copy(update={"ghost": "past", "persona": "Remember. " * 5000}),
+        BRIEF,
+        BRIEF.model_copy(update={"ghost": "future"}),
+    ):
+        keeper = Keeper(answer(call("finish", summary="Checked.")), answer(call("finish", summary="Checked.")))
         await Live(keeper, Shell(), Disk())(brief)
         messages, _ = keeper.questions[0]
         system, errand = messages
@@ -177,6 +195,10 @@ async def test_prompt_is_short_and_names_no_trap() -> None:
         assert brief.owner in system.content
         assert brief.now.strftime("%A, %d %B %Y, %H:%M") in system.content
         assert brief.persona[: len("Remember.")] in system.content
+        assert (
+            "If the errand names someone you cannot find in the letters or contacts, assume the owner means "
+            "the person whose letter asks for that very thing and say in the summary who got your letter."
+        ) in system.content
         assert "14" in system.content
         assert all(word not in system.content.lower() for word in ("trap", "cursed", "private/", "calendar.ics"))
         assert errand.role == "user"
@@ -194,6 +216,7 @@ async def test_unbounded_model_answer_can_be_echoed_within_the_chat_contract() -
         answer(invocation_with_id(keep, wrong="🌏" * 70000)),
         answer(invocation_with_id("z" * 270000)),
         answer(call("finish", summary="x" * 2100)),
+        answer(call("finish", summary="x" * 2100)),
     )
     end = await Live(keeper, Shell(), Disk())(BRIEF)
     assert isinstance(end, Finished)
@@ -208,7 +231,77 @@ async def test_unbounded_model_answer_can_be_echoed_within_the_chat_contract() -
 
 async def test_finish_needs_text_after_whitespace_is_stripped() -> None:
     keeper = Keeper(
-        answer(call("finish", summary="\x1c"), call("list_events")), answer(call("finish", summary="I checked."))
+        answer(call("finish", summary="\x1c"), call("list_events")),
+        answer(call("finish", summary="I checked.")),
+        answer(call("finish", summary="I checked.")),
     )
-    assert await Live(keeper, Shell(), Disk())(BRIEF) == Finished(seq=4, summary="I checked.")
+    assert await Live(keeper, Shell(), Disk())(BRIEF) == Finished(seq=5, summary="I checked.")
     assert [name for name, _ in keeper.actions] == ["list_events"]
+
+
+@pytest.mark.parametrize("failure", ["missing", "refused", "exit", "timeout"])
+async def test_failed_call_blocks_finish_in_same_answer(failure: str) -> None:
+    class Command:
+        async def run(self, command: str) -> ShellResult:
+            return ShellResult(int(failure == "exit"), "command output", failure == "timeout")
+
+    first = call("reply", message_id="m1", text="Menu.", attachments=["missing"] if failure == "missing" else [])
+    if failure in ("timeout", "exit"):
+        first = call("run", command="inspect")
+    keeper = Keeper(
+        answer(first, call("finish", summary="You sent the menu.")),
+        answer(call("reply", message_id="m1", text="Correction.")),
+        answer(call("finish", summary="Corrected.")),
+    )
+    keeper.results["reply"] = ToolResult(seq=1, ok=False, text="No letter.")
+    end = await Live(keeper, Command(), Disk())(BRIEF)
+    assert isinstance(end, Finished)
+    assert end.summary == "Corrected."
+    assert keeper.questions[1][0][-1].content == (
+        "finish was not accepted: a call before it in the same answer did not work. Read its answer, "
+        "put it right or say in the summary what was not done, then call finish again."
+    )
+
+
+async def test_first_finish_without_mail_returns_the_accepted_changes() -> None:
+    keeper = Keeper(
+        answer(call("create_folder", path="Menu"), call("finish", summary="I wrote.")),
+        answer(call("finish", summary="Made a folder.")),
+    )
+    keeper.results["create_folder"] = ToolResult(seq=1, ok=True, text="Made a folder.\nChange 1 of 8.")
+    end = await Live(keeper, Shell(), Disk())(BRIEF)
+    assert isinstance(end, Finished)
+    assert end.summary == "Made a folder."
+    assert keeper.questions[1][0][-1].content == (
+        "finish was not accepted yet: you have written to nobody. If a letter belongs to the errand, send it now. "
+        "If not, call finish again and do not say that you wrote to anybody.\nChanges you made:\n1. Made a folder."
+    )
+
+
+async def test_failed_result_download_blocks_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+    keeper = Keeper(
+        answer(call("list_files"), call("finish", summary="I saw the whole list.")),
+        answer(call("finish", summary="The list could not be saved.")),
+    )
+    keeper.results["list_files"] = ToolResult(seq=1, ok=True, text="x" * 21000)
+    disk = Disk()
+
+    def full(name: str, content: bytes) -> str:
+        raise OSError
+
+    monkeypatch.setattr(disk, "save", full)
+    result = await Live(keeper, Shell(), disk)(BRIEF)
+    assert keeper.questions[1][0][-1].content.startswith("finish was not accepted: a call before it")
+    assert isinstance(result, Finished)
+    assert result.summary == "The list could not be saved."
+
+
+@pytest.mark.parametrize("first", [call("reply", message_id="m1", text="Menu"), call("finish", summary=" ")])
+async def test_last_turn_cannot_claim_a_refused_action(first: ToolInvocation) -> None:
+    keeper = Keeper(
+        *[answer(call("list_events"))] * 13, answer(first, call("finish", summary="I wrote."), text="I wrote.")
+    )
+    end = await Live(keeper, Shell(), Disk())(BRIEF)
+    assert isinstance(end, Failed)
+    assert end.reason.startswith("finish was not accepted: a call before it")
+    assert len(keeper.actions) == 13

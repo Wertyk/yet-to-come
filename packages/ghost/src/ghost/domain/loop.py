@@ -41,6 +41,28 @@ class Life:
     messages: tuple[Message, ...]
     remaining: int = MODEL_TURNS
     previous: Literal["text", "empty"] | None = None
+    changes: tuple[str, ...] = ()
+    has_letter: bool = False
+    finish_refused: bool = False
+
+    def change_list(self) -> str:
+        if not self.changes:
+            return "You have made no changes: nothing was sent, saved or put into the calendar."
+        return "Changes you made:\n" + "\n".join(f"{i}. {line}" for i, line in enumerate(self.changes, 1))
+
+    def finish_refusal(self, *, failed_call: bool) -> str | None:
+        if failed_call:
+            return (
+                "finish was not accepted: a call before it in the same answer did not work. Read its answer, "
+                "put it right or say in the summary what was not done, then call finish again."
+            )
+        if self.remaining and not self.has_letter and not self.finish_refused:
+            return (
+                "finish was not accepted yet: you have written to nobody. If a letter belongs to the errand, "
+                "send it now. If not, call finish again and do not say that you wrote to anybody.\n"
+                + self.change_list()
+            )
+        return None
 
     @classmethod
     def start(cls, prompt: str, errand: str) -> Self:
@@ -48,8 +70,21 @@ class Life:
 
     def question(self) -> tuple[Message, ...]:
         if self.remaining == 1:
-            return (*self.messages, Message("user", "This is your last turn. Call finish with your summary."))
-        return self.messages
+            prompt = (
+                "This is your last turn. Call finish with your summary. Tell the owner only about the changes "
+                "in this list; whatever else you planned was not done, say so."
+            )
+        elif self.remaining == 4:
+            if self.has_letter:
+                prompt = "4 turns are left. If the errand itself is not done yet, do it now."
+            else:
+                prompt = (
+                    "4 turns are left and you have written to nobody. If the errand asks to tell or answer somebody, "
+                    "send it now with what you know and say in it what you are not sure of."
+                )
+        else:
+            return self.messages
+        return (*self.messages, Message("user", prompt + "\n" + self.change_list()))
 
     def answer(self, text: str, calls: tuple[Call, ...], dropped: int = 0) -> Life | Batch | End:
         remaining = self.remaining - 1
@@ -62,7 +97,12 @@ class Life:
         if self.previous == kind:
             return End.finished(text) if kind == "text" else End("failed", "the model gave no usable answer twice")
         reminder = "Use a tool to carry out the errand or call finish with your summary."
-        return Life((*self.messages, Message("assistant", text), Message("user", reminder)), remaining, kind)
+        return replace(
+            self,
+            messages=(*self.messages, Message("assistant", text), Message("user", reminder)),
+            remaining=remaining,
+            previous=kind,
+        )
 
 
 @dataclass(frozen=True, slots=True)

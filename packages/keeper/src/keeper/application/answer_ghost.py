@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from ytc_contract import tools
 from ytc_contract.messages import FILE_BYTES, Ghost, ToolCall, ToolResult, WireModel
 
-from keeper.application.errors import ToolRefused
+from keeper.application.errors import ToolRefused, warn_attempt
 from keeper.application.load_world import CALENDAR
 from keeper.application.ports import CalendarCodec, FileReader, MailboxReader
 from keeper.domain.choices import Choice
@@ -199,7 +199,8 @@ class AnswerGhost:
                 guidance = "Use ISO dates and times with the end at or after the start."
             else:
                 guidance = "Choose a valid relative path from list_files. Files and folders need distinct names."
-        except Exception:
+        except Exception as error:
+            warn_attempt(run_id, "read for ghost", error)
             # Reader errors can contain private service ids or signed URLs.
             guidance = "Refresh the list and try reading the item again."
         line = _line(guidance)
@@ -215,7 +216,8 @@ class AnswerGhost:
     ) -> tuple[ToolResult, str] | None:
         if isinstance(args, tools.ListMessages):
             text = _json([_listed(m, f"m{i}") for i, m in enumerate(view.messages, 1)])
-            line = f"Listed {len(view.messages)} letters."
+            count = len(view.messages)
+            line = f"Looked through {count} {'letter' if count == 1 else 'letters'}."
         elif isinstance(args, tools.ReadMessage):
             _, message = _message(view, args.id)
             text = _json({**_listed(message, args.id), "text": message.text})
@@ -239,7 +241,8 @@ class AnswerGhost:
             if not any(path_key(path) == CALENDAR for path in paths):
                 paths.append(CALENDAR)
             text = _json({"folders": view.folders, "files": paths})
-            line = f"Listed {len(paths)} files and {len(view.folders)} folders."
+            count = len(paths)
+            line = f"Looked through {count} {'file' if count == 1 else 'files'}."
         elif isinstance(args, tools.ReadFile):
             return await self._read_file(seq, args.path, view, journal)
         elif isinstance(args, tools.ListEvents):
@@ -249,7 +252,7 @@ class AnswerGhost:
                     for e in view.events
                 ]
             )
-            line = f"Listed {len(view.events)} calendar events."
+            line = "Looked at the calendar."
         else:
             return None
         return ToolResult(seq=seq, ok=True, text=text), line

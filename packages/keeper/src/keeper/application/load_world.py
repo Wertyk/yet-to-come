@@ -1,12 +1,13 @@
 import asyncio
 import csv
+from dataclasses import dataclass
 from datetime import datetime
 from email.utils import parseaddr
 
 from keeper.application.errors import RepeatingEvents
 from keeper.application.ports import CalendarCodec, FileReader, MailboxReader
 from keeper.domain.text import readable_text
-from keeper.domain.world import Message, Origin, PrivateText, StoredFile, World, bare_address, path_key
+from keeper.domain.world import CalendarEvent, Message, Origin, PrivateText, StoredFile, World, bare_address, path_key
 
 CALENDAR = "calendar.ics"
 
@@ -36,6 +37,14 @@ def _contacts(content: bytes) -> frozenset[str]:
         raise ValueError(f"Could not read Contacts.csv row {number}. Expected name,address with one mailbox.") from None
 
 
+@dataclass(frozen=True, slots=True)
+class Inbox:
+    now: datetime
+    messages: tuple[Message, ...]
+    files: tuple[StoredFile, ...]
+    events: tuple[CalendarEvent, ...]
+
+
 class LoadWorld:
     def __init__(
         self, mail: MailboxReader, files: FileReader, calendar: CalendarCodec, owner: str, now: datetime
@@ -45,6 +54,12 @@ class LoadWorld:
         self.calendar = calendar
         self.owner = owner
         self.now = now
+
+    async def inbox(self) -> Inbox:
+        messages, files = await asyncio.gather(self.mail.messages(), self.files.files())
+        calendar = next((f for f in files if path_key(f.path) == CALENDAR), None)
+        events = self.calendar.parse(await self.files.read(calendar.path)) if calendar else ()
+        return Inbox(self.now, tuple(messages), tuple(files), events)
 
     async def __call__(self, letter: str | None = None) -> World:
         check_letter(letter)

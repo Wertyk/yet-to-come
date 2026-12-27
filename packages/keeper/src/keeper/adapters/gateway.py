@@ -18,6 +18,8 @@ from keeper.application.errors import (
     ModelUnavailable,
     ReadFailure,
     ToolRefused,
+    current_run,
+    warn_attempt,
 )
 
 _JSON_LIMIT = 5 * 1024**2
@@ -48,9 +50,7 @@ class ContentTooLarge(ReadFailure, ToolRefused):
 
 
 class WriteRejected(DeliveryRejected):
-    def __init__(self, message: str, status: int | None) -> None:
-        super().__init__(message)
-        self.status = status
+    pass
 
 
 class _Failure(Exception):
@@ -253,6 +253,7 @@ class Gateway:
             finally:
                 _ACTIVE.reset(marker)
             if failure.retry and retries:
+                warn_attempt(current_run.get(), f"{mode} retry", ReadFailure("", failure.status, operation=operation))
                 retries -= 1
                 if failure.delay:
                     await self._sleep(failure.delay)
@@ -260,9 +261,9 @@ class Gateway:
             status = f" (HTTP {failure.status})" if failure.status is not None else ""
             message = f"{operation}{status}: {failure}"[:300]
             if mode == "model":
-                raise ModelUnavailable(message)
+                raise ModelUnavailable(message, failure.status, operation=operation)
             if mode == "read":
                 raise ReadFailure(message, failure.status, operation=operation)
             if failure.rejected:
-                raise WriteRejected(message, failure.status)
-            raise DeliveryUnknown(message)
+                raise WriteRejected(message, failure.status, operation=operation)
+            raise DeliveryUnknown(message, failure.status, operation=operation)

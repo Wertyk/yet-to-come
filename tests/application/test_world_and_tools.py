@@ -260,3 +260,23 @@ async def test_download_previews_text_and_keeps_all_bytes(desk: Desk, name: str)
     assert "More text" in reply.text
     assert "é" not in line
     assert base64.b64decode(reply.content_b64 or "") == content
+
+
+async def test_listing_tools_keep_the_inventory_and_record_a_readable_step(desk: Desk) -> None:
+    desk.seed.contents["Note"] = b"hello"
+    desk.seed.directories.add("Empty")
+    world = await desk.load()
+    for name, line in (
+        ("list_messages", "Looked through 1 letter."),
+        ("list_events", "Looked at the calendar."),
+        ("list_files", "Looked through 2 files."),
+    ):
+        _, result, _, trace = await desk.answer(world, Journal(), tool(1, name), run_id="run", ghost="past")
+        assert trace == line
+        inventory = json.loads(result.text)
+        if name == "list_messages":
+            assert inventory[0]["id"] == "m1"
+        elif name == "list_events":
+            assert inventory == []
+        else:
+            assert inventory == {"files": ["Note", "calendar.ics"], "folders": ["Empty"]}

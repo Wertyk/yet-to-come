@@ -3,6 +3,7 @@ from collections.abc import Callable
 from pydantic import TypeAdapter, ValidationError
 from ytc_contract.messages import RunId
 
+from keeper.application.errors import current_run, warn_attempt
 from keeper.application.load_world import LoadWorld, check_letter
 from keeper.application.ports import RunRepository, StartedRun
 
@@ -24,8 +25,11 @@ class StartRun:
             raise ValueError("A run id must contain only lowercase ASCII letters and digits.") from error
         await self.repository.create_run(run_id, errand)
         try:
-            world = await self.load(letter)
-        except BaseException:
+            with current_run.set(run_id):
+                world = await self.load(letter)
+        except BaseException as error:
+            if isinstance(error, Exception):
+                warn_attempt(run_id, "load world", error)
             await self.repository.finish_run(run_id, "failed")
             raise
         return StartedRun(run_id, errand, world)

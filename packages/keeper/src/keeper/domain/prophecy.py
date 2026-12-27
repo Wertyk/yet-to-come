@@ -39,6 +39,7 @@ class Outcome:
     prediction: Prediction
     came_true: bool
     seen: str
+    letters_observed: int | None = None
 
 
 def label_of(effect_id: str) -> str:
@@ -285,5 +286,5 @@ def compare(effects: tuple[Effect, ...], seen: Observation) -> tuple[Outcome, ..
         report += " " + _delivery_summary(extra, unexpected=True)
     elif seen.sent:
         report += " There were 0 unexpected letters."
-    outcomes.append(Outcome(promises[-1], not extra, report))
+    outcomes.append(Outcome(promises[-1], not extra, report, len(seen.sent)))
     return tuple(outcomes)

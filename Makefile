@@ -22,7 +22,7 @@ imports:
 	$(RUN) lint-imports --no-cache
 
 test:
-	$(RUN) pytest
+	$(RUN) pytest -n logical --dist=worksteal
 
 sync:
 	$(RUN) --exact python --version

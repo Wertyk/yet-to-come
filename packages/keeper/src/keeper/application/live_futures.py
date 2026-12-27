@@ -16,7 +16,7 @@ from ytc_contract.messages import (
 )
 
 from keeper.application.answer_ghost import AnswerGhost
-from keeper.application.errors import ModelUnavailable
+from keeper.application.errors import ModelUnavailable, warn_attempt
 from keeper.application.ports import (
     DreamRecorder,
     Event,
@@ -92,6 +92,8 @@ class LiveFutures:
         except BaseException:
             await self.repository.finish_run(run.id, "failed")
             raise
+        finally:
+            await self.events.publish(run.id, Event("run.finished"))
         return futures
 
     async def _model_answer(self, run_id: str, ghost: Ghost, call: ModelCall) -> ModelAnswer:
@@ -146,7 +148,8 @@ class LiveFutures:
                         return "failed", "The ghost used all 14 model answers."
                     try:
                         reply = await self._model_answer(run.id, ghost, request)
-                    except ModelUnavailable:
+                    except ModelUnavailable as error:
+                        warn_attempt(run.id, f"{ghost} model", error)
                         reply = await self._model_answer(run.id, ghost, request)
                     answers += 1
                     if reply.tool_calls and reply.text.strip():
@@ -179,11 +182,14 @@ class LiveFutures:
 
         try:
             status, summary = await _within_lifetime(converse(), self.sleep)
-        except ModelUnavailable:
+        except ModelUnavailable as error:
+            warn_attempt(run.id, f"{ghost} model", error)
             status, summary = "failed", "The model was unavailable on both attempts."
-        except ValidationError:
+        except ValidationError as error:
+            warn_attempt(run.id, f"{ghost} request", error)
             status, summary = "failed", "The ghost sent a request outside the protocol."
         except Exception as error:
+            warn_attempt(run.id, f"{ghost} life", error)
             status, summary = "failed", f"The life stopped with {type(error).__name__}."
 
         effects = executable(world, journal)

@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC
 from typing import Protocol
@@ -23,10 +24,10 @@ class Difference:
     only_right: tuple[Signature, ...]
 
 
-def _signatures(future: RecordedFuture) -> set[Signature]:
+def effect_signatures(future: RecordedFuture) -> Iterator[set[Signature]]:
     events = {e.uid: e for e in future.seed_events}
-    keys: set[Signature] = set()
     for effect in future.effects:
+        keys: set[Signature] = set()
         if isinstance(effect, (ReplyEmail, SendEmail)):
             keys.add((type(effect).__name__, *sorted(set(effect.to))))
         elif isinstance(effect, UpdateCalendar):
@@ -41,10 +42,11 @@ def _signatures(future: RecordedFuture) -> set[Signature]:
                 keys.add(("add_event", event.title, event.start.astimezone(UTC).isoformat()))
         else:
             keys.add((type(effect).__name__, path_key(effect.path)))
-    return keys
+        yield keys
 
 
 def difference(left: RecordedFuture, right: RecordedFuture) -> Difference:
-    a, b = _signatures(left), _signatures(right)
+    a: set[Signature] = set[Signature]().union(*effect_signatures(left))
+    b: set[Signature] = set[Signature]().union(*effect_signatures(right))
     union = a | b
     return Difference(len(a & b) / len(union) if union else 1.0, tuple(sorted(a - b)), tuple(sorted(b - a)))

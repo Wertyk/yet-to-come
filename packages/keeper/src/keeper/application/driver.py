@@ -1,5 +1,4 @@
 import asyncio
-import logging
 from collections.abc import Coroutine
 from datetime import timedelta
 from typing import Self
@@ -7,35 +6,12 @@ from typing import Self
 from ytc_contract.messages import Ghost
 
 from keeper.application.commit_future import CommitFuture
-from keeper.application.errors import FutureClosed, ReadFailure, WorldChanged
+from keeper.application.errors import FutureClosed, WorldChanged, current_run, warn_attempt
 from keeper.application.live_futures import LiveFutures
 from keeper.application.personas import persona
-from keeper.application.ports import Commit, Run, RunReader, RunRepository
+from keeper.application.ports import Commit, Event, Run, RunReader, RunRepository
 from keeper.application.start_run import StartRun
 from keeper.domain.choices import Choice
-
-_LOG = logging.getLogger(__name__)
-
-
-def _warn_attempt(run_id: str, action: str, error: BaseException) -> None:
-    seen: set[int] = set()
-    while id(error) not in seen:
-        seen.add(id(error))
-        if isinstance(error, ReadFailure):
-            _LOG.warning(
-                "Run %s %s failed: %s, operation=%s, HTTP status=%s",
-                run_id,
-                action,
-                type(error).__name__,
-                error.operation,
-                error.status,
-            )
-            return
-        cause = error.__cause__ or error.__context__
-        if cause is None:
-            break
-        error = cause
-    _LOG.warning("Run %s %s failed: %s", run_id, action, type(error).__name__)
 
 
 class Driver:
@@ -81,14 +57,15 @@ class Driver:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     def _spawn(self, run_id: str, work: Coroutine[object, object, None]) -> None:
-        task = asyncio.create_task(work)
+        with current_run.set(run_id):
+            task = asyncio.create_task(work)
         self.tasks[run_id] = task
 
         def ended(done: asyncio.Task[None]) -> None:
             if self.tasks.get(run_id) is done:
                 del self.tasks[run_id]
             if not done.cancelled() and (error := done.exception()) is not None:
-                done.get_loop().call_exception_handler({"message": "Run task failed", "exception": error})
+                warn_attempt(run_id, "finish run", error)
 
         task.add_done_callback(ended)
 
@@ -173,7 +150,7 @@ class Driver:
                         prepared.set_result(error)
                     return
                 except Exception as error:
-                    _warn_attempt(run_id, action, error)
+                    warn_attempt(run_id, action, error)
                     if prepared and not prepared.done():
                         prepared.set_result(None)
                     remaining = (deadline - clock.now()).total_seconds()
@@ -186,6 +163,7 @@ class Driver:
             else:
                 await self.repository.mark_unreadable(run_id)
         finally:
+            await self.commit.events.publish(run_id, Event("run.updated"))
             self.preflights.pop(run_id, None)
             if prepared and not prepared.done():
                 prepared.set_result(None)

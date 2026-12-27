@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from keeper.adapters.settings import connected_settings
+from keeper.adapters.sqlite import DatabaseOwned
 from keeper.application.errors import DeliveryUnknown
 from keeper.application.ports import MailboxWriter
 from keeper.bootstrap import keeper
@@ -63,6 +64,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return args
 
 
-if __name__ == "__main__":
+def main(argv: Sequence[str] | None = None) -> None:
     logging.basicConfig(level=logging.WARNING)
-    asyncio.run(run(parse_args()))
+    args = parse_args(argv)
+    try:
+        asyncio.run(run(args))
+    except DatabaseOwned:
+        guidance = (
+            "read the comparison status with GET /api/runs/{id}"
+            if args.look_again
+            else "use POST /api/runs and POST /api/runs/{id}/choose"
+        )
+        raise SystemExit(f"The keeper service owns the database, so {guidance}.") from None
+
+
+if __name__ == "__main__":
+    main()

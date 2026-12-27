@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from ytc_contract.messages import Ghost
 
-from keeper.application.errors import DeliveryRejected, DeliveryUnknown, FutureClosed, WorldChanged
+from keeper.application.errors import DeliveryRejected, DeliveryUnknown, FutureClosed, WorldChanged, warn_attempt
 from keeper.application.load_world import CALENDAR, LoadWorld
 from keeper.application.ports import (
     CalendarCodec,
@@ -85,7 +85,10 @@ class CommitFuture:
         for effect in future.executable:
             if isinstance(effect, (SendEmail, ReplyEmail)) and not self.allowed.issuperset(effect.to):
                 raise FutureClosed("Choose a future with only allowed recipients.")
-        return await self.repository.claim_commit(run_id, ghost)
+        claimed = await self.repository.claim_commit(run_id, ghost)
+        if claimed:
+            await self.events.publish(run_id, Event("commit.claimed", ghost))
+        return claimed
 
     async def prepare(self, run_id: str, *, retry_reads: bool = True) -> None:
         run = await self._run(run_id)
@@ -103,6 +106,7 @@ class CommitFuture:
                     world.calendar_source if world.calendar_source is not None else self.calendar.render(())
                 )
             await self.repository.save_baseline(run_id, baseline, calendar_source)
+            await self.events.publish(run_id, Event("commit.writing", future.ghost))
         except BaseException as error:
             if isinstance(error, WorldChanged) or not retry_reads:
                 await self.repository.release_claim(run_id)
@@ -123,6 +127,7 @@ class CommitFuture:
             except _StaleStep:
                 return (await self._run(run_id)).claimed()
             await self.repository.finish_writes(run_id)
+            await self.events.publish(run_id, Event("commit.verifying", commit.ghost))
         await self.verify(run_id)
         return (await self._run(run_id)).claimed()
 
@@ -169,9 +174,11 @@ class CommitFuture:
         await self._record(run_id, ghost, step, previous)
         try:
             await write()
-        except DeliveryUnknown:
+        except DeliveryUnknown as error:
+            warn_attempt(run_id, "write step", error)
             return step
-        except DeliveryRejected:
+        except DeliveryRejected as error:
+            warn_attempt(run_id, "write step", error)
             return replace(step, status="rejected")
         return replace(step, status="done")
 

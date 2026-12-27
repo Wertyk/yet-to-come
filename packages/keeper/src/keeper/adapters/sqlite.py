@@ -120,6 +120,10 @@ def _commit(data: str, run_id: str) -> Commit:
         raise ValueError(f"Invalid commit stored for run {run_id}.") from None
 
 
+class DatabaseOwned(Busy):
+    pass
+
+
 class RunRepository:
     def __init__(self, path: str | Path, clock: Clock, daily_runs: int = 40, daily_choices: int = 10) -> None:
         self._path = path
@@ -158,7 +162,7 @@ class RunRepository:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             lock.close()
-            raise Busy("Another keeper already owns this database.") from None
+            raise DatabaseOwned("Another keeper already owns this database.") from None
         self._owner = lock
 
     async def _connection(self) -> aiosqlite.Connection:

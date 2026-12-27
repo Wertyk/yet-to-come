@@ -25,6 +25,9 @@ from keeper.adapters.ics import CalendarCodec
 from keeper.adapters.seed import Seed, save_private
 from keeper.adapters.settings import STATE, Settings, configuration, connected_settings, connector_url, connectors
 from keeper.adapters.sqlite import RunRepository
+from keeper.adapters.web.app import create_app
+from keeper.adapters.web.events import Events
+from keeper.adapters.web.views import Views
 from keeper.application import ports
 from keeper.application.answer_ghost import AnswerGhost
 from keeper.application.commit_future import CommitFuture
@@ -52,6 +55,7 @@ async def keeper(
     *,
     events: ports.EventSink | None = None,
     model: ports.LanguageModel | None = None,
+    fleet: ports.GhostFleet | None = None,
     recover: bool = True,
 ) -> AsyncGenerator[Driver]:
     async with AsyncExitStack() as stack:
@@ -141,7 +145,7 @@ async def keeper(
                         await proc.wait()
 
         client = await stack.enter_async_context(httpx.AsyncClient(trust_env=False))
-        fleet = GhostFleet(client, settings.urls, stop)
+        fleet = fleet or GhostFleet(client, settings.urls, stop)
         calendar = CalendarCodec(zone)
         load = LoadWorld(mail, files, calendar, settings.owner_address, now)
         sink = events or SilentSink()
@@ -245,25 +249,26 @@ async def configure() -> bool:
         await gateway.aclose()
 
 
-def service_app(settings: Settings) -> FastAPI:
+def service_app(
+    settings: Settings, *, fleet: ports.GhostFleet | None = None, model: ports.LanguageModel | None = None
+) -> FastAPI:
+    events = Events()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        # Until the web UI accepts errands, the operator CLI owns the database between health checks.
-        async with keeper(settings) as driver:
-            await asyncio.gather(*driver.tasks.values())
-        yield
+        async with keeper(settings, events=events, fleet=fleet, model=model) as driver:
+            app.state.driver = driver
+            yield
 
-    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-
-    @app.get("/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok"}
-
-    return app
+    rehearsal = ""
+    if settings.world == "demo":
+        rehearsal = "Scripted local rehearsal." if fleet is not None else "Local rehearsal."
+        rehearsal += " Letters and files live in the demo household."
+    return create_app(events, Views(settings.addresses, settings.code_url, settings.limits_url, rehearsal), lifespan)
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     settings_path = STATE / "settings.json"
     settings = connected_settings(settings_path) if settings_path.is_file() else Settings()
-    uvicorn.run(service_app(settings), host="0.0.0.0", port=8080, workers=1)  # noqa: S104
+    uvicorn.run(service_app(settings), host="0.0.0.0", port=8080, workers=1, server_header=False, access_log=False)  # noqa: S104

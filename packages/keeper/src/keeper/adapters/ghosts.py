@@ -6,6 +6,8 @@ import httpx
 from pydantic import TypeAdapter
 from ytc_contract.messages import Brief, Ghost, GhostRequest, KeeperReply, WireModel
 
+from keeper.application.errors import current_run, warn_attempt
+
 _REQUEST = TypeAdapter(GhostRequest)
 # A full transcript plus its tool schemas, default fields and JSON envelope.
 _PACKET_LIMIT = 2 * 1024 * 1024
@@ -71,9 +73,10 @@ class GhostFleet:
                     if method == "POST" or response.status_code == 204:
                         return None
                     return await _packet(response)
-            except httpx.TransportError:
+            except httpx.TransportError as error:
                 if not retry:
                     raise
+                warn_attempt(current_run.get(), f"ghost {method} retry", error)
                 retry = False
 
     async def begin(self, ghost: Ghost, brief: Brief) -> None:

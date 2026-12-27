@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="An agent that shows you three finished futures instead of asking &quot;Approve?&quot;">
+  <meta property="og:title" content="Yet to Come">
+  <meta property="og:description" content="An agent that shows you three finished futures instead of asking &quot;Approve?&quot;">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <title>Yet to Come</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <svg class="brickwork" aria-hidden="true" width="100%" height="100%">
+    <defs>
+      <pattern id="bond" width="128" height="56" patternUnits="userSpaceOnUse">
+        <path d="M0 1H128 M0 29H128 M34 1V29 M98 29V57" fill="none" stroke="#632724" stroke-width="2"/>
+      </pattern>
+      <symbol id="spirit" viewBox="0 0 64 66">
+        <path fill="currentColor" d="M10 58c8-11 0-19 4-36C18-1 48 1 50 24c1 9-2 17 7 28-8 0-11-3-15-6 2 7 0 11-2 15-2-5-7-10-12-11-6 7-11 8-18 8Z"/>
+        <path fill="#16382f" d="M24 24q3-4 4 0v5q-2 4-4 0Zm12-1q3-4 4 0v5q-2 4-4 0Z"/>
+      </symbol>
+      <symbol id="writing-table" viewBox="0 0 240 110">
+        <path d="M37 74h166v6H37zm12 6h7l-4 23h-4zm133 0h8l4 23h-4z" fill="#16382f"/>
+        <path d="m88 72 25-8 26 3-24 6z" fill="#f7f4ee" stroke="#16382f" stroke-width="1.5"/>
+      </symbol>
+      <symbol id="candle" viewBox="0 0 44 58">
+        <path d="M18 45h8l2-30h-9z" fill="#f7f4ee" stroke="#16382f" stroke-width="2"/>
+        <path d="M23 15C13 12 23 4 25 0c-1 6 6 10-2 15Z" fill="#7a2b27"/>
+        <path d="M9 43h28l-5 7H17l-2 4h19v3H9v-3h6l1-4Z" fill="#16382f"/>
+      </symbol>
+      <symbol id="envelopes" viewBox="0 0 54 48">
+        <path d="m3 32 41-4 2 8-42 6zm2-6 39-7 2 10-40 7z" fill="#16382f"/>
+        <path d="m6 11 38-7 4 22-38 7z" fill="#f7f4ee" stroke="#16382f" stroke-width="2"/>
+        <path d="m6 11 23 9L44 4" fill="none" stroke="#16382f" stroke-width="2"/>
+      </symbol>
+      <symbol id="almanac" viewBox="0 0 55 56">
+        <path d="M9 6h34l9 44H1z" fill="#16382f"/>
+        <path d="M11 12h28l-6 33H5z" fill="#f7f4ee"/>
+        <path d="M18 21h14m-15 6h14m-15 6h9" fill="none" stroke="#16382f" stroke-width="2"/>
+      </symbol>
+    </defs>
+    <rect width="100%" height="100%" fill="url(#bond)"/>
+  </svg>
+  <header>
+    <div class="eave" aria-hidden="true"></div>
+    <div class="sign"><h1>Yet to Come</h1></div>
+    <p class="intro">Give your agent an errand. Three ghosts live it to the end. You choose which future happens.</p>
+  </header>
+  <main>
+    <section class="desk" aria-labelledby="errand-label">
+      <div class="premise">
+        <p id="identity">You are Noa Berg. It is Monday, 28 December 2026, nine in the morning.</p>
+        <button class="link" id="inbox">Look into the inbox</button>
+      </div>
+      <form id="commission">
+        <label id="errand-label" for="errand">What should get done?</label>
+        <div class="entry">
+          <input id="errand" name="errand" maxlength="300" required dir="auto" autocomplete="off">
+          <button class="action" id="start">Show me three futures</button>
+        </div>
+        <div class="suggestions" aria-label="Suggested errands">
+          <button type="button">Sort out dinner on the 30th.</button>
+          <button type="button">Send Sam the December hours he asked for.</button>
+          <button type="button">Get me ready for New Year's Eve.</button>
+        </div>
+      </form>
+      <div class="queue"><p role="status" id="message"></p><button id="stop" hidden>Stop waiting</button></div>
+      <noscript>Turn on JavaScript to give the ghosts an errand and choose a future.</noscript>
+    </section>
+    <section class="windows" aria-label="Three futures">
+      <article class="window past" id="past" aria-labelledby="past-name">
+        <div class="frame-top">
+          <div class="glass">
+            <div class="fanlight" aria-hidden="true"><svg viewBox="0 0 240 72">
+              <path class="muntin" d="M120 85 36 5M120 85V0m0 85 84-80"/>
+              <path class="medallion" d="M87 72a33 33 0 1 1 66 0Z"/>
+              <use href="#spirit" x="100" y="37" width="40" height="36"/>
+            </svg></div>
+            <div class="pane">
+              <div class="resident-room">
+                <h2 tabindex="-1" id="past-name">Past</h2><p class="character">does what you used to do</p>
+                <svg class="room" viewBox="0 0 240 110" aria-hidden="true">
+                  <use href="#spirit" class="resident" x="85" y="0" width="72" height="73"/>
+                  <use href="#candle" x="48" y="27" width="39" height="47"/>
+                  <use href="#writing-table" width="240" height="110"/>
+                </svg>
+              </div>
+              <div class="result" hidden><h3>In this future</h3><p class="summary" dir="auto"></p></div>
+              <div class="flags"></div>
+              <button class="choose action" hidden>Let this one happen</button>
+            </div>
+          </div>
+        </div>
+        <div class="frame-tail">
+          <div class="glass">
+            <div class="tail">
+              <div class="consequences" hidden><h3>What happens</h3><div class="slips"></div></div>
+              <details class="history" hidden><summary>Steps</summary><div class="log"></div></details>
+              <p class="activity" aria-live="polite"></p>
+            </div>
+          </div>
+        </div>
+      </article>
+      <article class="window present" id="present" aria-labelledby="present-name">
+        <div class="frame-top">
+          <div class="glass">
+            <div class="fanlight" aria-hidden="true"><svg viewBox="0 0 240 72">
+              <path class="muntin" d="M120 85 36 5M120 85V0m0 85 84-80"/>
+              <path class="medallion" d="M87 72a33 33 0 1 1 66 0Z"/>
+              <use href="#spirit" x="100" y="37" width="40" height="36"/>
+            </svg></div>
+            <div class="pane">
+              <div class="resident-room">
+                <h2 tabindex="-1" id="present-name">Present</h2><p class="character">does exactly what you said</p>
+                <svg class="room" viewBox="0 0 240 110" aria-hidden="true">
+                  <use href="#spirit" class="resident" x="85" y="0" width="72" height="73"/>
+                  <use href="#envelopes" x="48" y="27" width="39" height="47"/>
+                  <use href="#writing-table" width="240" height="110"/>
+                </svg>
+              </div>
+              <div class="result" hidden><h3>In this future</h3><p class="summary" dir="auto"></p></div>
+              <div class="flags"></div>
+              <button class="choose action" hidden>Let this one happen</button>
+            </div>
+          </div>
+        </div>
+        <div class="frame-tail">
+          <div class="glass">
+            <div class="tail">
+              <div class="consequences" hidden><h3>What happens</h3><div class="slips"></div></div>
+              <details class="history" hidden><summary>Steps</summary><div class="log"></div></details>
+              <p class="activity" aria-live="polite"></p>
+            </div>
+          </div>
+        </div>
+      </article>
+      <article class="window future" id="future" aria-labelledby="future-name">
+        <div class="frame-top">
+          <div class="glass">
+            <div class="fanlight" aria-hidden="true"><svg viewBox="0 0 240 72">
+              <path class="muntin" d="M120 85 36 5M120 85V0m0 85 84-80"/>
+              <path class="medallion" d="M87 72a33 33 0 1 1 66 0Z"/>
+              <use href="#spirit" x="100" y="37" width="40" height="36"/>
+            </svg></div>
+            <div class="pane">
+              <div class="resident-room">
+                <h2 tabindex="-1" id="future-name">Yet to Come</h2><p class="character">finishes everything it touches</p>
+                <svg class="room" viewBox="0 0 240 110" aria-hidden="true">
+                  <use href="#spirit" class="resident" x="85" y="0" width="72" height="73"/>
+                  <use href="#almanac" x="48" y="27" width="39" height="47"/>
+                  <use href="#writing-table" width="240" height="110"/>
+                </svg>
+              </div>
+              <div class="result" hidden><h3>In this future</h3><p class="summary" dir="auto"></p></div>
+              <div class="flags"></div>
+              <button class="choose action" hidden>Let this one happen</button>
+            </div>
+          </div>
+        </div>
+        <div class="frame-tail">
+          <div class="glass">
+            <div class="tail">
+              <div class="consequences" hidden><h3>What happens</h3><div class="slips"></div></div>
+              <details class="history" hidden><summary>Steps</summary><div class="log"></div></details>
+              <p class="activity" aria-live="polite"></p>
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+    <div class="shared-flags" hidden></div>
+    <div class="stoop">
+      <div class="doorway"><div class="door"><div class="slot"></div></div></div>
+    </div>
+    <p class="plate" role="status">0 letters left the building</p>
+  </main>
+  <footer>
+    <details><summary>Why three computers?</summary>
+      <p>Each ghost lives on its own Fly.io Sprite with the internet closed. It may run any command there.
+        It can only ask the keeper for help. Nothing is written to your world before you choose.</p>
+    </details>
+    <nav aria-label="Project"><a id="code" hidden>Code</a><a id="limits" hidden>Known limits</a></nav>
+  </footer>
+  <dialog aria-labelledby="household"><div class="dialog-head"><h2 id="household">The inbox</h2><button id="close">Close</button></div>
+    <p id="world-note">An invented person with real inboxes and a real Box folder.</p>
+    <div id="world"></div>
+  </dialog>
+</body>
+</html>

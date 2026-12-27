@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     database: str = Field(default_factory=lambda data: "demo.sqlite" if data["world"] == "demo" else "keeper.sqlite")
     daily_runs: int = Field(default=40, gt=0)
     daily_choices: int = Field(default=10, gt=0)
+    code_url: str = ""
+    limits_url: str = ""
     learn_from_choices: bool = False
 
     @property

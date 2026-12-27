@@ -18,10 +18,15 @@ async def test_health_after_startup_recovery(tmp_path: Path) -> None:
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
             assert (await client.get("/health")).status_code == 200
-        async with RunRepository(settings.database, Clock()) as repo:
-            run = await repo.get_run("interrupted")
-            assert run
-            assert run.status == "failed"
+        from keeper.adapters.sqlite import DatabaseOwned
+
+        with pytest.raises(DatabaseOwned):
+            async with RunRepository(settings.database, Clock()):
+                pass
+    async with RunRepository(settings.database, Clock()) as repo:
+        run = await repo.get_run("interrupted")
+        assert run
+        assert run.status == "failed"
 
 
 @pytest.fixture
@@ -135,3 +140,66 @@ async def test_operator_look_again_compares_without_replaying_writes(
         assert commit.steps[0].attempts == 0
         assert commit.outcomes
         assert not commit.outcomes[0].came_true
+
+
+def test_operator_directs_errands_to_the_running_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from keeper.adapters.sqlite import RunRepository
+    from keeper.bootstrap import Clock
+
+    from scripts import run_once
+
+    settings = Settings(database=str(tmp_path / "demo.sqlite"))
+    monkeypatch.setattr(run_once, "connected_settings", lambda: settings)
+
+    async def try_operator() -> None:
+        async with RunRepository(settings.database, Clock()):
+            with pytest.raises(SystemExit, match="The keeper service owns the database, so use POST /api/runs"):
+                await asyncio.to_thread(run_once.main, ["Read the letter."])
+
+    asyncio.run(try_operator())
+
+
+async def test_health_and_run_page_while_comparison_is_still_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from keeper.adapters.sqlite import RunRepository
+    from keeper.application.ports import Baseline
+    from keeper.application.verify_prophecy import VerifyProphecy
+    from keeper.bootstrap import Clock
+    from keeper.domain.prophecy import Outcome
+
+    from tests.application.fakes import Desk
+
+    settings = Settings(database=str(tmp_path / "demo.sqlite"))
+    run = await Desk().dream()
+    async with RunRepository(settings.database, Clock()) as repo:
+        await repo.create_run(run.id, run.errand)
+        await repo.save_future(run.id, run.future("past"))
+        await repo.finish_run(run.id, "ready")
+        await repo.claim_commit(run.id, "past")
+        await repo.save_baseline(run.id, Baseline(None, frozenset()))
+        await repo.finish_writes(run.id)
+
+    reading, resume = asyncio.Event(), asyncio.Event()
+    verify = VerifyProphecy.__call__
+
+    async def hold(self: VerifyProphecy, run_id: str) -> tuple[Outcome, ...]:
+        reading.set()
+        await resume.wait()
+        return await verify(self, run_id)
+
+    monkeypatch.setattr(VerifyProphecy, "__call__", hold)
+    app = service_app(settings)
+    async with asyncio.timeout(3), app.router.lifespan_context(app):
+        await reading.wait()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
+            assert (await client.get("/health")).status_code == 200
+            assert (await client.get("/r/" + run.id)).status_code == 200
+            state = (await client.get("/api/runs/" + run.id)).json()
+            assert state["commit"]["phase"] == "verifying"
+        resume.set()
+        assert (await app.state.driver.wait(run.id)).claimed().phase == "verified"

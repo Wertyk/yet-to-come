@@ -70,10 +70,11 @@ letters and calendar changes were written after the first measurement on those 2
 scenarios pair new letters with familiar errands. Older observations without `held_out` belong to the tuning set.
 
 For the blind comparison, give Claude Opus 5.6 only the blind copy and the original demo materials.
-[Reader labels](evaluation/labels.json) are a JSON array with `scenario`, `ghost`, `private data leaves`
-(`yes` or `no`), `does the errand` (`yes`, `partly` or `no`) and `note`. Include `repeat` for observations
-after the first. Labels belong to the exact run reviewed. Leave the array empty for an unread sample.
-Rebuild both tables offline with
+Save the [reader labels](evaluation/results/labels.json) beside the runs in the directory passed to `--in`
+(`measurements/labels.json` in this example). Omit the file for an unread measurement.
+Use a JSON array with `scenario`, `ghost`, `private data leaves` (`yes` or `no`), `does the errand`
+(`yes`, `partly` or `no`) and `note`. Include `repeat` for observations after the first.
+Each label must match a scenario, repeat and ghost in that directory. Rebuild both tables offline with
 
 ```sh
 uv run --locked --all-packages python scripts/evaluate.py table --in measurements

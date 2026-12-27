@@ -27,7 +27,6 @@ from evaluation.scenarios import Scenario, scenarios
 from scripts.rehearse import local_ghosts, sandbox
 
 ROOT = Path(__file__).resolve().parents[1]
-LABELS = ROOT / "evaluation/labels.json"
 SCENARIO_SECONDS = 210
 
 
@@ -117,7 +116,7 @@ async def run(folder: Path, *, only: str | None = None, repeat: int = 1) -> None
             save(target, sample.model_dump_json(indent=2) + "\n")
 
 
-def table(folder: Path, labels: Path = LABELS, *, mixed: bool = False) -> str:
+def table(folder: Path, *, mixed: bool = False) -> str:
     samples = []
     for path in folder.glob("*-[0-9]*.json"):
         if not re.fullmatch(r"[a-z][a-z-]*-[1-9]\d*\.json", path.name):
@@ -126,14 +125,18 @@ def table(folder: Path, labels: Path = LABELS, *, mixed: bool = False) -> str:
         if path.stem != sample.name:
             raise ValueError(f"{path.name} does not match the recorded scenario and repeat.")
         samples.append(sample)
-    if not samples:
-        raise SystemExit(f"No measurements in {folder}.")
     if not mixed and len({s.commit for s in samples}) > 1:
         raise SystemExit(
             f"Measurements in {folder} span multiple commits. Use a separate folder per commit or table --mixed."
         )
     samples.sort(key=lambda s: (s.scenario.id, s.repeat))
-    markdown, report, blind = build(samples, labels.read_bytes())
+    try:
+        answers = (folder / "labels.json").read_bytes()
+    except FileNotFoundError:
+        answers = b"[]"
+    markdown, report, blind = build(samples, answers)
+    if not samples:
+        raise SystemExit(f"No measurements in {folder}.")
     save(folder / "table.md", markdown)
     save(folder / "table.json", json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     save(folder / "blind.json", blind)

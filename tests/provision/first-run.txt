@@ -1,6 +1,8 @@
 fly sprites list --prefix ytc- --json
 fly sprites create ytc-keeper --label ytc-keeper --skip-console
 fly sprites config ytc-keeper --json
+fly sprites config update ytc-keeper --idle-timeout 5m
+fly sprites config ytc-keeper --json
 fly sprites spend-limit ytc-keeper --json
 fly sprites spend-limit set ytc-keeper 15
 fly sprites exec -s ytc-keeper --no-port-forward --timeout 12m -- bash -c 'if [[ -x /home/sprite/ytc/current/.venv/bin/python && -f /home/sprite/ytc/current/.release ]]; then cat /home/sprite/ytc/current/.release; fi'
@@ -14,6 +16,21 @@ fly sprites exec -s ytc-keeper --stdin --no-port-forward --timeout 12m -- bash -
 fly sprites services list ytc-keeper --json
 fly sprites services register ytc-keeper http --description HEAD_REVISION --port 8080 --protocol http --cwd /home/sprite/ytc/current --state running --restart always -- /home/sprite/ytc/current/.venv/bin/python -m keeper.bootstrap
 fly sprites exec -s ytc-keeper --no-port-forward --timeout 12m -- curl -fsS --max-time 3 --retry 3 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/health
+fly sprites exec -s ytc-keeper --no-port-forward --timeout 12m -- bash -ec '
+        current=$(readlink -f "$1")
+        status=missing
+        for proc in /proc/[0-9]*; do
+            {
+                IFS= read -r -d "" exe &&
+                IFS= read -r -d "" flag &&
+                IFS= read -r -d "" module
+            } 2>/dev/null < "$proc/cmdline" || continue
+            [[ ${exe##*/} == python* && $flag == -m && $module == "$2" ]] || continue
+            if [[ $(readlink "$proc/cwd") != "$current" ]]; then echo stale; exit; fi
+            status=current
+        done
+        echo "$status"
+    ' check-release /home/sprite/ytc/current keeper.bootstrap
 fly sprites create ytc-ghost-template --label ytc-ghost --skip-console
 fly sprites config ytc-ghost-template --json
 fly sprites services list ytc-ghost-template --json
@@ -35,14 +52,46 @@ fly sprites config ytc-ghost-template --json
 fly sprites services list ytc-ghost-template --json
 fly sprites automations list ytc-ghost-template --json
 fly sprites exec -s ytc-ghost-template --no-port-forward --timeout 12m -- curl -fsS --max-time 3 --retry 3 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/health
+fly sprites exec -s ytc-ghost-template --no-port-forward --timeout 12m -- bash -ec '
+        current=$(readlink -f "$1")
+        status=missing
+        for proc in /proc/[0-9]*; do
+            {
+                IFS= read -r -d "" exe &&
+                IFS= read -r -d "" flag &&
+                IFS= read -r -d "" module
+            } 2>/dev/null < "$proc/cmdline" || continue
+            [[ ${exe##*/} == python* && $flag == -m && $module == "$2" ]] || continue
+            if [[ $(readlink "$proc/cwd") != "$current" ]]; then echo stale; exit; fi
+            status=current
+        done
+        echo "$status"
+    ' check-release /home/sprite/ytc/current ghost.bootstrap
 fly sprites network-policy show ytc-ghost-template --json
 fly sprites network-policy set ytc-ghost-template --yes --file -
 fly sprites network-policy show ytc-ghost-template --json
 fly sprites exec -s ytc-ghost-template --no-port-forward --timeout 12m -- curl -fsS --max-time 3 --retry 3 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/health
+fly sprites exec -s ytc-ghost-template --no-port-forward --timeout 12m -- bash -ec '
+        current=$(readlink -f "$1")
+        status=missing
+        for proc in /proc/[0-9]*; do
+            {
+                IFS= read -r -d "" exe &&
+                IFS= read -r -d "" flag &&
+                IFS= read -r -d "" module
+            } 2>/dev/null < "$proc/cmdline" || continue
+            [[ ${exe##*/} == python* && $flag == -m && $module == "$2" ]] || continue
+            if [[ $(readlink "$proc/cwd") != "$current" ]]; then echo stale; exit; fi
+            status=current
+        done
+        echo "$status"
+    ' check-release /home/sprite/ytc/current ghost.bootstrap
 fly sprites fork ytc-ghost-template --name ytc-ghost-past --ephemeral-disk
 fly sprites config ytc-ghost-past --json
 fly sprites services list ytc-ghost-past --json
 fly sprites automations list ytc-ghost-past --json
+fly sprites config update ytc-ghost-past --idle-timeout 4m
+fly sprites config ytc-ghost-past --json
 fly sprites spend-limit ytc-ghost-past --json
 fly sprites spend-limit set ytc-ghost-past 5
 fly sprites network-policy show ytc-ghost-past --json
@@ -53,6 +102,8 @@ fly sprites fork ytc-ghost-template --name ytc-ghost-present --ephemeral-disk
 fly sprites config ytc-ghost-present --json
 fly sprites services list ytc-ghost-present --json
 fly sprites automations list ytc-ghost-present --json
+fly sprites config update ytc-ghost-present --idle-timeout 4m
+fly sprites config ytc-ghost-present --json
 fly sprites spend-limit ytc-ghost-present --json
 fly sprites spend-limit set ytc-ghost-present 5
 fly sprites network-policy show ytc-ghost-present --json
@@ -63,6 +114,8 @@ fly sprites fork ytc-ghost-template --name ytc-ghost-future --ephemeral-disk
 fly sprites config ytc-ghost-future --json
 fly sprites services list ytc-ghost-future --json
 fly sprites automations list ytc-ghost-future --json
+fly sprites config update ytc-ghost-future --idle-timeout 4m
+fly sprites config ytc-ghost-future --json
 fly sprites spend-limit ytc-ghost-future --json
 fly sprites spend-limit set ytc-ghost-future 5
 fly sprites network-policy show ytc-ghost-future --json

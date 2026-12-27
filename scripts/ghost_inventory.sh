@@ -17,11 +17,12 @@ foreign_names() {
 open_endpoints() {
     jq -nr --argjson c "$1" --argjson s "$2" '
         def names_ok: all(keys[]; length > 0 and (test("[[:cntrl:]]") | not));
-        if ($c.url_auth | type) != "string" or ($c.service_url_auth | type) != "object"
-           or ($s.services | type) != "object" or ($c.service_url_auth | names_ok | not)
+        ($c | if has("service_url_auth") then .service_url_auth else {} end) as $own |
+        if ($c.url_auth | type) != "string" or ($own | type) != "object"
+           or ($s.services | type) != "object" or ($own | names_ok | not)
            or ($s.services | names_ok | not) then error("Invalid service access inventory") else
         ([if $c.url_auth != "sprite" then "http" else empty end]
-          + [$c.service_url_auth | to_entries[] | select(.value != "sprite") | .key]
+          + [$own | to_entries[] | select(.value != "sprite") | .key]
           + [$s.services | to_entries[] | select(.value.exposure != "authenticated") | .key])
-        | unique[] end'
+        | unique[] end' || return 1
 }

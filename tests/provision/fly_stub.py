@@ -35,6 +35,30 @@ def opt(flag: str) -> str:
     return args[args.index(flag) + 1]
 
 
+def check_release(node: dict[str, Any], tail: list[str]) -> int:
+    """Run the actual probe against a fake /proc, including the shell that asks."""
+    import subprocess
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    assert opt("-s") in {"ytc-keeper", "ytc-ghost-template"}
+    assert node["healthy"]
+    assert tail[4] == "/home/sprite/ytc/current"
+    name = "http" if opt("-s") == "ytc-keeper" else "ghost"
+    service = node["services"][name]["process"]["argv"]
+    with TemporaryDirectory(dir=STORE) as directory:
+        root = Path(directory).resolve()
+        (root / "current").symlink_to(root / node["rev"])
+        for pid, argv, rev in [("1", tail, node["rev"]), ("2", service, node["running_rev"])]:
+            (root / rev).mkdir(exist_ok=True)
+            proc = root / pid
+            proc.mkdir()
+            (proc / "cmdline").write_bytes(("\0".join(argv) + "\0").encode())
+            (proc / "cwd").symlink_to(root / rev)
+        command = ["/bin/bash", tail[1], tail[2].replace("/proc/", "./"), tail[3], "current", tail[5]]
+        return subprocess.run(command, cwd=root, check=False).returncode  # noqa: S603
+
+
 result: object = {}
 if cmd == "list":
     result = {"sprites": [{"name": n, "labels": v["labels"]} for n, v in nodes.items()]}
@@ -54,6 +78,7 @@ elif cmd == "destroy":
 elif cmd == "fork":
     assert nodes[args[2]]["rules"] == [{"domain": "*", "action": "deny"}]
     assert nodes[args[2]]["healthy"]
+    assert nodes[args[2]]["running_rev"] == nodes[args[2]]["rev"]
     assert opt("--name") not in nodes
     nodes[opt("--name")] = deepcopy(nodes[args[2]])
     nodes[opt("--name")]["ephemeral"] = True
@@ -61,14 +86,18 @@ elif cmd == "config":
     if args[2] == "update":
         if "--label" in args:
             nodes[args[3]]["labels"] = [opt("--label")]
+        elif "--idle-timeout" in args:
+            timeout = opt("--idle-timeout")
+            assert timeout.endswith("m")
+            if not nodes[args[3]].get("stuck_timeout"):
+                nodes[args[3]]["idle_timeout_ms"] = int(timeout[:-1]) * 60_000
         else:
             if "--url-auth" in args:
                 nodes[args[3]]["auth"] = opt("--url-auth")
-            service_access = nodes[args[3]].setdefault("service_url_auth", {})
             for i, flag in enumerate(args):
                 if flag == "--private-service":
                     name = args[i + 1]
-                    service_access[name] = "sprite"
+                    nodes[args[3]].setdefault("service_url_auth", {})[name] = "sprite"
                     if name in nodes[args[3]]["services"] and not nodes[args[3]].get("stuck"):
                         nodes[args[3]]["services"][name]["exposure"] = "authenticated"
             if "--url-auth" in args and "http" in nodes[args[3]]["services"]:
@@ -76,11 +105,14 @@ elif cmd == "config":
                     "authenticated" if opt("--url-auth") == "sprite" else "public"
                 )
     else:
-        result = {
-            "url_auth": nodes[args[2]].get("auth", "sprite"),
-            "service_url_auth": nodes[args[2]].get("service_url_auth", {}),
-            "resources": {"ephemeral_disk": nodes[args[2]].get("ephemeral", False)},
-        }
+        node = nodes[args[2]]
+        resources = {"ephemeral_disk": node.get("ephemeral", False)}
+        if "idle_timeout_ms" in node:
+            resources["idle_timeout_ms"] = node["idle_timeout_ms"]
+        result = {"url_auth": node.get("auth", "sprite"), "resources": resources}
+        defaults = {name: "sprite" for name in node["services"] if name != "http"}
+        if defaults:
+            result["service_url_auth"] = node.get("service_url_auth", defaults)
 elif cmd == "spend-limit":
     if args[2] == "set":
         nodes[args[3]]["limit"] = round(float(args[4]) * 100)
@@ -111,6 +143,8 @@ elif cmd == "exec":
             sys.exit(1)
         assert node["services"]
         node["healthy"] = True
+    elif "check-release" in tail:
+        sys.exit(check_release(node, tail))
     else:
         assert "install_release.sh --world" in tail[-1]
         if node.get("fail_world"):
@@ -133,11 +167,20 @@ elif cmd == "services":
         assert args[4] != "http" or "process" in node["services"]["http"]
         assert args[5:] == ["--yes"]
         del node["services"][args[4]]
+    elif args[2] == "restart":
+        assert args[4] in node["services"]
+        node["healthy"] = False
+        if not node.get("stuck_process"):
+            node["running_rev"] = node["rev"]
     else:
         assert args[2] == "register"
+        argv = args[args.index("--") + 1 :]
+        if node["services"].get(args[4], {}).get("process", {}).get("argv") != argv:
+            node["running_rev"] = node["rev"]
+            node["healthy"] = False
         node["services"][args[4]] = {
             "process": {
-                "argv": args[args.index("--") + 1 :],
+                "argv": argv,
                 "cwd": opt("--cwd"),
                 "env": dict([opt("--env").split("=")]) if "--env" in args else {},
             },

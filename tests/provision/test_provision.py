@@ -101,9 +101,71 @@ def test_first_install_and_repeat_are_idempotent(first_run: tuple[Calls, bytes],
     assert [cmd[cmd.index("--name") + 1] for cmd in first if cmd[1] == "fork"] == GHOSTS
     seal = next(i for i, cmd in enumerate(first) if cmd[1:3] == ["network-policy", "set"])
     assert all(i > seal and "--ephemeral-disk" in cmd for i, cmd in enumerate(first) if cmd[1] == "fork")
+    assert not any(cmd[1:3] == ["services", "restart"] for cmd in first)
     second = provision()
     assert not changes(second)
     assert all("unrelated" not in repr(cmd) for cmd in first + second)
+
+
+def test_sets_idle_timeouts_on_keeper_and_forks(provision: Provision) -> None:
+    nodes = provision.read()["sprites"]
+    assert nodes[KEEPER]["idle_timeout_ms"] == 300_000
+    assert all(nodes[node]["idle_timeout_ms"] == 240_000 for node in GHOSTS)
+    assert "idle_timeout_ms" not in nodes[TEMPLATE]
+
+
+@pytest.mark.parametrize(("node", "minutes"), [(KEEPER, 5), (GHOSTS[1], 4)])
+def test_repairs_only_the_incorrect_idle_timeout(provision: Provision, node: str, minutes: int) -> None:
+    state = provision.read()
+    state["sprites"][node]["idle_timeout_ms"] = 30_000
+    provision.write(state)
+
+    assert changes(provision()) == [["sprites", "config", "update", node, "--idle-timeout", f"{minutes}m"]]
+    assert f"Set {node} idle timeout to {minutes}m" in provision.stderr
+    assert provision.read()["sprites"][node]["idle_timeout_ms"] == minutes * 60_000
+
+
+def test_idle_timeout_update_must_persist(provision: Provision) -> None:
+    state = provision.read()
+    state["sprites"][GHOSTS[0]].update(idle_timeout_ms=30_000, stuck_timeout=True)
+    provision.write(state)
+
+    provision(error=f"Failed to set {GHOSTS[0]} idle timeout to 4m.")
+
+
+def test_changed_release_restarts_keeper_once(provision: Provision) -> None:
+    state = provision.read()
+    keeper = state["sprites"][KEEPER]
+    keeper.update(rev="older", running_rev="older")
+    keeper["services"]["http"]["description"] = "older"
+    provision.write(state)
+
+    calls = provision()
+    assert [cmd[3:] for cmd in calls if cmd[1:3] == ["services", "restart"]] == [[KEEPER, "http"]]
+    assert provision.read()["sprites"][KEEPER]["running_rev"] == "HEAD_REVISION"
+    assert not changes(provision())
+
+
+@pytest.mark.parametrize(("node", "name"), [(KEEPER, "http"), (TEMPLATE, "ghost")])
+def test_restarts_stale_process_with_current_description(provision: Provision, node: str, name: str) -> None:
+    state = provision.read()
+    state["sprites"][node]["running_rev"] = "older"
+    provision.write(state)
+
+    assert changes(provision()) == [["sprites", "services", "restart", node, name]]
+    assert f"Restart {node} service {name} (it still runs the previous release)" in provision.stderr
+    sprite = provision.read()["sprites"][node]
+    assert sprite["running_rev"] == sprite["rev"]
+
+
+def test_stale_process_after_restart_stops_provisioning(provision: Provision) -> None:
+    state = provision.read()
+    state["sprites"][KEEPER].update(running_rev="older", stuck_process=True)
+    provision.write(state)
+
+    calls = provision(error=f"{KEEPER} service http still does not run the current release after restart.")
+    assert changes(calls) == [["sprites", "services", "restart", KEEPER, "http"]]
+    assert sum(cmd[-1].endswith("/health") for cmd in calls) == 2
 
 
 def test_rebuild_destroys_only_the_named_forks_and_template(provision: Provision) -> None:
@@ -172,6 +234,16 @@ def test_restores_private_ghost_urls(provision: Provision) -> None:
     assert nodes[GHOSTS[1]]["rules"] == DENY
     for node in GHOSTS[:2]:
         assert nodes[node]["auth"] == nodes[node].get("service_url_auth", {}).get("ghost", "sprite") == "sprite"
+
+
+@pytest.mark.parametrize("overrides", [None, [], "sprite"])
+def test_rejects_non_object_service_url_auth(provision: Provision, overrides: object) -> None:
+    state = provision.read()
+    state["sprites"][GHOSTS[0]]["service_url_auth"] = overrides
+    provision.write(state)
+
+    calls = provision(error="Invalid service access inventory")
+    assert not changes(calls)
 
 
 def test_seals_existing_fork_before_other_repairs_even_if_keeper_fails(provision: Provision) -> None:
@@ -352,8 +424,10 @@ def test_persistent_public_exposure_blocks_publication(provision: Provision) -> 
 def test_newly_registered_service_is_checked_before_use(provision: Provision) -> None:
     state = provision.read()
     ghost = state["sprites"][TEMPLATE]
+    ghost["auth"] = "public"
     ghost["registered_exposure"] = "public"
     ghost["services"].pop("ghost")
     provision.write(state)
-    provision()
+    calls = provision()
+    assert ["sprites", "config", "update", TEMPLATE, "--url-auth", "sprite"] in calls
     assert provision.read()["sprites"][TEMPLATE]["services"]["ghost"]["exposure"] == "authenticated"

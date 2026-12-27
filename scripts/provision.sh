@@ -44,7 +44,20 @@ create() {
     if exists "$1"; then log "Skip creation of $1"; label "$1" "$2"
     else log "Create $1"; sp create "$1" --label "$2" --skip-console >/dev/null; fi
 }
-keeper_access() {
+idle_timeout() {
+    local node=$1 minutes=$2 config=$3
+    local ms=$((minutes * 60000))
+    if jq -e --argjson ms "$ms" '.resources.idle_timeout_ms == $ms' <<<"$config" >/dev/null; then
+        log "Skip $node idle timeout (current)"
+    else
+        log "Set $node idle timeout to ${minutes}m"
+        sp config update "$node" --idle-timeout "${minutes}m" >/dev/null
+        config=$(sp config "$node" --json)
+        jq -e --argjson ms "$ms" '.resources.idle_timeout_ms == $ms' <<<"$config" >/dev/null ||
+            die "Failed to set $node idle timeout to ${minutes}m."
+    fi
+}
+keeper_config() {
     local config auth
     config=$(sp config "$keeper" --json)
     auth=$(jq -er '.url_auth | select(.=="public" or .=="sprite")' <<<"$config") || die "Unknown $keeper url_auth."
@@ -53,6 +66,7 @@ keeper_access() {
         auth=sprite
     fi
     log "$keeper url_auth=$auth"
+    idle_timeout "$keeper" 5 "$config"
 }
 private_ghost_config() {
     local node=$1 config listing open name
@@ -62,7 +76,8 @@ private_ghost_config() {
     open=$(open_endpoints "$config" "$listing")
     if [[ -n $open ]]; then
         while IFS= read -r name; do
-            if [[ $name != http ]] || jq -e '.service_url_auth.http != null and .service_url_auth.http != "sprite"' <<<"$config" >/dev/null; then
+            if [[ $name != http ]] || jq -e 'has("service_url_auth") and
+                (.service_url_auth.http | . != null and . != "sprite")' <<<"$config" >/dev/null; then
                 args+=(--private-service "$name")
             fi
         done <<<"$open"
@@ -73,8 +88,9 @@ private_ghost_config() {
         [[ -z $open ]] || die "$node still has public service access."
     fi
     clean_ghost_inventory "$node" "$listing"
-    if [[ ${2:-} == fork ]] && ! jq -e '.resources.ephemeral_disk == true' <<<"$config" >/dev/null; then
-        die "Disk on $1 is durable. Use --rebuild-ghosts."
+    if [[ ${2:-} == fork ]]; then
+        jq -e '.resources.ephemeral_disk == true' <<<"$config" >/dev/null || die "Disk on $node is durable. Use --rebuild-ghosts."
+        idle_timeout "$node" 4 "$config"
     fi
 }
 clean_ghost_inventory() {
@@ -205,29 +221,58 @@ service() {
         if [[ $component == ghost ]]; then private_ghost_config "$node"; fi
     fi
 }
+release_status() {
+    # Match individual arguments so the probing shell cannot count as the service.
+    remote "$1" bash -ec '
+        current=$(readlink -f "$1")
+        status=missing
+        for proc in /proc/[0-9]*; do
+            {
+                IFS= read -r -d "" exe &&
+                IFS= read -r -d "" flag &&
+                IFS= read -r -d "" module
+            } 2>/dev/null < "$proc/cmdline" || continue
+            [[ ${exe##*/} == python* && $flag == -m && $module == "$2" ]] || continue
+            if [[ $(readlink "$proc/cwd") != "$current" ]]; then echo stale; exit; fi
+            status=current
+        done
+        echo "$status"
+    ' check-release "$base/current" "$2.bootstrap"
+}
 health() {
-    log "Wait for $1 /health"
-    if remote "$1" curl -fsS --max-time 3 --retry 3 --retry-all-errors --retry-delay 2 \
-        http://127.0.0.1:8080/health >/dev/null; then return; fi
-    log "Restart unhealthy service $2 on $1"
-    sp services restart "$1" "$2" >/dev/null
-    remote "$1" curl -fsS --max-time 3 --retry 400 --retry-all-errors --retry-delay 2 --retry-max-time 650 \
-        http://127.0.0.1:8080/health >/dev/null || die "Check services status and logs on $1."
+    local node=$1 name=$2 component=${3:-} status
+    log "Wait for $node /health"
+    if remote "$node" curl -fsS --max-time 3 --retry 3 --retry-all-errors --retry-delay 2 \
+        http://127.0.0.1:8080/health >/dev/null; then
+        [[ -n $component ]] || return 0
+        status=$(release_status "$node" "$component")
+        if [[ $status == current ]]; then return; fi
+        log "Restart $node service $name (it still runs the previous release)"
+    else
+        log "Restart unhealthy service $name on $node"
+    fi
+    sp services restart "$node" "$name" >/dev/null
+    remote "$node" curl -fsS --max-time 3 --retry 400 --retry-all-errors --retry-delay 2 --retry-max-time 650 \
+        http://127.0.0.1:8080/health >/dev/null || die "Check services status and logs on $node."
+    if [[ -n $component ]]; then
+        status=$(release_status "$node" "$component")
+        [[ $status == current ]] || die "$node service $name still does not run the current release after restart."
+    fi
 }
 create "$keeper" ytc-keeper
-keeper_access
+keeper_config
 cap "$keeper" "$keeper_limit"
 install_release "$keeper" keeper "$revision"
 service "$keeper" http keeper "$revision"
-health "$keeper" http
+health "$keeper" http keeper
 create "$template" ytc-ghost
 if ! exists "$template"; then private_ghost_config "$template"; fi
 cap "$template" "$template_limit"
 install_release "$template" ghost "$ghost_rev"
 service "$template" ghost ghost "$ghost_rev"
-health "$template" ghost
+health "$template" ghost ghost
 seal "$template"
-health "$template" ghost
+health "$template" ghost ghost
 for node in "${ghosts[@]}"; do
     if exists "$node"; then log "Skip fork $node"
     else

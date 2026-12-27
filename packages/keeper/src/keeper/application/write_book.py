@@ -1,33 +1,39 @@
 import asyncio
 from collections.abc import Callable, Mapping
+from datetime import tzinfo
 from hashlib import sha1
 
 from keeper.application.ports import FileReader, FileWriter, Run
 from keeper.domain.book import PAGES, Life, chapter
 
 
-def documents(run: Run, addresses: Mapping[str, str]) -> dict[str, str]:
+def documents(run: Run, addresses: Mapping[str, str], zone: tzinfo | None = None) -> dict[str, str]:
     commit = run.claimed()
     lives = tuple(
         Life(f.ghost, f.status == "finished", f.summary, f.effects, f.verdict, f.seed_events, f.predictions)
         for f in run.futures
     )
-    return chapter(run.errand, lives, commit.ghost, commit.outcomes, run.letter, addresses)
+    return chapter(run.errand, lives, commit.ghost, commit.outcomes, run.letter, addresses, zone)
 
 
 class WriteBook:
     def __init__(
-        self, writer: Callable[[str], FileWriter], reader: Callable[[str], FileReader], addresses: Mapping[str, str]
+        self,
+        writer: Callable[[str], FileWriter],
+        reader: Callable[[str], FileReader],
+        addresses: Mapping[str, str],
+        zone: tzinfo | None = None,
     ) -> None:
         self.writer = writer
         self.reader = reader
         self.addresses = addresses
+        self.zone = zone
 
     async def __call__(self, run: Run) -> None:
         if not run.chapter or run.claimed().phase not in {"verified", "unreadable"}:
             return
         folder = run.chapter.folder(run.id)
-        files = await asyncio.to_thread(documents, run, self.addresses)
+        files = await asyncio.to_thread(documents, run, self.addresses, self.zone)
         writer = self.writer(folder)
         # A lost receipt or a shutdown after upload should not create another Box version.
         existing = {f.path: f.sha1.casefold() for f in await self.reader(folder).files()}

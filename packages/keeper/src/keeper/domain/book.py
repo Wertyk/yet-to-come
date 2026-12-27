@@ -3,8 +3,8 @@
 import re
 from collections import deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, tzinfo
 
 from keeper.domain.effects import CreateFolder, Effect, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.judge import FlagKind, Verdict
@@ -147,28 +147,59 @@ def _story(life: Life, errand: str, chosen: str, safe: Callable[[str], str]) -> 
     return "\n\n".join(parts) + "\n"
 
 
-def _older_reading(text: str, events: tuple[CalendarEvent, ...]) -> str:
-    # Earlier comparisons stored only ISO times. Recover all-day status from an exact match.
+def _local(life: Life, zone: tzinfo) -> Life:
+    starts: dict[str, str] = {}
+
+    def local(event: CalendarEvent) -> CalendarEvent:
+        if event.all_day:
+            return event
+        start = event.start.astimezone(zone)
+        starts[f"{event.title} at {event.start.isoformat()}"] = f"{event.title} at {start:%d %B %Y %H:%M %Z}"
+        return replace(event, start=start, end=event.end.astimezone(zone))
+
+    events = tuple(map(local, life.events))
+    effects = tuple(
+        replace(e, added=tuple(map(local, e.added))) if isinstance(e, UpdateCalendar) else e for e in life.effects
+    )
+    flags = tuple(
+        replace(f, about=starts[f.about]) if f.kind == FlagKind.ALREADY_THERE and f.about in starts else f
+        for f in life.verdict.flags
+    )
+    return replace(life, effects=effects, events=events, verdict=Verdict(flags))
+
+
+def _reading(outcome: Outcome, events: tuple[CalendarEvent, ...], zone: tzinfo | None) -> str:
+    # The ISO reading preserves actual instants, the dated one distinguishes all-day events from midnight meetings.
+    if outcome.observed_calendar and not zone:
+        return outcome.observed_calendar
+    kinds = iter(re.findall(r"The calendar listed “.{0,80}?” (on|from) \d", outcome.observed_calendar or ""))
+
     def describe(match: re.Match[str]) -> str:
         title, first, last = match.groups()
         try:
             start, end = datetime.fromisoformat(first), datetime.fromisoformat(last)
+            kind = next(kinds, None)
+            if kind == "on":
+                return dated_event(CalendarEvent("", title, start, end, all_day=True))
             for event in events:
-                if match[0] == iso_event(event):
+                # Earlier comparisons stored only ISO times. Recover all-day status from an exact match.
+                if kind is None and match[0] == iso_event(event):
                     return dated_event(event)
-                if excerpt(event.title) == title:
+                if not zone and excerpt(event.title) == title:
                     local = end.astimezone(event.end.tzinfo)
                     if local.utcoffset() == end.utcoffset():
                         end = local
+            if zone:
+                start, end = start.astimezone(zone), end.astimezone(zone)
             # A different observation must keep its own times, even when the zone is unknown.
             return dated_event(CalendarEvent("", title, start, end))
         except ValueError:
             return match[0]
 
-    return _OLD_EVENT.sub(describe, text)
+    return _OLD_EVENT.sub(describe, outcome.seen)
 
 
-def _prophecy(life: Life, outcomes: tuple[Outcome, ...] | None, safe: Callable[[str], str]) -> str:
+def _prophecy(life: Life, outcomes: tuple[Outcome, ...] | None, safe: Callable[[str], str], zone: tzinfo | None) -> str:
     parts = ["# The prophecy", f"You chose {GHOSTS[life.ghost]}."]
     if outcomes is None:
         parts.append(f"The keeper could not read the result. {len(life.predictions)} promises remain unchecked.")
@@ -198,9 +229,7 @@ def _prophecy(life: Life, outcomes: tuple[Outcome, ...] | None, safe: Callable[[
             parts.append("Not checked.")
         else:
             outcome = outcomes[i - 1]
-            seen = outcome.observed_calendar or outcome.seen
-            if not outcome.observed_calendar and prediction.effect_id in calendar:
-                seen = _older_reading(seen, events)
+            seen = _reading(outcome, events, zone) if prediction.effect_id in calendar else outcome.seen
             if checksum and (actual := re.search(r" with SHA-1 ([0-9a-f]{40})\.$", seen)):
                 matched = "matched" if actual[1] == checksum[1] else "differed"
                 seen = seen[: actual.start()] + f". Its checksum {matched}."
@@ -217,13 +246,14 @@ def chapter(
     outcomes: tuple[Outcome, ...] | None,
     letter: str | None,
     addresses: Mapping[str, str],
+    zone: tzinfo | None = None,
 ) -> dict[str, str]:
     safe = _redactor(letter, addresses)
-    lives = {life.ghost: life for life in futures}
+    lives = {life.ghost: _local(life, zone) if zone else life for life in futures}
     files = {}
     for ghost, name in zip(GHOSTS, PAGES[:3], strict=True):
         life = lives.get(ghost) or Life(ghost, False, "This ghost did not come back.", (), Verdict(()), (), ())
         files[name] = _story(life, errand, chosen, safe)
-    files["prophecy.md"] = _prophecy(lives[chosen], outcomes, safe)
+    files["prophecy.md"] = _prophecy(lives[chosen], outcomes, safe, zone)
     phrases = word_runs(letter or "", 5)
     return {name: _check_boundaries(text, phrases) for name, text in files.items()}

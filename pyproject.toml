@@ -32,7 +32,7 @@ ban-relative-imports = "all"
 "scripts/rehearse.py" = ["T201"]
 
 [tool.ty.src]
-include = ["packages/contract/src", "packages/keeper/src", "packages/ghost/src", "tests","scripts"]
+include = ["packages/contract/src", "packages/keeper/src", "packages/ghost/src", "tests", "scripts", "evaluation"]
 
 [tool.ty.environment]
 python-version = "3.15"

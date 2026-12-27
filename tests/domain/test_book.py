@@ -181,3 +181,29 @@ def test_earlier_comparison_keeps_a_different_observed_time() -> None:
     old = tuple(replace(outcome, observed_calendar=None) for outcome in outcomes)
     page = chapter("Plan.", (life,), "past", old, None, ADDRESSES)["prophecy.md"]
     assert "The calendar listed “Dinner” from 30 December 2026 19:00 to 30 December 2026 22:00 EST." in page
+
+
+def test_only_the_chapter_converts_changes_and_observations_to_the_world_zone() -> None:
+    zone = ZoneInfo("America/New_York")
+    start = datetime.fromisoformat("2026-12-29T15:00:00-05:00")
+    call = CalendarEvent("call", "Call", start, start + timedelta(hours=1))
+    summer = datetime.fromisoformat("2027-07-14T01:00:00+00:00")
+    visit = CalendarEvent("visit", "Visit", summer, summer + timedelta(hours=1))
+    effects = (UpdateCalendar("move", (call, visit), ("old",)),)
+    prior = replace(call, uid="old", title="Old")
+    duplicate = Flag(FlagKind.ALREADY_THERE, f"Visit at {visit.start.isoformat()}", "move")
+    life = Life("future", True, "Moved.", effects, Verdict((duplicate,)), (prior,), predictions(effects))
+    actual = replace(call, end=call.end + timedelta(hours=1))
+    outcomes = compare(effects, Observation((), (), (), (actual, visit)))
+    pages = chapter("Plan.", (life,), "future", outcomes, None, ADDRESSES, zone)
+    story, result = pages["yet-to-come.md"], pages["prophecy.md"]
+    assert "Remove “Old” from 29 December 2026 15:00 to 29 December 2026 16:00 EST" in story
+    assert "Already in the calendar — Visit at 13 July 2027 21:00 EDT" in story
+    for page in (story, result):
+        assert "Add “Call” from 29 December 2026 15:00 to 29 December 2026 16:00 EST" in page
+        assert "Add “Visit” from 13 July 2027 21:00 to 13 July 2027 22:00 EDT" in page
+        assert "UTC" not in page
+    assert "listed “Call” from 29 December 2026 15:00 to 29 December 2026 17:00 EST" in result
+    assert "listed “Visit” from 13 July 2027 21:00 to 13 July 2027 22:00 EDT" in result
+    assert "UTC-05:00" in (outcomes[0].observed_calendar or "")
+    assert "15:00:00-05:00" in life.predictions[0].says

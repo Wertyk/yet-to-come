@@ -99,8 +99,8 @@ async def keeper(
             def store_page(folder: str) -> ports.FileWriter:
                 return demo.writer_of(f"{settings.book_folder}/{folder}")
 
-            archive = WriteBook(store_page, demo_page, settings.addresses)
             zone = settings.zone or str(demo.now.tzinfo)
+            archive = WriteBook(store_page, demo_page, settings.addresses, ZoneInfo(zone))
             now = (settings.now or demo.now).astimezone(ZoneInfo(zone))
             owner = settings.owner_name or demo.owner
             history = demo.choices
@@ -132,7 +132,7 @@ async def keeper(
             def write_chapter(folder: str) -> ports.FileWriter:
                 return box.FileWriter(library, f"{settings.book_folder}/{folder}")
 
-            archive = WriteBook(write_chapter, read_chapter, settings.addresses)
+            archive = WriteBook(write_chapter, read_chapter, settings.addresses, ZoneInfo(zone))
 
             def destination(run_id: str) -> str:
                 if settings.runs_folder == "in_place":

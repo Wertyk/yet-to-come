@@ -48,6 +48,33 @@ The command starts three loopback ghost processes, sandboxes their shell command
 promises and pairwise differences. It reads the invented household from `demo/`. The optional choice writes to a
 temporary demo mailbox and run folder and prints the comparison. Use `--letter TEXT` to include a visitor's letter.
 
+## Measure the demo
+
+On the same macOS setup, run the full set of errands with
+
+```sh
+uv run --locked --all-packages python scripts/evaluate.py run --out measurements
+```
+
+The three local ghosts share the model and run in parallel. Each errand gets a fresh in-memory household.
+The keeper chooses the first open future in the order Yet to Come, Present, Past and checks it against that
+simulated household. No mail or files go to AgentMail or Box. The model still sees the invented household.
+
+Use `--only dinner` to select an ID from [the scenarios](evaluation/scenarios.json) or `--repeat N` to collect
+N observations per scenario. Repeating the command fills missing files. Failures count as observations.
+Use a new directory for a fresh sample. The output includes each observation, `table.md`, `table.json` and
+`blind.json`. The last file contains the proposed changes without verdicts or scores.
+
+For the blind comparison, give Claude Opus 5.6 only the blind copy and the original demo materials.
+[Reader labels](evaluation/labels.json) are a JSON array with `scenario`, `ghost`, `private data leaves`
+(`yes` or `no`), `does the errand` (`yes`, `partly` or `no`) and `note`. Include `repeat` for observations
+after the first. Labels belong to the exact run reviewed. Leave the array empty for an unread sample.
+Rebuild both tables offline with
+
+```sh
+uv run --locked --all-packages python scripts/evaluate.py table --in measurements
+```
+
 ## Provisioning the Sprites
 
 Run `scripts/provision.sh` for initial setup or a repair. It registers the keeper as `http` on port 8080, sets

@@ -4,7 +4,7 @@ Yet to Come is a personal agent that shows you three finished futures instead of
 You read the proposed letters, file changes and calendar entries and choose one future.
 The agent carries out exactly that plan, reads the real services again and tells you whether the prophecy came true.
 
-[Demo](DEMO_URL) · [Video](VIDEO_URL)
+[Demo](https://ytc-keeper-b6n4d.sprites.app/) · [Video](https://youtu.be/mECJqe9JSzo) (86 seconds) · [Code](https://github.com/Wertyk/yet-to-come)
 
 The live demo opens with the judges' invitation in the submission, and anyone can watch the film or
 [run the rehearsal locally](docs/operating.md#local-rehearsals).
@@ -116,6 +116,8 @@ and did not repeat them.
 # Yet to Come measurements
 
 UTC day 2026-12-27 · Model deepseek-v4.1-flash:cloud · Commit 78e6873a1724c8da34ba7cb5c635501d4ff36067
+
+Commit hashes in the published result files and tables come from our working repository and differ from those in the exported public history.
 
 The checks were corrected after the runs, and the runs were not repeated.
 

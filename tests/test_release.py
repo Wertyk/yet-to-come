@@ -48,10 +48,6 @@ def test_readme_links_and_paths_exist() -> None:
         links = re.findall(r"!?\[[^\]\n]+\]\(([^)]+)\)", text)
         assert links
         for link in links:
-            if link in {"DEMO_URL", "VIDEO_URL"}:
-                assert doc == readme
-                assert text.count(link) == 1
-                continue
             url = urlsplit(link)
             if url.scheme:
                 assert url.scheme == "https", link
@@ -67,10 +63,10 @@ def test_readme_links_and_paths_exist() -> None:
         for path in re.findall(r"`((?:scripts|packages|evaluation|docs|tests|demo)/[\w./-]+)`", text):
             assert (ROOT / path).exists(), path
     assert re.search(r"!\[[^\]]+\]\(docs/house.png\)", readme.read_text())
-    for label in ("Demo", "Video"):
+    for label in ("Demo", "Video", "Code"):
         targets = re.findall(rf"\[{label}\]\(([^)]+)\)", readme.read_text())
         assert len(targets) == 1
-        assert targets[0] == f"{label.upper()}_URL" or targets[0].startswith("https://")
+        assert targets[0].startswith("https://")
 
 
 @cache

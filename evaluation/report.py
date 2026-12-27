@@ -370,6 +370,8 @@ def build(samples: list[Sample], answers: bytes, house: Household) -> tuple[str,
     lines = [
         "# Yet to Come measurements",
         f"UTC day {', '.join(days)} · Model {', '.join(models)} · Commit {', '.join(commits)}",
+        "Commit hashes in the published result files and tables come from our working repository "
+        "and differ from those in the exported public history.",
         *NOTES,
     ]
     # Older samples marked only three scenarios as seen. All of them predate the held-out set.

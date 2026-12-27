@@ -2,6 +2,8 @@
 
 UTC day 2026-12-27 · Model deepseek-v4.1-flash:cloud · Commit 78e6873a1724c8da34ba7cb5c635501d4ff36067
 
+Commit hashes in the published result files and tables come from our working repository and differ from those in the exported public history.
+
 The checks were corrected after the runs, and the runs were not repeated.
 
 We wrote the new rules after a first measurement on the 20 errands seen while tuning. Yet to Come reserves three changes for letters, checks for conflicts and duplicate meetings, and gets a reminder of the errand after each change. All ghosts must address letters to someone besides the owner. We set the held-out errands aside until those rules were fixed.

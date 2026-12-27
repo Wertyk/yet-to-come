@@ -1,8 +1,8 @@
-import { allowance, plate, identity, eventTime, isReal, slipState, letterInput, letterPreview, examples, chapterBlocks } from './render.mjs';
+import { allowance, identity, eventTime, isReal, slipState, letterInput, letterPreview, examples, chapterBlocks } from './render.mjs';
 import { updates } from './updates.mjs';
 import { playback } from './replay.mjs';
 import { el, details } from './elements.mjs';
-import { showComparison } from './comparison.mjs';
+import { gravestone, house } from './house.mjs';
 
 const $ = selector => document.querySelector(selector);
 const windows = [...document.querySelectorAll('.window')];
@@ -16,7 +16,7 @@ believer.querySelector('h2').textContent = 'The believer';
 believer.querySelector('.choose').remove();
 const instructions = details('What this ghost was told');
 const reassurance = el('p', 'The rules flagged no private information.', 'reassurance');
-believer.querySelector('.resident-room').append(instructions, reassurance);
+believer.querySelector('.caption').append(instructions, reassurance);
 $('#rehearsal').prepend(believer);
 const panels = [...windows, believer];
 const start = $('#start');
@@ -34,6 +34,7 @@ let beliefRetry;
 let retry;
 let world;
 const replay = location.pathname === '/replay';
+const building = house(replay);
 let player;
 const watch = $('#watch');
 let offerTimer;
@@ -139,6 +140,7 @@ function dateLabel(event, tag = 'span') {
 
 function slip(item) {
   const node = el('section', undefined, 'slip dream');
+  node.dataset.kind = item.kind;
   const only = el('small', 'Only here');
   only.hidden = !item.only_here;
   node.append(only, el('p', undefined, 'step-state'));
@@ -196,45 +198,14 @@ function activity(panel, ghost) {
   if (live.textContent !== text) live.textContent = text;
 }
 
-function gravestone(panel, ghost) {
-  const buried = !!ghost?.tombstone.length;
-  if (buried === panel.classList.contains('buried')) return;
-  panel.classList.toggle('buried', buried);
-  const pane = panel.querySelector('.pane');
-  const tail = panel.querySelector('.tail');
-  const result = panel.querySelector('.result');
-  const flags = panel.querySelector('.flags');
-  const consequences = panel.querySelector('.consequences');
-  const history = panel.querySelector('.history');
-  if (buried) {
-    const stone = $('#grave').content.firstElementChild.cloneNode(true);
-    for (const reason of ghost.tombstone) stone.querySelector('.inscription').append(el('p', reason));
-    const review = details('See what it did');
-    review.className = 'review';
-    const focus = document.activeElement;
-    review.open = history.contains(focus) || !!history.querySelector('details[open]');
-    pane.append(stone);
-    tail.prepend(review);
-    review.append(result, flags, consequences, history);
-    if (review.contains(focus)) focus.focus({preventScroll: true});
-  } else {
-    pane.querySelector('.stone').remove();
-    panel.querySelector('.resident-room').after(result, flags);
-    tail.prepend(consequences, history);
-    tail.querySelector('.review').remove();
-  }
-}
-
 function renderPanel(panel, g, old) {
   const working = g?.status === 'working';
   const shut = panel !== believer && !!view?.commit && view.commit.ghost !== panel.id;
   panel.classList.toggle('chosen', view?.commit?.ghost === panel.id);
   panel.classList.toggle('shut', shut);
-  panel.classList.toggle('inhabited', !!g);
   panel.classList.toggle('working', working);
   panel.classList.toggle('finished', !!g && !working);
-  panel.querySelector('.room').toggleAttribute('hidden', !!g && !working);
-  panel.classList.toggle('lit', !!g && g.activity !== 'Waking up');
+  panel.classList.toggle('lit', !!g && view.status !== 'failed' && g.status !== 'failed' && !g.tombstone.length);
   if (!old || old.revision !== g?.revision || old.status !== g?.status) lastNews.set(panel.id, Date.now());
   if (g !== old || !view) {
     gravestone(panel, g);
@@ -336,7 +307,6 @@ function render(next) {
   $('.only-note').hidden = !windows.some(
     panel => !panel.classList.contains('shut') && panel.querySelector('.slip small:not([hidden])')
   );
-  $('#another').hidden = !next?.notice;
   const shared = $('#shared-flags');
   rows(shared, next?.shared_flags || [], flag);
   shared.hidden = !shared.childElementCount;
@@ -346,11 +316,8 @@ function render(next) {
   }
   if (!next || shared.firstElementChild) sharedWasOpen = sharedHadFocus = false;
   if (previous?.notice && !next?.notice && message.textContent === previous.notice) message.textContent = '';
-  const count = plate(next?.letters_sent || 0);
-  if ($('.plate').textContent !== count) $('.plate').textContent = count;
-  $('.stoop').classList.toggle('open', !!next?.commit);
   if (next?.notice) message.textContent = next.notice;
-  showComparison(previous, next);
+  building.show(previous, next);
   if (previous?.book !== next?.book) showBook(next?.book);
   if (next?.status === 'failed' && previous?.status !== 'failed' && watch) {
     offer($('#turn-offer'), 'The ghosts did not come back. Watch how it looks when they do.');
@@ -409,6 +376,7 @@ async function locationChanged(accepted = false) {
   updateLetter();
   $('#visitor').open = false;
   render(null);
+  if (accepted) building.accepted();
   message.textContent = '';
   const id = runId();
   errand.value = '';
@@ -496,7 +464,12 @@ $('#commission').addEventListener('submit', event => {
   begin(payload);
 });
 $('#retry').onclick = () => begin({errand: view.errand});
-stop.onclick = () => { clearOffers(); cancelWait(); message.textContent = $('#turn-message').textContent = ''; start.focus(); };
+stop.onclick = () => {
+  clearOffers();
+  cancelWait();
+  message.textContent = $('#turn-message').textContent = '';
+  (view?.retry ? $('#retry') : start).focus();
+};
 for (const button of document.querySelectorAll('#commission > .suggestions button'))
   button.onclick = () => { errand.value = button.textContent; errand.focus(); };
 
@@ -646,7 +619,7 @@ function inbox() {
     $('#world').textContent = explain(error);
   });
 }
-$('#inbox').onclick = () => { $('dialog').showModal(); world ||= inbox(); };
+$('#inbox').onclick = $('#pillarbox').onclick = () => { $('dialog').showModal(); world ||= inbox(); };
 $('#close').onclick = () => $('dialog').close();
 
 function bookElement({tag, text, children}) {

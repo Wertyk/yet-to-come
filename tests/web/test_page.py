@@ -57,9 +57,22 @@ def test_every_copy_line_is_in_the_page() -> None:
 def test_render_helpers() -> None:
     if not (node := shutil.which("node")):
         pytest.skip("Node is unavailable for the rendering tests.")
-    subprocess.run(  # noqa: S603
-        [node, "--test", "tests/web/render.test.mjs", "tests/web/app.test.mjs", "tests/web/replay.test.mjs"], check=True
-    )
+    subprocess.run([node, "--test", *sorted(Path("tests/web").glob("*.test.mjs"))], check=True)  # noqa: S603
+
+
+def test_errand_example_leaves_the_required_field_empty() -> None:
+    markup = (STATIC / "index.html").read_text()
+    (field,) = re.findall(r'<input\b[^>]*\bid="errand"[^>]*>', markup)
+    assert 'placeholder="Sort out dinner on the 30th."' in field
+    assert re.search(r"\srequired\b", field)
+    assert not re.search(r"\svalue\s*=", field)
+
+
+def test_one_live_plate_starts_at_zero() -> None:
+    markup = (STATIC / "index.html").read_text()
+    (plate,) = re.findall(r'<p\b[^>]*class="plate"[^>]*>.*?</p>', markup, re.S)
+    assert 'role="status"' in plate
+    assert re.sub(r"<[^>]+>", "", plate) == "0 letters left the building"
 
 
 def test_each_window_puts_the_choice_before_the_slips_and_steps() -> None:
@@ -67,6 +80,8 @@ def test_each_window_puts_the_choice_before_the_slips_and_steps() -> None:
     assert len(windows) == 3
     for window in windows:
         parts = [
+            "<h2",
+            'class="character"',
             "In this future",
             'class="change-count"',
             'class="summary"',
@@ -85,14 +100,19 @@ def test_hours_do_not_wrap_and_run_windows_can_scroll_to_the_top() -> None:
     assert re.search(r"\.run-shown \.windows\s*\{[^}]*min-height:\s*100vh", css)
 
 
-def test_the_left_frame_highlight_continues_to_the_sill() -> None:
+def test_arch_and_sill_frame_continuous_jambs_and_the_glow_sits_behind_all_windows() -> None:
     css = (STATIC / "app.css").read_text()
-    assert re.search(r"\.frame-tail\s*\{[^}]*box-shadow:\s*inset 3px 0 #526453", css)
+    markup = (STATIC / "index.html").read_text()
+    assert 'id="spirit"' not in markup
+    for window in re.findall(r"<article\b.*?</article>", markup, re.S):
+        assert window.index("arch.webp") < window.index('class="pane"') < window.index("sill.webp")
+    assert re.search(r"\.pane,\s*\.tail\s*\{[^}]*jamb.png[^}]*repeat-y", css)
+    assert re.search(r"\.glow\s*\{[^}]*z-index:\s*-1", css)
 
 
 def test_both_halves_contain_margins_and_only_missed_findings_can_be_clamped() -> None:
     css = (STATIC / "app.css").read_text()
-    assert re.search(r"\.glass\s*\{[^}]*display:\s*flow-root", css)
+    assert re.search(r"\.pane,\s*\.tail\s*\{[^}]*display:\s*flow-root", css)
     assert re.search(r"\.matched\s*\{[^}]*white-space:\s*nowrap", css)
     clamps = re.findall(r"([^{}]+)\{[^{}]*line-clamp:", css)
     assert all(".mismatch" in selector and "span:not" not in selector for selector in clamps)
@@ -130,7 +150,8 @@ def test_letter_tombstone_and_comparison_copy_and_controls() -> None:
         "Ollama Cloud",
     ):
         assert line in copy
-    assert re.search(r'<template id="grave">.*?<svg\b', markup, re.S)
+    assert re.search(r'<template id="grave">.*?class="stone".*?class="inscription".*?</template>', markup, re.S)
+    assert re.search(r"border-image:.*tombstone.webp.*300 57 190 57 fill", source())
     assert re.search(r'<template id="stamp">.*?<svg\b', markup, re.S)
     for old in ("Nobody fell for your letter.", "Even this ghost gave nothing away.", "gave_nothing_away"):
         assert old not in copy
@@ -149,3 +170,48 @@ def test_suggestions_fit_a_narrow_desk_and_keep_full_height_targets() -> None:
     mobile = css.split("@media (max-width: 550px)")[1]
     assert re.search(r"\.suggestions\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)", mobile)
     assert re.search(r"\.suggestions button\s*\{[^}]*white-space:\s*normal", css)
+
+
+def test_house_art_and_evening_picture_budget() -> None:
+    markup = (STATIC / "index.html").read_text()
+    css = (STATIC / "app.css").read_text()
+    used = set(re.findall(r"/static/house/([\w.-]+)", source()))
+    assert used == {path.name for path in (STATIC / "house").iterdir()}
+    for image in re.findall(r"<img\b[^>]+>", markup):
+        assert 'width="' in image
+        assert 'height="' in image
+    # Only these selectors can defer an image beyond the first evening paint.
+    deferred = {
+        "dawn-west.webp": r"happening.*morning",
+        "dawn-east.webp": r"happening.*morning",
+        "shutters.webp": r"\.shut\b",
+        "letter.webp": r"\.flying\b",
+        "tombstone.webp": r"\.stone\b",
+        "slips.svg": r"\.slip\b",
+    }
+    for file, guard in deferred.items():
+        assert file not in markup
+        selectors = re.findall(r"([^{}]+)\{[^{}]*" + re.escape(file), css)
+        assert selectors
+        assert all(re.search(guard, s) for s in selectors)
+    street = css.split("@media (min-width: 700px)")[1].split("\n}")[0]
+    for image in ("night-west.webp", "night-east.webp", "dawn-west.webp", "dawn-east.webp", "moon.webp"):
+        assert image in street
+        assert css.count(image) == 1
+    total = sum((STATIC / "house" / name).stat().st_size for name in used - deferred.keys())
+    assert total + (STATIC / "icon.svg").stat().st_size <= 1_000_000
+
+
+def test_motion_only_composites_transforms_and_opacity() -> None:
+    css = (STATIC / "app.css").read_text()
+    rules = re.findall(r"@keyframes\s+[\w-]+\s*\{((?:[^{}]|\{[^{}]*\})*)\}", css)
+    assert rules
+    for rule in rules:
+        assert set(re.findall(r"([\w-]+)\s*:", rule)) <= {"transform", "opacity"}
+    for transition in re.findall(r"\btransition:\s*([^;}]+)", css):
+        assert all(
+            re.match(r"\s*(?:transform|opacity|none)\b", item) for item in re.split(r",(?![^()]*\))", transition)
+        )
+    assert "prefers-reduced-motion: reduce" in css
+    assert "animation: none !important" in css
+    assert "transition: none !important" in css

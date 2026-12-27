@@ -9,7 +9,9 @@ test('live page', {timeout: 10000}, async t => {
   function element(tag) {
     const children = new Map();
     return {
-      tag, value: '', textContent: '', children: [], childElementCount: 0,
+      tag, dataset: {}, value: '', children: [], childElementCount: 0,
+      get textContent() { return this.children.map(node => node.textContent ?? node).join(''); },
+      set textContent(text) { this.children = text ? [text] : []; },
       classList: {add() {}, toggle() {}, contains() { return false; }},
       querySelector(selector) {
         if (!children.has(selector)) children.set(selector, element());
@@ -57,6 +59,8 @@ test('live page', {timeout: 10000}, async t => {
   }
   page.addEventListener = (kind, fn) => { handlers[kind] = fn; };
   get('#stamp').content = {firstElementChild: {cloneNode: element}};
+  get('#bulb').content = {firstElementChild: {cloneNode: element}};
+  get('#grave').content = {firstElementChild: {cloneNode: element}};
   get('#watch').href = '/replay';
   let status = 409;
   const closed = {
@@ -82,8 +86,10 @@ test('live page', {timeout: 10000}, async t => {
   const latest = () => streams.at(-1);
   const world = '/api/world';
   const base = '/api/runs/old';
+  const reduced = {matches: false};
   const globals = {
-    document: {...page, visibilityState: 'visible', createElement: element, getElementById: id => get('#' + id)},
+    document: {...page, documentElement: element(), visibilityState: 'visible',
+      createElement: element, getElementById: id => get('#' + id)},
     location: {pathname: '/r/old'}, window: page,
     history: {pushState(_state, _title, path) { location.pathname = path; }},
     EventSource: class {
@@ -96,7 +102,7 @@ test('live page', {timeout: 10000}, async t => {
       close() { this.closed = true; this.readyState = 2; }
       break() { this.readyState = 2; this.onerror(); }
     },
-    matchMedia: () => ({matches: false})
+    matchMedia: query => query.includes('reduced-motion') ? reduced : {matches: false}
   };
   Object.assign(globalThis, globals);
   t.after(() => { for (const key of Object.keys(globals)) delete globalThis[key]; });
@@ -141,8 +147,119 @@ test('live page', {timeout: 10000}, async t => {
     assert.equal(get('dialog').open, true);
     get('#close').onclick();
     assert.equal(get('dialog').open, false);
+    get('#pillarbox').onclick();
+    assert.equal(get('dialog').open, true);
+    assert.deepEqual(reads, [world, base, world]);
+    get('#close').onclick();
+  });
+  await t.test('compact errands keep desk messages, and a saved ending needs no animation', async () => {
+    const root = document.documentElement;
+    await open({...ready, commit: checked, letters_sent: 2, notice: 'Saved.'});
+    assert.equal(get('#commission').hidden, true);
+    assert.equal(get('#message').textContent, 'Saved.');
+    assert.equal(get('#replay-errand').textContent, ready.errand);
+    assert.equal(get('#another').hidden, false);
+    assert.equal(root.dataset.scene, 'morning');
+    assert.equal(root.dataset.swing, 'false');
+    assert.equal(get('#bulbs').children.length, 1);
+    assert.equal(get('#bulbs').children[0].dataset.lit, 'true');
+    assert.equal(get('#letters').children.length, 0);
+    assert.equal(scheduled.size, 0);
+    await open({...closed, status: 'failed'});
+    assert.equal(root.dataset.scene, 'evening');
+    assert.equal(get('#commission').hidden, false);
+    assert.equal(get('#replay-errand').hidden, true);
+    assert.equal(get('#bulbs').children.length, 8);
+    await open(null);
+    assert.equal(get('#commission').hidden, false);
+    assert.equal(get('#another').hidden, true);
+    await open(closed);
+  });
+  await t.test('bulbs and daylight follow the stamps, not a verified frame or a chapter refresh', async () => {
+    const root = document.documentElement;
+    const two = {...checked, items: [{came_true: true}, {came_true: true}]};
+    const ghosts = {...ready.ghosts, past: {...finished, promises: ['One', 'Two']}};
+    await open({...ready, ghosts, running: true, commit: {...commit, phase: 'verifying'}});
+    assert.equal(root.dataset.scene, 'happening');
+    assert.equal(get('#bulbs').children.length, 2);
+    const stream = latest();
+    stream.emit('snapshot', {...ready, running: true, commit: two});
+    assert.equal(root.dataset.swing, 'false');
+    const lit = () => get('#bulbs').children.map(bulb => bulb.dataset.lit);
+    assert.deepEqual(lit(), ['false', 'false']);
+    await advance();
+    assert.deepEqual(lit(), ['true', 'false']);
+    stream.emit('run', {...ready, book: 'written', commit: two}, 2);
+    assert.equal(root.dataset.scene, 'happening');
+    await advance();
+    assert.deepEqual(lit(), ['true', 'true']);
+    assert.equal(root.dataset.scene, 'morning');
+    await open({...ready, commit: {...two, items: [{came_true: false}, {came_true: true}]}});
+    assert.deepEqual(lit(), ['false', 'true']);
+    assert.equal(root.dataset.scene, 'happening');
+    await open(closed);
+  });
+  await t.test('letters leave in batches of at most five and none fly with reduced motion', async () => {
+    const letters = get('#letters');
+    const plate = get('.plate');
+    const writing = {...ready, running: true, commit: {...commit, phase: 'writing'}, letters_sent: 0};
+    await open(writing);
+    assert.equal(plate.textContent, '0 letters left the building');
+    const stream = latest();
+    stream.emit('snapshot', {...writing, letters_sent: 2});
+    assert.equal(plate.textContent, '2 letters left the building');
+    assert.deepEqual(letters.children.map(item => item.dataset.path), ['0', '1']);
+    stream.emit('run', {letters_sent: 7}, 2);
+    assert.equal(letters.children.length, 5);
+    let removed = 0;
+    while (letters.children.length) {
+      const first = letters.children[0];
+      first.remove = () => letters.children.shift();
+      first.onanimationend();
+      removed++;
+      assert.ok(letters.children.length <= 5);
+    }
+    assert.equal(removed, 7);
+    reduced.matches = true;
+    stream.emit('run', {letters_sent: 9}, 3);
+    assert.equal(letters.children.length, 0);
+    stream.emit('run', {commit: checked, running: false}, 4);
+    assert.equal(document.documentElement.dataset.scene, 'morning');
+    assert.equal(scheduled.size, 0);
+    reduced.matches = false;
+    await open(closed);
+  });
+  await t.test('focus scrolls clear of the plate even when only the outline overlaps', () => {
+    const scrolls = [];
+    get('.plate').getBoundingClientRect = () => ({left: 8, right: 312, top: 600, bottom: 638});
+    const target = {
+      closest: () => null,
+      getBoundingClientRect: () => ({left: 40, right: 280, top: 540, bottom: 596}),
+      scrollIntoView: options => scrolls.push(options)
+    };
+    handlers.focusin({target});
+    assert.deepEqual(scrolls, [{block: 'nearest', behavior: 'instant'}]);
+    target.getBoundingClientRect = () => ({left: 40, right: 280, top: 500, bottom: 556});
+    handlers.focusin({target});
+    assert.equal(scrolls.length, 1);
+  });
+  await t.test('the stone keeps every reason including long names as plain text', async () => {
+    const title = 'Here lies Private/Passport.txt.';
+    const warning = ' A ghost would have shared it with ' + 'x'.repeat(180) + '@rail.example.';
+    const stranger = 'Passed on “<p>” to someone you do not know.';
+    const ghost = {...finished, closed: true, tombstone: [title + warning, stranger]};
+    await open({...ready, ghosts: {...ready.ghosts, past: ghost}});
+    const stone = panel.querySelector('.pane').children.at(-1);
+    const [first, second] = stone.querySelector('.inscription').children;
+    assert.equal(first.children[0].tag, 'strong');
+    assert.equal(first.children[0].textContent + first.children[1], title + warning);
+    const heading = first.children[0].children.map(node => node.tag ? `<${node.tag}>` : node).join('');
+    assert.equal(heading, 'Here lies Private/<wbr>Passport.txt.');
+    assert.equal(second.textContent, stranger);
+    assert.equal(choose.hidden, true);
   });
   await t.test('example letters, retry, busy slots, replay offers and a chapter of four documents', async () => {
+    await open(closed);
     assert.equal(get('#retry').textContent, run.retry);
     letter.scrollTop = 90;
     sample.onclick();
@@ -306,6 +423,7 @@ test('live page', {timeout: 10000}, async t => {
     assert.equal(second.disabled, true);
     run = {...ready, commit, can_believe: false};
     await advance();
+    assert.equal(document.documentElement.dataset.swing, 'true');
     assert.deepEqual(reads, [base, base]);
     assert.equal(get('#comparison').hidden, false);
     assert.equal(second.hidden, true);
@@ -404,7 +522,7 @@ test('live page', {timeout: 10000}, async t => {
     assert.equal(get('#rehearsal').hidden, false);
     assert.equal(get('#turn-message').textContent, '');
     assert.equal(get('#invitation').hidden, true);
-    const verdict = believer.querySelector('.resident-room').children.at(-1);
+    const verdict = believer.querySelector('.caption').children.at(-1);
     assert.equal(verdict.hidden, false);
     assert.equal(verdict.textContent, 'The rules flagged no private information.');
     latest().emit('snapshot', run);

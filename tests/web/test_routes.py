@@ -61,6 +61,16 @@ async def house() -> AsyncIterator[tuple[httpx.AsyncClient, Desk, Driver, Events
 type House = tuple[httpx.AsyncClient, Desk, Driver, Events]
 
 
+async def test_house_and_sound_can_be_cached_without_relaxing_the_page_policy(house: House) -> None:
+    client, *_ = house
+    for path in ("/static/house/arch.webp", "/static/house/snow-near.svg", "/static/sound/midnight.mp3"):
+        response = await client.head(path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "public, max-age=3600"
+        assert response.headers["content-security-policy"] == CSP
+    assert "cache-control" not in (await client.get("/static/app.js")).headers
+
+
 async def test_only_page_reads_share_the_world_for_one_minute(house: House) -> None:
     client, desk, driver, _ = house
     desk.seed.contents["calendar.ics"] = desk.calendar.render(())

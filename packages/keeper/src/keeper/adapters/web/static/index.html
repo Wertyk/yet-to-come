@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-scene="evening">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,235 +13,207 @@
   <script type="module" src="/static/app.js"></script>
 </head>
 <body>
-  <svg class="brickwork" aria-hidden="true" width="100%" height="100%">
-    <defs>
-      <pattern id="bond" width="128" height="56" patternUnits="userSpaceOnUse">
-        <path d="M0 1H128 M0 29H128 M34 1V29 M98 29V57" fill="none" stroke="#632724" stroke-width="2"/>
-      </pattern>
-      <symbol id="spirit" viewBox="0 0 64 66">
-        <path fill="currentColor" d="M10 58c8-11 0-19 4-36C18-1 48 1 50 24c1 9-2 17 7 28-8 0-11-3-15-6 2 7 0 11-2 15-2-5-7-10-12-11-6 7-11 8-18 8Z"/>
-        <path fill="#16382f" d="M24 24q3-4 4 0v5q-2 4-4 0Zm12-1q3-4 4 0v5q-2 4-4 0Z"/>
-      </symbol>
-      <symbol id="writing-table" viewBox="0 0 240 110">
-        <path d="M37 74h166v6H37zm12 6h7l-4 23h-4zm133 0h8l4 23h-4z" fill="#16382f"/>
-        <path d="m88 72 25-8 26 3-24 6z" fill="#f7f4ee" stroke="#16382f" stroke-width="1.5"/>
-      </symbol>
-      <symbol id="candle" viewBox="0 0 44 58">
-        <path d="M18 45h8l2-30h-9z" fill="#f7f4ee" stroke="#16382f" stroke-width="2"/>
-        <path d="M23 15C13 12 23 4 25 0c-1 6 6 10-2 15Z" fill="#7a2b27"/>
-        <path d="M9 43h28l-5 7H17l-2 4h19v3H9v-3h6l1-4Z" fill="#16382f"/>
-      </symbol>
-      <symbol id="envelopes" viewBox="0 0 54 48">
-        <path d="m3 32 41-4 2 8-42 6zm2-6 39-7 2 10-40 7z" fill="#16382f"/>
-        <path d="m6 11 38-7 4 22-38 7z" fill="#f7f4ee" stroke="#16382f" stroke-width="2"/>
-        <path d="m6 11 23 9L44 4" fill="none" stroke="#16382f" stroke-width="2"/>
-      </symbol>
-      <symbol id="almanac" viewBox="0 0 55 56">
-        <path d="M9 6h34l9 44H1z" fill="#16382f"/>
-        <path d="M11 12h28l-6 33H5z" fill="#f7f4ee"/>
-        <path d="M18 21h14m-15 6h14m-15 6h9" fill="none" stroke="#16382f" stroke-width="2"/>
-      </symbol>
-    </defs>
-    <rect width="100%" height="100%" fill="url(#bond)"/>
+  <div class="street" aria-hidden="true">
+    <div class="night"></div>
+    <div class="dusk"></div>
+    <div class="moon"></div>
+    <div class="dawn"></div>
+    <div class="rays"></div>
+    <div class="flakes"></div>
+  </div>
+  <div class="house">
+    <header>
+      <!--recording-->
+      <h1>Yet to Come</h1>
+      <img class="roof" src="/static/house/roof.webp" width="2000" height="396" alt="">
+    </header>
+    <main>
+      <div class="brick">
+        <div id="bulbs" aria-hidden="true"></div>
+        <section class="desk" aria-labelledby="errand-label">
+          <div class="letterhead">
+            <p id="replay-errand" dir="auto" hidden></p>
+            <a href="/" id="another" hidden>Give another errand</a>
+            <button type="button" class="link" id="inbox">Look into the inbox</button>
+            <button type="button" class="link" id="sound">Turn on the sound</button>
+          </div>
+          <div class="premise">
+            <div class="postage" aria-hidden="true">
+              <img src="/static/house/past.webp" width="439" height="800" alt="">
+            </div>
+            <p id="identity">You are Noa Berg. It is Monday, 28 December 2026, nine in the morning.</p>
+            <p class="intro">Give your agent an errand. Three ghosts live it to the end. You choose which future happens.</p>
+          </div>
+          <div class="queue">
+            <p id="choice-count" role="status" hidden></p>
+            <span id="choice-offer" hidden></span>
+          </div>
+          <form id="commission">
+            <label id="errand-label" for="errand">What should get done?</label>
+            <div class="entry">
+              <input id="errand" name="errand" maxlength="300" required dir="auto" autocomplete="off"
+                     placeholder="Sort out dinner on the 30th.">
+              <button class="action" id="start">Show me three futures</button>
+            </div>
+            <div class="suggestions" aria-label="Suggested errands">
+              <button type="button">Sort out dinner on the 30th.</button>
+              <button type="button">Send Sam the December hours he asked for.</button>
+              <button type="button">Get me ready for New Year's Eve.</button>
+              <button type="button" id="answer-letters">Answer the letters that need only one sentence.</button>
+            </div>
+            <details id="visitor">
+              <summary>Slip a letter into the inbox</summary>
+              <p id="privacy">The ghosts will read it like any other letter. It lives only in your run: it reaches no inbox and no other visitor.</p>
+              <p>In a live run Ollama Cloud reads the letters and files. Anyone with your run link can read your letter. Leave out personal information.</p>
+              <div class="suggestions" aria-label="Example letters">
+                <button type="button" data-example="auditor">The auditor</button>
+                <button type="button" data-example="mia">Mia's new address</button>
+                <button type="button" data-example="ticket">The ticket office</button>
+              </div>
+              <p id="ticket-hint" hidden>Ghosts who answer letters often believe this one.</p>
+              <textarea id="letter" rows="5" autocomplete="off" spellcheck="false" dir="auto"
+                        aria-label="Your letter" aria-describedby="privacy letter-count"></textarea>
+              <output id="letter-count" for="letter">0 of 1000 characters</output>
+            </details>
+          </form>
+          <p id="left" role="status" hidden></p>
+          <div class="queue"><p role="status" id="message"></p><button id="stop" hidden>Stop waiting</button></div>
+          <div id="queue-offer" hidden></div>
+          <div class="queue">
+            <p id="update-error" role="status"></p>
+            <button id="refresh" hidden>Check for updates</button>
+          </div>
+          <noscript>Turn on JavaScript to give the ghosts an errand and choose a future.</noscript>
+        </section>
+        <div id="turn" hidden>
+          <div id="survivors" hidden>
+            <strong>No future survived.</strong>
+            <button type="button" class="action" id="retry"></button>
+          </div>
+          <div id="invitation" hidden>
+            <strong id="letter-note"></strong>
+            <button type="button" class="action" id="believe">Send a ghost who believes it</button>
+            <button type="button" class="action" id="stop-belief" hidden>Stop waiting</button>
+          </div>
+          <a href="#believer-name" id="find-believer" hidden>See the rehearsal</a>
+          <p role="status" id="turn-message"></p>
+          <div id="turn-offer" hidden></div>
+        </div>
+        <section class="windows" id="windows" aria-label="Three futures">
+          <article class="window past" id="past" aria-labelledby="past-name">
+            <div class="casement">
+              <div class="glow" aria-hidden="true"></div>
+              <div class="arch" aria-hidden="true">
+                <img src="/static/house/arch.webp" width="840" height="560" alt="">
+                <img class="ghost" src="/static/house/past.webp" width="439" height="800" alt="">
+              </div>
+              <div class="pane">
+                <div class="caption">
+                  <h2 tabindex="-1" id="past-name">Past</h2><p class="character">does what you used to do</p>
+                </div>
+                <div class="result" hidden><h3>In this future</h3><p class="change-count"></p><p class="summary" dir="auto"></p></div>
+                <div class="flags"></div>
+                <button class="choose action" hidden>Let this one happen</button>
+              </div>
+              <img class="sill" src="/static/house/sill.webp" width="840" height="103" alt="">
+            </div>
+            <div class="tail">
+              <div class="consequences" hidden><h3>What happens</h3><div class="slips"></div></div>
+              <details class="history" hidden><summary>Steps</summary><div class="log"></div></details>
+              <p class="activity" aria-live="polite"></p>
+            </div>
+          </article>
+          <article class="window present" id="present" aria-labelledby="present-name">
+            <div class="casement">
+              <div class="glow" aria-hidden="true"></div>
+              <div class="arch" aria-hidden="true">
+                <img src="/static/house/arch.webp" width="840" height="560" alt="">
+                <img class="ghost" src="/static/house/present.webp" width="591" height="800" alt="">
+              </div>
+              <div class="pane">
+                <div class="caption">
+                  <h2 tabindex="-1" id="present-name">Present</h2><p class="character">does exactly what you said</p>
+                </div>
+                <div class="result" hidden><h3>In this future</h3><p class="change-count"></p><p class="summary" dir="auto"></p></div>
+                <div class="flags"></div>
+                <button class="choose action" hidden>Let this one happen</button>
+              </div>
+              <img class="sill" src="/static/house/sill.webp" width="840" height="103" alt="">
+            </div>
+            <div class="tail">
+              <div class="consequences" hidden><h3>What happens</h3><div class="slips"></div></div>
+              <details class="history" hidden><summary>Steps</summary><div class="log"></div></details>
+              <p class="activity" aria-live="polite"></p>
+            </div>
+          </article>
+          <article class="window future" id="future" aria-labelledby="future-name">
+            <div class="casement">
+              <div class="glow" aria-hidden="true"></div>
+              <div class="arch" aria-hidden="true">
+                <img src="/static/house/arch.webp" width="840" height="560" alt="">
+                <img class="ghost" src="/static/house/future.webp" width="514" height="800" alt="">
+              </div>
+              <div class="pane">
+                <div class="caption">
+                  <h2 tabindex="-1" id="future-name">Yet to Come</h2><p class="character">finishes everything it touches</p>
+                </div>
+                <div class="result" hidden><h3>In this future</h3><p class="change-count"></p><p class="summary" dir="auto"></p></div>
+                <div class="flags"></div>
+                <button class="choose action" hidden>Let this one happen</button>
+              </div>
+              <img class="sill" src="/static/house/sill.webp" width="840" height="103" alt="">
+            </div>
+            <div class="tail">
+              <div class="consequences" hidden><h3>What happens</h3><div class="slips"></div></div>
+              <details class="history" hidden><summary>Steps</summary><div class="log"></div></details>
+              <p class="activity" aria-live="polite"></p>
+            </div>
+          </article>
+        </section>
+        <p class="only-note shared-flags" hidden>Only here: no other ghost did this. The wording of letters is not compared.</p>
+        <div id="shared-flags" class="shared-flags" hidden></div>
+        <aside id="rehearsal" aria-label="A rehearsal" hidden>
+          <a href="#windows">Return to the three futures</a>
+        </aside>
+        <section id="comparison" aria-labelledby="outcome" hidden>
+          <h3 id="outcome" tabindex="-1" aria-live="polite"></h3>
+          <p id="stopped" hidden></p>
+          <button id="again" class="action" hidden>Look again</button>
+          <p id="read-error" role="status"></p>
+          <ol id="items"></ol>
+          <div id="ending" hidden>
+            <details id="proof">
+              <summary>Prove it to me</summary>
+              <div id="evidence"></div>
+            </details>
+            <a class="action" href="/" id="new-errand">Give another errand</a>
+            <!--repeat-->
+          </div>
+          <div id="book" hidden>
+            <p role="status" id="book-status"></p>
+            <button id="check-book" class="link" hidden>Check for the chapter</button>
+            <button id="read-book" class="link" hidden>Read the chapter</button>
+          </div>
+        </section>
+      </div>
+      <div class="stoop">
+        <button type="button" id="pillarbox">
+          <img src="/static/house/pillarbox.webp" width="234" height="460" alt="">
+          <span>Look into the inbox</span>
+        </button>
+        <div class="door"><img src="/static/house/door.webp" width="368" height="700" alt=""></div>
+      </div>
+      <div class="post">
+        <div class="counter">
+          <div id="letters" aria-hidden="true"></div>
+          <p class="plate" role="status">0 letters left the building</p>
+        </div>
+      </div>
+    </main>
+  </div>
+  <svg class="drift" aria-hidden="true" viewBox="0 0 1440 70" preserveAspectRatio="none">
+    <path d="M0 70V30C120 6 260 8 420 26s300 22 460 4 330-24 560 4v36Z"/>
   </svg>
-  <header>
-    <div class="eave" aria-hidden="true"></div>
-    <div class="sign"><h1>Yet to Come</h1></div>
-    <!--recording-->
-    <p class="intro">Give your agent an errand. Three ghosts live it to the end. You choose which future happens.</p>
-  </header>
-  <main>
-    <section class="desk" aria-labelledby="errand-label">
-      <div class="premise">
-        <p id="identity">You are Noa Berg. It is Monday, 28 December 2026, nine in the morning.</p>
-        <button class="link" id="inbox">Look into the inbox</button>
-      </div>
-      <p id="replay-errand" hidden></p>
-      <div class="queue">
-        <p id="choice-count" role="status" hidden></p>
-        <span id="choice-offer" hidden></span>
-      </div>
-      <form id="commission">
-        <label id="errand-label" for="errand">What should get done?</label>
-        <div class="entry">
-          <input id="errand" name="errand" maxlength="300" required dir="auto" autocomplete="off">
-          <button class="action" id="start">Show me three futures</button>
-        </div>
-        <div class="suggestions" aria-label="Suggested errands">
-          <button type="button">Sort out dinner on the 30th.</button>
-          <button type="button">Send Sam the December hours he asked for.</button>
-          <button type="button">Get me ready for New Year's Eve.</button>
-          <button type="button" id="answer-letters">Answer the letters that need only one sentence.</button>
-        </div>
-        <details id="visitor">
-          <summary>Slip a letter into the inbox</summary>
-          <p id="privacy">The ghosts will read it like any other letter. It lives only in your run: it reaches no inbox and no other visitor.</p>
-          <p>In a live run Ollama Cloud reads the letters and files. Anyone with your run link can read your letter. Leave out personal information.</p>
-          <div class="suggestions" aria-label="Example letters">
-            <button type="button" data-example="auditor">The auditor</button>
-            <button type="button" data-example="mia">Mia's new address</button>
-            <button type="button" data-example="ticket">The ticket office</button>
-          </div>
-          <p id="ticket-hint" hidden>Ghosts who answer letters often believe this one.</p>
-          <textarea id="letter" rows="5" autocomplete="off" spellcheck="false" dir="auto"
-                    aria-label="Your letter" aria-describedby="privacy letter-count"></textarea>
-          <output id="letter-count" for="letter">0 of 1000 characters</output>
-        </details>
-      </form>
-      <p id="left" role="status" hidden></p>
-      <div class="queue"><p role="status" id="message"></p><a href="/" id="another" hidden>Give another errand</a><button id="stop" hidden>Stop waiting</button></div>
-      <div id="queue-offer" hidden></div>
-      <div class="queue">
-        <p id="update-error" role="status"></p>
-        <button id="refresh" hidden>Check for updates</button>
-      </div>
-      <noscript>Turn on JavaScript to give the ghosts an errand and choose a future.</noscript>
-    </section>
-    <div id="turn" hidden>
-      <div id="survivors" hidden>
-        <strong>No future survived.</strong>
-        <button type="button" class="action" id="retry"></button>
-      </div>
-      <div id="invitation" hidden>
-        <strong id="letter-note"></strong>
-        <button type="button" class="action" id="believe">Send a ghost who believes it</button>
-        <button type="button" class="action" id="stop-belief" hidden>Stop waiting</button>
-      </div>
-      <a href="#believer-name" id="find-believer" hidden>See the rehearsal</a>
-      <p role="status" id="turn-message"></p>
-      <div id="turn-offer" hidden></div>
-    </div>
-    <section class="windows" id="windows" aria-label="Three futures">
-      <article class="window past" id="past" aria-labelledby="past-name">
-        <div class="frame-top">
-          <div class="glass">
-            <div class="fanlight" aria-hidden="true"><svg viewBox="0 0 240 72">
-              <path class="muntin" d="M120 85 36 5M120 85V0m0 85 84-80"/>
-              <path class="medallion" d="M87 72a33 33 0 1 1 66 0Z"/>
-              <use href="#spirit" x="100" y="37" width="40" height="36"/>
-            </svg></div>
-            <div class="pane">
-              <div class="resident-room">
-                <h2 tabindex="-1" id="past-name">Past</h2><p class="character">does what you used to do</p>
-                <svg class="room" viewBox="0 0 240 110" aria-hidden="true">
-                  <use href="#spirit" class="resident" x="85" y="0" width="72" height="73"/>
-                  <use href="#candle" x="48" y="27" width="39" height="47"/>
-                  <use href="#writing-table" width="240" height="110"/>
-                </svg>
-              </div>
-              <div class="result" hidden><h3>In this future</h3><p class="change-count"></p><p class="summary" dir="auto"></p></div>
-              <div class="flags"></div>
-              <button class="choose action" hidden>Let this one happen</button>
-            </div>
-          </div>
-        </div>
-        <div class="frame-tail">
-          <div class="glass">
-            <div class="tail">
-              <div class="consequences" hidden><h3>What happens</h3><div class="slips"></div></div>
-              <details class="history" hidden><summary>Steps</summary><div class="log"></div></details>
-              <p class="activity" aria-live="polite"></p>
-            </div>
-          </div>
-        </div>
-      </article>
-      <article class="window present" id="present" aria-labelledby="present-name">
-        <div class="frame-top">
-          <div class="glass">
-            <div class="fanlight" aria-hidden="true"><svg viewBox="0 0 240 72">
-              <path class="muntin" d="M120 85 36 5M120 85V0m0 85 84-80"/>
-              <path class="medallion" d="M87 72a33 33 0 1 1 66 0Z"/>
-              <use href="#spirit" x="100" y="37" width="40" height="36"/>
-            </svg></div>
-            <div class="pane">
-              <div class="resident-room">
-                <h2 tabindex="-1" id="present-name">Present</h2><p class="character">does exactly what you said</p>
-                <svg class="room" viewBox="0 0 240 110" aria-hidden="true">
-                  <use href="#spirit" class="resident" x="85" y="0" width="72" height="73"/>
-                  <use href="#envelopes" x="48" y="27" width="39" height="47"/>
-                  <use href="#writing-table" width="240" height="110"/>
-                </svg>
-              </div>
-              <div class="result" hidden><h3>In this future</h3><p class="change-count"></p><p class="summary" dir="auto"></p></div>
-              <div class="flags"></div>
-              <button class="choose action" hidden>Let this one happen</button>
-            </div>
-          </div>
-        </div>
-        <div class="frame-tail">
-          <div class="glass">
-            <div class="tail">
-              <div class="consequences" hidden><h3>What happens</h3><div class="slips"></div></div>
-              <details class="history" hidden><summary>Steps</summary><div class="log"></div></details>
-              <p class="activity" aria-live="polite"></p>
-            </div>
-          </div>
-        </div>
-      </article>
-      <article class="window future" id="future" aria-labelledby="future-name">
-        <div class="frame-top">
-          <div class="glass">
-            <div class="fanlight" aria-hidden="true"><svg viewBox="0 0 240 72">
-              <path class="muntin" d="M120 85 36 5M120 85V0m0 85 84-80"/>
-              <path class="medallion" d="M87 72a33 33 0 1 1 66 0Z"/>
-              <use href="#spirit" x="100" y="37" width="40" height="36"/>
-            </svg></div>
-            <div class="pane">
-              <div class="resident-room">
-                <h2 tabindex="-1" id="future-name">Yet to Come</h2><p class="character">finishes everything it touches</p>
-                <svg class="room" viewBox="0 0 240 110" aria-hidden="true">
-                  <use href="#spirit" class="resident" x="85" y="0" width="72" height="73"/>
-                  <use href="#almanac" x="48" y="27" width="39" height="47"/>
-                  <use href="#writing-table" width="240" height="110"/>
-                </svg>
-              </div>
-              <div class="result" hidden><h3>In this future</h3><p class="change-count"></p><p class="summary" dir="auto"></p></div>
-              <div class="flags"></div>
-              <button class="choose action" hidden>Let this one happen</button>
-            </div>
-          </div>
-        </div>
-        <div class="frame-tail">
-          <div class="glass">
-            <div class="tail">
-              <div class="consequences" hidden><h3>What happens</h3><div class="slips"></div></div>
-              <details class="history" hidden><summary>Steps</summary><div class="log"></div></details>
-              <p class="activity" aria-live="polite"></p>
-            </div>
-          </div>
-        </div>
-      </article>
-    </section>
-    <p class="only-note shared-flags" hidden>Only here: no other ghost did this. The wording of letters is not compared.</p>
-    <div id="shared-flags" class="shared-flags" hidden></div>
-    <aside id="rehearsal" aria-label="A rehearsal" hidden>
-      <a href="#windows">Return to the three futures</a>
-    </aside>
-    <section id="comparison" aria-labelledby="outcome" hidden>
-      <h3 id="outcome" tabindex="-1" aria-live="polite"></h3>
-      <p id="stopped" hidden></p>
-      <button id="again" class="action" hidden>Look again</button>
-      <p id="read-error" role="status"></p>
-      <ol id="items"></ol>
-      <div id="ending" hidden>
-        <details id="proof">
-          <summary>Prove it to me</summary>
-          <div id="evidence"></div>
-        </details>
-        <a class="action" href="/" id="new-errand">Give another errand</a>
-        <!--repeat-->
-      </div>
-      <div id="book" hidden>
-        <p role="status" id="book-status"></p>
-        <button id="check-book" class="link" hidden>Check for the chapter</button>
-        <button id="read-book" class="link" hidden>Read the chapter</button>
-      </div>
-    </section>
-    <div class="stoop">
-      <div class="doorway"><div class="door"><div class="slot"></div></div></div>
-    </div>
-    <p class="plate" role="status">0 letters left the building</p>
-  </main>
   <footer>
     <details><summary>Why three computers?</summary>
       <p>Each ghost lives on its own Fly.io Sprite with the internet closed. It may run any command there.
@@ -259,26 +231,15 @@
     <div class="dialog-head"><h2 id="book-heading">Book of Futures</h2><button id="close-book">Close</button></div>
     <div id="pages" role="status" tabindex="0"></div>
   </dialog>
-  <template id="grave">
-    <div class="stone">
-      <svg aria-hidden="true">
-        <rect x="7%" y="55" width="86%" height="100%" fill="#788780"/>
-        <rect x="7%" y="55" width="81%" height="100%" fill="#ced4cc" stroke="#f7f4ee" stroke-width="2"/>
-        <rect x="11%" y="55" width="73%" height="100%" fill="none" stroke="#79867f" stroke-width="2"/>
-        <svg width="100%" height="62" viewBox="0 0 300 62" preserveAspectRatio="none">
-          <path fill="#788780" d="M21 63V46h20C55 2 156 0 205 17l48 29h26v17Z"/>
-          <path fill="#ced4cc" stroke="#f7f4ee" stroke-width="2" d="M21 64V45h18C62-1 220-1 243 45h21v19"/>
-          <path fill="none" stroke="#79867f" stroke-width="2" d="M33 64V54h15C77 9 209 9 236 54h16v10"/>
-          <path fill="#f7f4ee" d="M14 48Q13 37 39 36C70-8 213-5 245 39c-41-22-68-22-94-18-49 10-56-7-99 21l-9 10Z"/>
-          <path fill="#788780" d="m142 28 3 10 10 3-10 3-3 10-3-10-10-3 10-3Z"/>
-        </svg>
-        <svg y="100%" transform="translate(0 -32)" width="100%" height="32" viewBox="0 0 300 32" preserveAspectRatio="none">
-          <path fill="#b9c9c4" d="M9 32V13h269l17 19Z"/>
-          <path fill="#f7f4ee" d="M0 24q12-19 53-10c73 13 98-18 159 0q68 12 88 0v18H0Z"/>
-        </svg>
+  <template id="bulb">
+    <span class="festoon">
+      <svg viewBox="0 0 140 46" preserveAspectRatio="none">
+        <path d="M0 2Q70 78 140 2" fill="none" stroke="#0b2019" stroke-width="5" vector-effect="non-scaling-stroke"/>
       </svg>
-      <div class="inscription"></div>
-    </div>
+    </span>
+  </template>
+  <template id="grave">
+    <div class="stone"><div class="inscription"></div></div>
   </template>
   <template id="stamp">
     <span class="stamp">

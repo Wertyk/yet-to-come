@@ -105,6 +105,12 @@ class ResponsePolicy:
                 message["headers"].extend((k.encode(), v.encode()) for k, v in HEADERS.items())
                 if scope["path"].startswith("/api/"):
                     message["headers"].append((b"cache-control", b"no-store"))
+                elif scope["path"].startswith(("/static/house/", "/static/sound/")) and message["status"] in (
+                    200,
+                    206,
+                    304,
+                ):
+                    message["headers"].append((b"cache-control", b"public, max-age=3600"))
             await send(message)
 
         try:

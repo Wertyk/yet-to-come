@@ -29,20 +29,30 @@ function check(item) {
   evidence.append(proof);
 }
 
-function reveal(commit, instant) {
+function headline(text) {
+  const score = /\d+ of \d+$/.exec(text);
+  if (score) outcome.replaceChildren(text.slice(0, score.index), el('span', score[0], 'score'));
+  else outcome.textContent = text;
+}
+
+function reveal(commit, instant, stamped) {
   let index = 0;
+  function tick() {
+    show();
+    stamped();
+  }
   function show() {
     do {
       check(commit.items[index++]);
     } while (index < commit.items.length && (instant || reduced.matches));
-    if (index < commit.items.length) timer = setTimeout(show, 350);
+    if (index < commit.items.length) timer = setTimeout(tick, 350);
     else {
-      outcome.textContent = commit.headline;
+      headline(commit.headline);
       ending.hidden = false;
     }
   }
   if (instant || reduced.matches) show();
-  else timer = setTimeout(show, 350);
+  else timer = setTimeout(tick, 350);
 }
 
 const headlines = {
@@ -53,7 +63,7 @@ const headlines = {
   unreadable: 'The keeper could not read the world. The comparison is unfinished.'
 };
 
-export function showComparison(previous, next) {
+export function showComparison(previous, next, stamped = () => {}) {
   const commit = next?.commit;
   const before = previous?.commit;
   comparison.hidden = !commit;
@@ -68,7 +78,7 @@ export function showComparison(previous, next) {
     return;
   }
   if (!before) {
-    document.getElementById(commit.ghost).querySelector('.resident-room').after(comparison);
+    document.getElementById(commit.ghost).querySelector('.tail').prepend(comparison);
     // Opening a saved comparison should never move the reader.
     if (!previous && beginsComparison({}, next)) scrolled = true;
   }
@@ -82,9 +92,9 @@ export function showComparison(previous, next) {
   again.hidden = commit.phase !== 'unreadable';
   document.getElementById('read-error').textContent = '';
   outcome.textContent = headlines[commit.phase];
-  if (commit.phase === 'verified' && commit.items.length) reveal(commit, !previous);
+  if (commit.phase === 'verified' && commit.items.length) reveal(commit, !previous, stamped);
 
-  const phone = matchMedia('(max-width: 800px)').matches;
+  const phone = matchMedia('(width < 900px)').matches;
   if (previous && !scrolled && (phone ? beginsComparison(previous, next) : !before)) {
     scrolled = true;
     const target = phone ? comparison : document.getElementById('windows');

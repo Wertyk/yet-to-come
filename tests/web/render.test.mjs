@@ -147,7 +147,7 @@ test('the comparison reveals once, orders the proof with the stamps and skips mo
       append(...nodes) { this.children.push(...nodes); },
       replaceChildren() { this.children = []; },
       querySelector() { return this; },
-      after() {},
+      prepend(...nodes) { this.children.unshift(...nodes); },
       scrollIntoView() { scrolls.push(id); }
     };
   }

@@ -209,7 +209,17 @@ async def test_scripted_house_serves_its_modules_and_keeps_the_rehearsal_separat
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client,
     ):
-        for name in ("app.js", "comparison.mjs", "render.mjs", "elements.mjs", "updates.mjs"):
+        for name in (
+            "app.js",
+            "comparison.mjs",
+            "elements.mjs",
+            "house.mjs",
+            "render.mjs",
+            "replay.mjs",
+            "scene.mjs",
+            "sound.mjs",
+            "updates.mjs",
+        ):
             module = await client.get("/static/" + name)
             assert module.status_code == 200
             assert "javascript" in module.headers["content-type"]

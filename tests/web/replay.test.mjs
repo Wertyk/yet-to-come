@@ -12,7 +12,7 @@ test('the replay page lets only the original ghost through and never posts a cho
         add: name => classes.add(name), contains: name => classes.has(name),
         toggle(name, on) { if (on) classes.add(name); else classes.delete(name); }
       },
-      children: [], textContent: '', hidden: false,
+      dataset: {}, children: [], textContent: '', hidden: false,
       querySelector(selector) {
         if (!controls.has(selector)) {
           const child = element();
@@ -24,7 +24,10 @@ test('the replay page lets only the original ghost through and never posts a cho
       },
       querySelectorAll: () => [], contains: () => false, cloneNode: element,
       append(...children) { this.children.push(...children); },
-      replaceChildren() { this.children = []; },
+      replaceChildren(...children) {
+        this.children = children;
+        this.textContent = children.map(node => node.textContent ?? node).join('');
+      },
       get lastElementChild() { return {remove: () => this.children.pop()}; },
       prepend() {}, toggleAttribute() {}, setAttribute() {}, addEventListener() {}, scrollIntoView() {}
     };
@@ -35,8 +38,9 @@ test('the replay page lets only the original ghost through and never posts a cho
   const calls = [], queue = [];
   const tape = JSON.parse(await readFile(new URL('../fixtures/replay.json', import.meta.url)));
   get('#stamp').content = {firstElementChild: {cloneNode: element}};
+  get('#bulb').content = {firstElementChild: {cloneNode: element}};
   const globals = {
-    document: {...page, getElementById: id => get('#' + id), createElement: element,
+    document: {...page, documentElement: element(), getElementById: id => get('#' + id), createElement: element,
       querySelectorAll: selector => selector === '.window' ? panels : []},
     location: {pathname: '/replay'}, window: page,
     matchMedia: () => ({matches: false})
@@ -52,7 +56,10 @@ test('the replay page lets only the original ghost through and never posts a cho
   await import('../../packages/keeper/src/keeper/adapters/web/static/app.js');
   await new Promise(resolve => setImmediate(resolve));
   const drain = () => { while (queue.length) queue.shift()(); };
+  queue.shift()();
+  assert.equal(document.documentElement.dataset.scene, 'dreaming');
   drain();
+  assert.equal(document.documentElement.dataset.scene, 'choosing');
   assert.equal(get('#replay-errand').textContent, 'Sort out dinner on the 30th.');
   for (const panel of panels) {
     assert.equal(panel.querySelector('.choose').hidden, panel.id !== 'future');
@@ -64,6 +71,10 @@ test('the replay page lets only the original ghost through and never posts a cho
   await get('#future').querySelector('.choose').onclick();
   drain();
   assert.equal(get('#outcome').textContent, 'The prophecy came true: 7 of 7');
+  assert.equal(get('#outcome').children.at(-1).textContent, '7 of 7');
+  assert.equal(document.documentElement.dataset.scene, 'morning');
+  assert.equal(get('#bulbs').children.length, 7);
+  assert.equal(get('#letters').children.length, 2);
   assert.equal(get('#ending').hidden, false);
   assert.equal(get('#book').hidden, true);
   assert.deepEqual(calls, [['/api/replay', {}]]);

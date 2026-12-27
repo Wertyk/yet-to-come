@@ -75,7 +75,7 @@ def test_one_live_plate_starts_at_zero() -> None:
     assert re.sub(r"<[^>]+>", "", plate) == "0 letters left the building"
 
 
-def test_each_window_puts_the_choice_before_the_slips_and_steps() -> None:
+def test_each_window_puts_flags_before_the_words_and_the_choice_before_slips_and_steps() -> None:
     windows = re.findall(r"<article\b.*?</article>", (STATIC / "index.html").read_text(), re.S)
     assert len(windows) == 3
     for window in windows:
@@ -84,14 +84,20 @@ def test_each_window_puts_the_choice_before_the_slips_and_steps() -> None:
             'class="character"',
             "In this future",
             'class="change-count"',
-            'class="summary"',
             'class="flags"',
+            'class="summary"',
+            "Read it all",
             "Let this one happen",
             "What happens",
             'class="slips"',
             ">Steps<",
         ]
         assert [window.index(part) for part in parts] == sorted(window.index(part) for part in parts)
+        (toggle,) = re.findall(r"<button\b[^>]*>Read it all</button>", window)
+        assert 'type="button"' in toggle
+        assert "hidden" in toggle
+        assert "disabled" not in toggle
+        assert "tabindex" not in toggle
 
 
 def test_hours_do_not_wrap_and_run_windows_can_scroll_to_the_top() -> None:
@@ -106,7 +112,14 @@ def test_arch_and_sill_frame_continuous_jambs_and_the_glow_sits_behind_all_windo
     assert 'id="spirit"' not in markup
     for window in re.findall(r"<article\b.*?</article>", markup, re.S):
         assert window.index("arch.webp") < window.index('class="pane"') < window.index("sill.webp")
-    assert re.search(r"\.pane,\s*\.tail\s*\{[^}]*jamb.png[^}]*repeat-y", css)
+    (jambs,) = re.findall(r"([^{}]+)\{[^{}]*jamb\.png[^{}]*repeat-y", css)
+    (dimmed,) = re.findall(r"([^{}]+)\{[^{}]*filter:\s*brightness\(var\(--dim\)\)", css)
+    frame = {part.strip() for part in dimmed.split(",")}
+    assert {".arch > img:first-child", ".sill", ".roof"} <= frame
+    for half in (".pane", ".tail"):
+        assert half + "::before" in jambs
+        assert half + "::before" in frame
+    assert frame.isdisjoint({".arch", ".ghost", ".window", ".pane", ".tail", ".casement"})
     assert re.search(r"\.glow\s*\{[^}]*z-index:\s*-1", css)
 
 

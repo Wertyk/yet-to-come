@@ -100,14 +100,67 @@ export function house(replay) {
   };
 }
 
+export function ghostWords(panel) {
+  const words = panel.querySelector('.words');
+  const summary = panel.querySelector('.summary');
+  const button = panel.querySelector('.read-more');
+  summary.id = panel.id + '-summary';
+  button.setAttribute('aria-controls', summary.id);
+  let expanded = false;
+  let preview = false;
+  let long = false;
+
+  function show() {
+    button.hidden = !preview || !long;
+    words.classList.toggle('folded', !button.hidden && !expanded);
+    button.setAttribute('aria-expanded', String(expanded));
+    const label = expanded ? 'Show less' : 'Read it all';
+    if (button.textContent !== label) button.textContent = label;
+  }
+  button.onclick = () => {
+    expanded = !expanded;
+    show();
+  };
+  // Measure the full paragraph. Only its wrapper ever changes height when folded.
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(([entry]) => {
+      const lineHeight = parseFloat(getComputedStyle(summary).lineHeight);
+      long = Math.round(entry.contentRect.height / lineHeight) > 4;
+      show();
+    }).observe(summary);
+  }
+
+  return (ghost, comparing) => {
+    const text = ghost?.summary || '';
+    if (summary.textContent !== text) summary.textContent = text;
+    words.hidden = !text;
+    if (!ghost) expanded = false;
+    preview = comparing && ghost?.status === 'finished' && !ghost.tombstone.length;
+    show();
+  };
+}
+
+function inscribe(node, text) {
+  // Keep the sentence's full stop with the last part of the address.
+  for (const word of text.split(/(\s+)/u)) {
+    const breaks = word.includes('@') ? /(?<=[/@])|(?=\.[^.,])/u : /(?<=\/)/u;
+    const [first, ...parts] = word.split(breaks);
+    node.append(first);
+    for (const part of parts) node.append(el('wbr'), part);
+  }
+}
+
 function inscription(reason) {
   const title = /^Here lies .+?\.(?= (?:A ghost |This demo |You do not ))/u.exec(reason);
-  if (!title) return el('p', reason);
-  const [first, ...parts] = title[0].split('/');
-  const heading = el('strong', first);
-  for (const part of parts) heading.append('/', el('wbr'), part);
   const paragraph = el('p');
-  paragraph.append(heading, reason.slice(title[0].length));
+  paragraph.dir = 'auto';
+  if (title) {
+    const heading = el('strong');
+    if (title[0].includes('@')) heading.className = 'address';
+    inscribe(heading, title[0]);
+    paragraph.append(heading);
+  }
+  inscribe(paragraph, reason.slice(title ? title[0].length : 0));
   return paragraph;
 }
 
@@ -119,6 +172,7 @@ export function gravestone(panel, ghost) {
   const tail = panel.querySelector('.tail');
   const result = panel.querySelector('.result');
   const flags = panel.querySelector('.flags');
+  const words = panel.querySelector('.words');
   const consequences = panel.querySelector('.consequences');
   const history = panel.querySelector('.history');
   if (buried) {
@@ -130,11 +184,11 @@ export function gravestone(panel, ghost) {
     review.open = history.contains(focus) || !!history.querySelector('details[open]');
     pane.append(stone);
     tail.prepend(review);
-    review.append(result, flags, consequences, history);
+    review.append(result, flags, words, consequences, history);
     if (review.contains(focus)) focus.focus({preventScroll: true});
   } else {
     pane.querySelector('.stone').remove();
-    panel.querySelector('.caption').after(result, flags);
+    panel.querySelector('.caption').after(result, flags, words);
     tail.prepend(consequences, history);
     tail.querySelector('.review').remove();
   }

@@ -156,7 +156,7 @@ h1 {
   margin: 0 calc(-1 * var(--gutter)) -1px;
   background: linear-gradient(#16233f,#16233f) center 15% / 84% 62% no-repeat;
 }
-.roof,.arch > img:first-child,.sill { filter: brightness(var(--dim)) }
+.roof,.arch > img:first-child,.pane::before,.tail::before,.sill { filter: brightness(var(--dim)) }
 .brick {
   --inset: clamp(10px,2.4vw,30px);
   position: relative;
@@ -390,7 +390,7 @@ textarea { display: block; width: 100%; resize: vertical; white-space: pre-wrap;
   position: relative;
   grid-row: 1;
   align-self: start;
-  z-index: 1;
+  z-index: 2;
   width: 100%;
   aspect-ratio: 3 / 2;
   pointer-events: none;
@@ -417,23 +417,37 @@ textarea { display: block; width: 100%; resize: vertical; white-space: pre-wrap;
 @keyframes bob { 50% { transform: translate(-50%,-10px) } }
 .pane,.tail {
   display: flow-root;
+  position: relative;
+  isolation: isolate;
   min-width: 0;
-  background: var(--pane) url("/static/house/jamb.png") center top / 100% 8px repeat-y;
+  background: var(--pane);
   padding-inline: 9.5%;
 }
+.pane::before,.tail::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: url("/static/house/jamb.png") center top / 100% 8px repeat-y;
+  pointer-events: none;
+}
+.chosen .tail::before,.shut .pane::before { content: none }
 /* The jambs overlap behind the arch, including its last fractional pixel.
    The arch's wider pane of light stops inside the frame. */
 .pane {
+  z-index: 1;
   grid-row: 2;
   margin-top: -2px;
   border-top: 2px solid transparent;
   padding-top: calc(min(74px,22%) + 8px);
 }
+.pane::before { top: -2px }
 .window:not(.working,.finished) .pane { min-height: 178px }
 .tail { grid-row: 3; padding-bottom: 22px }
 .sill {
   --lip: min(5%,var(--gutter) + var(--inset));
   position: relative;
+  z-index: 1;
   grid-row: 4;
   width: calc(100% + 2 * var(--lip));
   margin: -8px calc(-1 * var(--lip)) 0;
@@ -444,7 +458,10 @@ textarea { display: block; width: 100%; resize: vertical; white-space: pre-wrap;
 .result,.working .log { border-top: 2px solid currentColor; padding-top: 10px }
 .result h3,.consequences h3 { font-size: 16px; margin-bottom: 6px }
 .change-count { margin: 0 0 8px; font-size: 18px; font-weight: 800; line-height: 1.35 }
-.summary { font-size: 16px; margin: 0 0 12px }
+.words { font-size: 16px; margin-bottom: 12px }
+.summary { margin: 0 }
+.folded .preview { max-height: 4lh; overflow: clip }
+.read-more { display: block; font-weight: 600 }
 .flags { font-size: 15px; font-weight: 600; line-height: 1.4 }
 .flags > * { margin: 0 0 12px; padding: 9px 12px; color: #fff; background: var(--brick); border-radius: 2px }
 .flags > details { padding-block: 0 }
@@ -462,26 +479,39 @@ textarea { display: block; width: 100%; resize: vertical; white-space: pre-wrap;
    needs the full height, without gaps for other ghosts' flags or buttons. */
 @media (min-width: 801px) {
   .run-shown .windows { min-height: 100vh }
+  /* The invitation can appear above the arches after the initial scroll.
+     Keep the ghosts' heads 16% from the top. The new overlap is 4.5% of
+     the arch height, or 3% of the pane width. */
+  [data-scene="choosing"] #turn:not([hidden]) + .windows .ghost { height: 88.5%; bottom: -4.5% }
+  [data-scene="choosing"] #turn:not([hidden]) + .windows .pane { padding-top: calc(3% + 8px) }
+  [data-scene="choosing"] .windows .character { margin-bottom: 6px }
+  [data-scene="choosing"] .windows .result { padding-top: 6px }
+  [data-scene="choosing"] .windows .result h3 { margin-bottom: 4px }
+  [data-scene="choosing"] .windows .change-count { font-size: 17px; line-height: 1.25; margin-bottom: 6px }
+  [data-scene="choosing"] .windows .flags > p { line-height: 1.25; padding: 4px 8px; margin-bottom: 6px }
+  [data-scene="choosing"] .windows .words { line-height: 1.375; margin-bottom: 6px }
+  [data-scene="choosing"] .windows .choose { min-height: 48px }
   @supports (grid-template-rows: subgrid) {
     .windows:not(:has(.chosen)):has(.finished) {
       container-type: inline-size;
-      grid-template-rows: auto auto auto auto auto 1fr auto;
+      grid-template-rows: auto auto auto auto auto auto 1fr auto;
     }
-    .windows:not(:has(.chosen)):has(.finished) .window { grid-row: 1 / span 7 }
+    .windows:not(:has(.chosen)):has(.finished) .window { grid-row: 1 / span 8 }
     .windows .finished:not(.shut,.chosen,.buried) { grid-template-rows: subgrid }
     .windows .finished:not(.shut,.chosen,.buried) .pane {
       display: grid;
       grid-template-columns: minmax(0,1fr);
       grid-template-rows: subgrid;
-      grid-row: 2 / span 4;
+      grid-row: 2 / span 5;
     }
     .windows .caption { grid-row: 1 }
     .windows .result { grid-row: 2 }
     .windows .flags { grid-row: 3 }
-    .choose,.not-chosen { grid-row: 4; align-self: start }
-    .windows .finished:not(.shut,.chosen,.buried) .tail { grid-row: 6 }
+    .windows .words { grid-row: 4 }
+    .choose,.not-chosen { grid-row: 5; align-self: start }
+    .windows .finished:not(.shut,.chosen,.buried) .tail { grid-row: 7 }
     .windows .finished:not(.shut,.chosen,.buried) .sill {
-      grid-row: 7;
+      grid-row: 8;
       /* Give the shared row a definite height before the subgrid resolves
          the image's percentage width. Each sill spans 110% of one column. */
       height: calc((100cqi - 2 * var(--window-gap)) / 3 * 1.1 * 103 / 840);
@@ -557,13 +587,14 @@ textarea { display: block; width: 100%; resize: vertical; white-space: pre-wrap;
 }
 .inscription p { margin: 0; min-width: 0 }
 .inscription strong { display: block; font: 400 clamp(15px,7cqi,18px)/1.25 var(--display); margin-bottom: 8px }
+.inscription strong.address { font-size: clamp(14px,6cqi,16px) }
 .review > summary { width: fit-content; margin: 0 auto; font-weight: bold }
 .buried .activity { text-align: center }
 
 /* Closed shutters and the one remaining window */
 .windows:has(.chosen) { display: flex; align-items: flex-start; gap: 26px var(--window-gap); margin-top: 30px }
 .shut { display: block; flex: 0 0 min(10vw,106px); aspect-ratio: 340 / 1039; perspective: 500px }
-.shut :is(.glow,.arch,.sill,.character,.stone,.result,.flags,.choose,.tail,.not-chosen) { display: none }
+.shut :is(.glow,.arch,.sill,.character,.stone,.result,.flags,.words,.choose,.tail,.not-chosen) { display: none }
 .shut .pane { display: contents }
 .shut::before,.shut::after {
   content: "";

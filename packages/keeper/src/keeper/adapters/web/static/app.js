@@ -2,7 +2,7 @@ import { allowance, identity, eventTime, isReal, slipState, letterInput, letterP
 import { updates } from './updates.mjs';
 import { playback } from './replay.mjs';
 import { el, details } from './elements.mjs';
-import { gravestone, house } from './house.mjs';
+import { ghostWords, gravestone, house } from './house.mjs';
 
 const $ = selector => document.querySelector(selector);
 const windows = [...document.querySelectorAll('.window')];
@@ -19,6 +19,7 @@ const reassurance = el('p', 'The rules flagged no private information.', 'reassu
 believer.querySelector('.caption').append(instructions, reassurance);
 $('#rehearsal').prepend(believer);
 const panels = [...windows, believer];
+const showWords = new Map(panels.map(panel => [panel, ghostWords(panel)]));
 const start = $('#start');
 const message = $('#message');
 const stop = $('#stop');
@@ -225,8 +226,6 @@ function renderPanel(panel, g, old) {
     if (g?.heading && heading.textContent !== g.heading) heading.textContent = g.heading;
     panel.querySelector('.consequences').hidden = !g?.slips.length;
     panel.querySelector('.change-count').textContent = g?.change_count || '';
-    const summary = panel.querySelector('.summary');
-    if (summary.textContent !== (g?.summary || '')) summary.textContent = g?.summary || '';
     rows(panel.querySelector('.slips'), g?.slips || [], slip);
     const flags = panel.querySelector('.flags');
     if (g && flags.childElementCount > g.flags.length) {
@@ -236,6 +235,7 @@ function renderPanel(panel, g, old) {
     }
     rows(flags, g?.flags || [], flag);
   }
+  showWords.get(panel)(g, panel === believer || (view?.status === 'ready' && !view.commit));
   for (const [i, node] of [...panel.querySelectorAll('.slip')].entries()) {
     const item = g.slips[i];
     node.querySelector('small').hidden = !item.only_here;

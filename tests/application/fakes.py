@@ -222,6 +222,12 @@ class MemoryFileWriter:
         self.faults.write("create_folder", lambda: self._folder(path))
 
     async def put(self, path: str, content: bytes) -> StoredFile:
+        return self._put(path, content, lambda _: True)
+
+    async def put_if_unchanged(self, path: str, content: bytes, previous_sha1: str | None) -> StoredFile:
+        return self._put(path, content, lambda current: digest(current) == previous_sha1)
+
+    def _put(self, path: str, content: bytes, can_replace: Callable[[bytes], bool]) -> StoredFile:
         def put() -> StoredFile:
             key = path_key(path)
             if any(path_key(p) == key for p in self.files.directories):
@@ -229,6 +235,9 @@ class MemoryFileWriter:
             parent, _, filename = path.rpartition("/")
             candidate = f"{self._folder(parent)}/{filename}" if parent else filename
             name = next((p for p in self.files.contents if path_key(p) == key), candidate)
+            current = self.files.contents.get(name)
+            if current is not None and current != content and not can_replace(current):
+                raise DeliveryUnknown("The file changed before the upload.")
             self.files.contents[name] = content
             return StoredFile("box-" + name, name, digest(content), len(content))
 
@@ -325,6 +334,8 @@ class MemoryRepository:
         run = self.runs[run_id]
         if run.commit is not None:
             return False
+        if run.believer_status == "working":
+            raise FutureClosed("The believer is still out. Choose when it is back.")
         if await self.unfinished_commit() is not None:
             raise Busy
         future = run.future(ghost)
@@ -364,13 +375,15 @@ class MemoryRepository:
             choice_from_future(r.future(r.commit.ghost)) for r in self.runs.values() if r.commit and r.commit.baseline
         )[-10:]
 
-    async def mark_unreadable(self, run_id: str) -> None:
+    async def mark_unreadable(self, run_id: str, *, notice: str | None = None) -> None:
+        self.runs[run_id] = replace(self.runs[run_id], choice_notice=notice)
         self._save(run_id, replace(self.runs[run_id].claimed(), phase="unreadable"))
 
     async def reopen_comparison(self, run_id: str) -> None:
         if (other := await self.unfinished_commit()) and other != run_id:
             raise Busy
         commit = self.runs[run_id].claimed()
+        self.runs[run_id] = replace(self.runs[run_id], choice_notice=None)
         self._save(run_id, replace(commit, phase="writing" if commit.needs_writes() else "verifying"))
 
     async def release_claim(self, run_id: str, notice: str = UNREAD_WORLD) -> None:

@@ -199,7 +199,56 @@ async def test_dev_comparison_reads_the_scripted_services(scene: str, score: int
             assert (await driver.wait(run.id)).claimed().phase == "verified"
 
 
+async def test_confirmed_letter_waits_for_the_listing_and_look_again_never_sends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    from scripts.dev import scripted_app
+
+    app = scripted_app("", pace=0)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client,
+    ):
+        driver = app.state.driver
+        run = await driver.wait(await driver.start("Sort out dinner on the 30th."))
+        url = "/api/runs/" + run.id
+        mail = driver.commit.mail
+
+        async def unlisted(*args: object) -> None:
+            return None
+
+        async def empty(*args: object) -> tuple[()]:
+            return ()
+
+        with monkeypatch.context() as delayed:
+            delayed.setattr(mail, "find_sent", unlisted)
+            delayed.setattr(mail, "sent_since", empty)
+            assert (await client.post(url + "/choose", json={"ghost": "past"})).status_code == 202
+            await driver.wait(run.id)
+            await driver.wait_book(run.id)
+            state = (await client.get(url)).json()
+            assert len(mail.sent) == 1
+            assert state["letters_sent"] == 1
+            assert state["commit"]["phase"] == "unreadable"
+            assert state["commit"]["items"] == []
+            assert state["commit"]["headline"] == (
+                "The mail service took the letter, but its list does not show it yet. The comparison is unfinished."
+            )
+            assert "0 letters left" not in repr(state)
+            assert "0 letters left" not in (await client.get(url + "/book")).text
+        assert (await client.post(url + "/look-again", json={})).status_code == 202
+        await driver.wait(run.id)
+        checked = (await client.get(url)).json()
+        assert checked["commit"]["headline"] == "The prophecy came true: 2 of 2"
+        assert checked["notice"] is None
+        assert checked["letters_sent"] == len(mail.sent) == 1
+
+
 async def test_scripted_house_serves_its_modules_and_keeps_the_rehearsal_separate() -> None:
+    import asyncio
+
     import httpx
 
     from scripts.dev import scripted_app
@@ -230,7 +279,25 @@ async def test_scripted_house_serves_its_modules_and_keeps_the_rehearsal_separat
         await app.state.driver.wait(run_id)
         original = (await client.get(url)).json()
         assert original["can_believe"]
+        fleet = app.state.driver.live.fleet
+        next_request = fleet.next
+        waiting, release = asyncio.Event(), asyncio.Event()
+
+        async def hold_first_request(ghost: str, life_id: str, after: int) -> object:
+            waiting.set()
+            await release.wait()
+            return await next_request(ghost, life_id, after)
+
+        fleet.next = hold_first_request
         assert (await client.post(url + "/believe", json={})).status_code == 202
+        async with asyncio.timeout(2):
+            await waiting.wait()
+        refusal = await client.post(url + "/choose", json={"ghost": "present"})
+        release.set()
+        assert refusal.status_code == 409
+        assert refusal.json()["detail"] == "The believer is still out. Choose when it is back."
+        assert "retry-after" not in refusal.headers
+        assert (await client.get(url)).json()["commit"] is None
         await app.state.driver.wait(run_id)
         rehearsal = (await client.get(url)).json()
         assert rehearsal["ghosts"] == original["ghosts"]

@@ -100,6 +100,14 @@ def test_each_window_puts_flags_before_the_words_and_the_choice_before_slips_and
         assert "tabindex" not in toggle
 
 
+def test_long_evidence_gets_the_full_paper_width_on_the_smallest_phones() -> None:
+    css = (STATIC / "app.css").read_text()
+    phone = css.split("@media (max-width: 375px)")[1]
+    assert re.search(r"#evidence section\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)", phone)
+    assert re.search(r"\.inscription p\s*\{[^}]*min-width:\s*0", css)
+    assert re.search(r"body\s*\{[^}]*overflow-wrap:\s*anywhere", css)
+
+
 def test_hours_do_not_wrap_and_run_windows_can_scroll_to_the_top() -> None:
     css = (STATIC / "app.css").read_text()
     assert re.search(r"\.hours\s*\{[^}]*white-space:\s*nowrap", css)

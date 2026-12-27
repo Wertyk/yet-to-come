@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import aiosqlite
 from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter
 
+from keeper.application.errors import DeliveryUnknown
 from keeper.application.ports import Baseline
 from keeper.domain.choices import Choice
 from keeper.domain.effects import ReplyEmail, SendEmail, reply_subject
@@ -134,6 +135,7 @@ class FileReader:
     def __init__(self) -> None:
         self.contents: dict[str, tuple[str, bytes]] = {}
         self.directories: dict[str, str] = {}
+        self.write_lock = asyncio.Lock()
 
     async def files(self) -> tuple[StoredFile, ...]:
         return tuple(
@@ -182,7 +184,19 @@ class FileWriter:
         path = self.reader.directories.get(key, path)
         await self._store(path, None, lambda: self._folder(path))
 
+    async def put_if_unchanged(self, path: str, content: bytes, previous_sha1: str | None) -> StoredFile:
+        # Writers share the same folder, and saving its durable record can suspend.
+        async with self.reader.write_lock:
+            current = self.reader.contents.get(path_key(path))
+            if current is not None and current[1] != content and _digest(current[1]) != previous_sha1:
+                raise DeliveryUnknown("The file changed before the upload.")
+            return await self._put(path, content)
+
     async def put(self, path: str, content: bytes) -> StoredFile:
+        async with self.reader.write_lock:
+            return await self._put(path, content)
+
+    async def _put(self, path: str, content: bytes) -> StoredFile:
         key = path_key(path)
         if key in self.reader.directories:
             raise ValueError("A directory occupies the file path.")

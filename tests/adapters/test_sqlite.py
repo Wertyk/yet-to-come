@@ -131,6 +131,27 @@ async def test_state_survives_a_restart(tmp_path: Path, clock: ManualClock, futu
         assert not await last.claim_commit("one", "past")
 
 
+@pytest.mark.parametrize("rehearse_first", [True, False])
+async def test_rehearsal_and_choice_exclude_each_other_in_the_reservation(
+    clock: ManualClock, future: Future, *, rehearse_first: bool
+) -> None:
+    async with RunRepository(":memory:", clock) as repo:
+        await repo.create_run("one", "Read.", "Please answer.")
+        await repo.save_future("one", future)
+        await repo.finish_run("one", "ready")
+        if rehearse_first:
+            await repo.reserve_believer("one")
+            with pytest.raises(FutureClosed, match="The believer is still out"):
+                await repo.claim_commit("one", "past")
+            assert await repo.choices_left() == repo.daily_choices
+            await repo.finish_believer("one", None)
+        assert await repo.claim_commit("one", "past")
+        starts = await repo.starts_left()
+        with pytest.raises(FutureClosed):
+            await repo.reserve_believer("one")
+        assert await repo.starts_left() == starts
+
+
 async def test_two_claims_one_winner(tmp_path: Path, clock: ManualClock, future: Future) -> None:
     path = tmp_path / "keeper.sqlite"
     async with RunRepository(path, clock) as repo:

@@ -350,8 +350,8 @@ def create_app(
         ghost = cast(Ghost, body["ghost"])
         try:
             commit = await reserve(request, partial(driver().choose, run_id, ghost))
-        except FutureClosed:
-            return error(409, "This future is unavailable, so choose a finished open window.")
+        except FutureClosed as refusal:
+            return error(409, str(refusal) or "This future is unavailable, so choose a finished open window.")
         except WorldChanged as refusal:
             return error(409, str(refusal))
         except Busy:
@@ -380,14 +380,15 @@ def create_app(
     @app.post("/api/runs/{run_id}/look-again")
     async def look_again(run_id: str, request: Request) -> Response:
         run = await known(run_id)
+        action = "Finish my choice" if run.commit and run.commit.needs_writes() else "Look again"
         if request.state.payload != {}:
-            return error(422, "Press Look again to check the original choice.")
+            return error(422, f"Press {action} to continue.")
         if not run.commit or run.commit.phase != "unreadable":
             return error(409, "There is no unfinished comparison to retry, so check the chosen window.")
         try:
             await driver().look_again(run_id)
         except Busy:
-            return error(409, "Another choice is being carried out, so press Look again shortly.")
+            return error(409, f"Another choice is being carried out, so press {action} shortly.")
         return JSONResponse({"run_id": run_id}, status_code=202)
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")

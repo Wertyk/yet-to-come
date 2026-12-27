@@ -8,6 +8,8 @@ from keeper.domain.overlay import dream_only
 from keeper.domain.text import excerpt
 from keeper.domain.world import CalendarEvent, StoredFile, World, path_key
 
+EMPTY_MAIL_LIST = "The mail service listed 0 letters."
+
 
 @dataclass(frozen=True, slots=True)
 class SentMessage:
@@ -104,14 +106,27 @@ def _matches_quote(original: str | None, quote: str) -> bool:
     )
 
 
-def _mail_prediction(effect: SendEmail | ReplyEmail) -> Prediction:
+def mail_promise(effect: SendEmail | ReplyEmail, names: Callable[[str], str] | None = None) -> str:
     files = tuple((f.filename, len(f.content)) for f in effect.files)
     to = _addresses(effect.to)
+    subject = effect.subject if names else excerpt(effect.subject)
+    if names:
+        to = names(to)
     action = "Send the reply" if isinstance(effect, ReplyEmail) else "Send the letter"
-    says = f"{action} “{excerpt(effect.subject)}” to {to} with {_attachments(files)}."
+    says = f"{action} “{subject}” to {to} with {_attachments(files)}."
     if isinstance(effect, ReplyEmail):
         says += " The reply includes the original letter as a quote."
-    return Prediction(effect.id, f"{says} Its text begins “{excerpt(effect.text)}”.")
+    return f"{says} Its text begins “{excerpt(effect.text)}”."
+
+
+def letter_reading(effect: SendEmail | ReplyEmail, text: str, names: Callable[[str], str]) -> str:
+    # Only the service's attribution names a sender. Leave the two letter bodies intact.
+    if isinstance(effect, ReplyEmail):
+        body, marker, tail = text.rpartition("\nOn ")
+        sender, newline, quote = tail.partition("\n")
+        if marker and sender.rstrip().endswith(" wrote:") and quote.startswith(">") and body.startswith(effect.text):
+            return body + marker + names(sender) + newline + quote
+    return text
 
 
 def _mail(effect: SendEmail | ReplyEmail, prediction: Prediction, matches: list[SentMessage]) -> Outcome:
@@ -195,11 +210,13 @@ def _calendar_prediction(
     index: int,
     final: FinalEvents,
     describe: Callable[[CalendarEvent], str] = iso_event,
+    titles: dict[str, str] | None = None,
 ) -> Prediction:
     promises: list[str] = []
     for uid, original in effect.changes().items():
         position, expected = final[uid]
-        says = f"Remove event “{uid}”" if original is None else f"Add {describe(original)}"
+        title = uid if titles is None else titles.get(uid, "calendar entry")
+        says = f"Remove event “{title}”" if original is None else f"Add {describe(original)}"
         if position > index:
             says += ", later removed" if expected is None else f", later replaced by {describe(expected)}"
         promises.append(says + ".")
@@ -233,7 +250,7 @@ def _calendar(
 
 def _delivery_summary(messages: tuple[SentMessage, ...], *, unexpected: bool = False) -> str:
     if not messages:
-        return "0 letters left the building."
+        return EMPTY_MAIL_LIST
     kind = "unexpected " if unexpected else ""
     noun = "letter" if len(messages) == 1 else "letters"
     recipients = _addresses(address for message in messages for address in message.to)
@@ -251,11 +268,14 @@ def _final_versions(effects: tuple[Effect, ...]) -> tuple[dict[str, tuple[int, U
     return uploads, calendar
 
 
-def dated_promises(changes: tuple[UpdateCalendar, ...]) -> dict[str, str]:
+def dated_promises(changes: tuple[UpdateCalendar, ...], seed: tuple[CalendarEvent, ...] = ()) -> dict[str, str]:
     """Use the original events, since even identical ISO ranges can differ on all-day status."""
     _, final = _final_versions(changes)
+    titles = {e.uid: e.title for e in seed}
+    titles.update((e.uid, e.title) for change in changes for e in change.added)
     return {
-        effect.id: _calendar_prediction(effect, index, final, dated_event).says for index, effect in enumerate(changes)
+        effect.id: _calendar_prediction(effect, index, final, dated_event, titles).says
+        for index, effect in enumerate(changes)
     }
 
 
@@ -264,7 +284,7 @@ def predictions(effects: tuple[Effect, ...]) -> tuple[Prediction, ...]:
     promises: list[Prediction] = []
     for index, effect in enumerate(effects):
         if isinstance(effect, (SendEmail, ReplyEmail)):
-            promise = _mail_prediction(effect)
+            promise = Prediction(effect.id, mail_promise(effect))
         elif isinstance(effect, UploadFile):
             last, version = uploads[path_key(effect.path)]
             promise = _upload_prediction(effect, version, last > index)

@@ -16,7 +16,6 @@ from keeper.application.ports import (
     CalendarCodec,
     Clock,
     Commit,
-    ConditionalFileWriter,
     Event,
     EventSink,
     FileReader,
@@ -240,10 +239,8 @@ class CommitFuture:
         async def write() -> None:
             if isinstance(effect, CreateFolder):
                 await writer.create_folder(effect.path)
-            elif isinstance(writer, ConditionalFileWriter):
-                await writer.put_if_unchanged(effect.path, effect.content, previous_sha1)
             else:
-                await writer.put(effect.path, effect.content)
+                await writer.put_if_unchanged(effect.path, effect.content, previous_sha1)
 
         if step.status == "pending":
             step = await self._attempt(run_id, ghost, step, write)

@@ -476,6 +476,8 @@ class RunRepository:
                 raise FutureClosed("Choose a finished future.")
             if run.commit is not None:
                 return False
+            if run.believer_status == "working":
+                raise FutureClosed("The believer is still out. Choose when it is back.")
             if await _row(db, "SELECT 1 FROM runs WHERE phase IN ('claimed','writing','verifying')"):
                 raise Busy("Another commit is unfinished.")
             future = run.future(ghost)
@@ -563,11 +565,12 @@ class RunRepository:
             (run_id, self._day(), run_id),
         )
 
-    async def mark_unreadable(self, run_id: str) -> None:
+    async def mark_unreadable(self, run_id: str, *, notice: str | None = None) -> None:
         async with self._transaction() as db:
             commit = await self._claimed(db, run_id)
             if commit.phase in {"verifying", "writing"}:
                 await self._save(db, run_id, replace(commit, phase="unreadable"))
+                await db.execute("UPDATE runs SET choice_notice=? WHERE id=?", (notice, run_id))
                 await self._queue_chapter(db, run_id)
 
     async def reopen_comparison(self, run_id: str) -> None:
@@ -580,6 +583,7 @@ class RunRepository:
             if await _row(db, "SELECT 1 FROM runs WHERE id!=? AND phase IN ('claimed','writing','verifying')", run_id):
                 raise Busy("Another commit is unfinished.")
             await self._save(db, run_id, replace(commit, phase="writing" if commit.needs_writes() else "verifying"))
+            await db.execute("UPDATE runs SET choice_notice=NULL WHERE id=?", (run_id,))
 
     async def save_step(self, run_id: str, step: Step, expected: Step) -> bool:
         async with self._transaction() as db:

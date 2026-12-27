@@ -1,3 +1,4 @@
+import asyncio
 import re
 from pathlib import Path
 
@@ -5,6 +6,7 @@ import pytest
 from keeper.adapters.demo import Demo
 from keeper.adapters.ics import CalendarCodec
 from keeper.adapters.settings import Settings
+from keeper.application.errors import DeliveryUnknown
 from keeper.application.load_world import LoadWorld
 from keeper.application.personas import persona
 from keeper.domain.effects import ReplyEmail
@@ -83,6 +85,25 @@ def test_hours_export_has_one_duplicate_and_one_blank() -> None:
     for _date, project, _task, value in counts:
         totals[project.strip().casefold()] += int(float(value[:-1]) * 60) if value.endswith("h") else int(value)
     assert totals == {"harbor": 1530, "lantern": 1560, "internal": 1500}
+
+
+async def test_demo_writers_cannot_both_replace_the_same_contents(tmp_path: Path) -> None:
+    from keeper.bootstrap import keeper
+
+    settings = Settings(database=str(tmp_path / "demo.sqlite"))
+    async with keeper(settings) as driver:
+        writer = driver.commit.writer_of("r")
+        original = await writer.put_if_unchanged("Note", b"first", None)
+        results = await asyncio.gather(
+            writer.put_if_unchanged("note", b"second", original.sha1),
+            driver.commit.writer_of("r").put_if_unchanged("NOTE", b"third", original.sha1),
+            return_exceptions=True,
+        )
+        assert sum(isinstance(result, DeliveryUnknown) for result in results) == 1
+        winner = await driver.commit.files_of("r").read("note")
+        assert winner == (b"second" if isinstance(results[1], DeliveryUnknown) else b"third")
+    async with keeper(settings) as restarted:
+        assert await restarted.commit.files_of("r").read("note") == winner
 
 
 async def test_file_backed_demo_observes_previous_deliveries(tmp_path: Path) -> None:

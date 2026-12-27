@@ -10,7 +10,7 @@ from keeper.domain.prophecy import SentMessage
 from keeper.domain.world import CalendarEvent
 from ytc_contract.messages import Finished, Ghost, ToolCall
 
-from tests.application.fakes import FAMILY, NOW, OWNER, Desk, tool
+from tests.application.fakes import FAMILY, NOW, OWNER, Desk, MemoryFileWriter, tool
 
 
 def send(seq: int = 1) -> ToolCall:
@@ -159,6 +159,27 @@ async def test_restart_after_the_file_retry_never_makes_a_third_attempt(desk: De
     commit = await desk.commit_with(desk.allowed).resume(run.id)
     assert commit.steps[0].status == status
     assert desk.faults.calls == ["put note", "put note"]
+
+
+async def test_commit_never_falls_back_to_an_unconditional_upload(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = await desk.dream([tool(1, "save_file", path="note", content_b64="eA==")])
+    monkeypatch.delattr(MemoryFileWriter, "put_if_unchanged", raising=False)
+    with pytest.raises(AttributeError, match="put_if_unchanged"):
+        await desk.commit(run.id, "past")
+    assert not desk.faults.calls
+
+
+async def test_first_upload_stops_on_an_edit_after_the_baseline(desk: Desk) -> None:
+    desk.seed.contents["Note"] = b"original"
+    run = await desk.dream([tool(1, "save_file", path="note", content_b64="eA=="), send(2)])
+    desk.folders[run.id] = desk.seed
+    assert await desk.commit.claim(run.id, "past")
+    await desk.commit.prepare(run.id)
+    desk.seed.contents["Note"] = b"edited"
+    commit = await desk.commit.resume(run.id)
+    assert [s.status for s in commit.steps] == ["unknown", "pending"]
+    assert desk.seed.contents == {"Note": b"edited"}
+    assert desk.faults.calls == ["put note"]
 
 
 async def test_recovery_stops_before_retrying_over_an_unrelated_file(desk: Desk) -> None:

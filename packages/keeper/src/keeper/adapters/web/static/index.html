@@ -122,6 +122,7 @@
               <img class="sill" src="/static/house/sill.webp" width="840" height="103" alt="">
             </div>
             <div class="tail">
+              <p class="choice-note" role="status" hidden></p>
               <div class="consequences" hidden><h3>What happens</h3><div class="slips"></div></div>
               <details class="history" hidden><summary>Steps</summary><div class="log"></div></details>
               <p class="activity" aria-live="polite"></p>
@@ -149,6 +150,7 @@
               <img class="sill" src="/static/house/sill.webp" width="840" height="103" alt="">
             </div>
             <div class="tail">
+              <p class="choice-note" role="status" hidden></p>
               <div class="consequences" hidden><h3>What happens</h3><div class="slips"></div></div>
               <details class="history" hidden><summary>Steps</summary><div class="log"></div></details>
               <p class="activity" aria-live="polite"></p>
@@ -176,6 +178,7 @@
               <img class="sill" src="/static/house/sill.webp" width="840" height="103" alt="">
             </div>
             <div class="tail">
+              <p class="choice-note" role="status" hidden></p>
               <div class="consequences" hidden><h3>What happens</h3><div class="slips"></div></div>
               <details class="history" hidden><summary>Steps</summary><div class="log"></div></details>
               <p class="activity" aria-live="polite"></p>
@@ -190,7 +193,8 @@
         <section id="comparison" aria-labelledby="outcome" hidden>
           <h3 id="outcome" tabindex="-1" aria-live="polite"></h3>
           <p id="stopped" hidden></p>
-          <button id="again" class="action" hidden>Look again</button>
+          <p id="remaining" hidden></p>
+          <button id="again" class="action" aria-describedby="remaining" hidden>Look again</button>
           <p id="read-error" role="status"></p>
           <ol id="items"></ol>
           <div id="ending" hidden>

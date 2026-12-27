@@ -19,6 +19,8 @@ test('live page', {timeout: 10000}, async t => {
         toggle(name, on) { if (on) classes.add(name); else classes.delete(name); }
       },
       querySelector(selector) {
+        if (selector === '.step-state' || selector === '.slip-label')
+          return this.children.find(child => child.className === selector.slice(1));
         if (!children.has(selector)) children.set(selector, element());
         return children.get(selector);
       },
@@ -84,6 +86,9 @@ test('live page', {timeout: 10000}, async t => {
   let worldDelay;
   let available = 7;
   let failRead = false;
+  let loseAnswer = false;
+  let choiceSignal;
+  let believerBusy = false;
   let delayed;
   async function open(state) {
     run = state;
@@ -133,6 +138,12 @@ test('live page', {timeout: 10000}, async t => {
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (options.method === 'POST') {
       posted.push([url, JSON.parse(options.body)]);
+      if (url.endsWith('/choose')) choiceSignal = options.signal;
+      if (loseAnswer) throw new Error('The answer was lost');
+      if (believerBusy) return {
+        ok: false, status: 409, headers: new Headers(),
+        json: async () => ({detail: 'The believer is still out. Choose when it is back.'})
+      };
       if (status < 300) return {ok: true, status, json: async () => ({ghost: 'past', run_id: 'old', starts_left: 7})};
       return {ok: false, status, json: async () => ({detail: 'Taken.'}), headers: new Headers({'Retry-After': '5'})};
     }
@@ -169,6 +180,37 @@ test('live page', {timeout: 10000}, async t => {
     assert.equal(get('dialog').open, true);
     assert.deepEqual(reads, [world, base, world]);
     get('#close').onclick();
+  });
+  await t.test('readable files and attachments have their full text on the slip', async () => {
+    const text = 'family@home.example  ' + '1234567890abcdef'.repeat(2) + '\n<script>';
+    const file = {kind: 'file', title: 'Plans', text, size: 60};
+    const mail = {kind: 'letter', title: 'Plans', text: 'Here.', attachments: [{name: 'note', text, size: 60}]};
+    await open({...ready, ghosts: {...ready.ghosts, past: {...finished, slips: [file, mail]}}});
+    const slips = panel.querySelector('.slips').children;
+    for (const slip of slips) {
+      const read = slip.children.find(child => child.tag === 'details');
+      assert.equal(read?.children[1].textContent, text);
+    }
+  });
+  await t.test('the move slip updates in place and crosses out only a confirmed removal', async () => {
+    const move = {kind: 'calendar', label: 'Moved', title: 'Dentist', before_id: 'drop', effect_ids: ['add', 'drop'],
+      before: [{start: '2026-12-30T09:00:00+02:00', end: '2026-12-30T10:00:00+02:00'}],
+      after: [{start: '2026-12-29T09:00:00+02:00', end: '2026-12-29T10:00:00+02:00'}], order: [1, 3]};
+    const ghosts = {...ready.ghosts, past: {...finished, slips: [move]}};
+    const query = panel.querySelectorAll;
+    panel.querySelectorAll = selector => selector === '.slip' ? panel.querySelector('.slips').children : [];
+    try {
+      await open({...ready, ghosts});
+      const slip = panel.querySelector('.slips').children[0];
+      assert.equal(slip.querySelector('.slip-label').textContent, 'Moved');
+      run = {...ready, ghosts, commit: {...checked, steps: {add: 'done', mail: 'refused', drop: 'waiting'}, done: ['add']}};
+      handlers.visibilitychange();
+      await flush();
+      assert.equal(slip.querySelector('.step-state').textContent, 'Half done');
+      assert.equal(slip.querySelector('.slip-label').textContent, 'Added on Tuesday, not removed from Wednesday');
+      assert.match(slip.textContent, /Steps 1 and 3/);
+      assert.equal(slip.classList.contains('removal-unconfirmed'), true);
+    } finally { panel.querySelectorAll = query; }
   });
   await t.test('compact errands keep desk messages, and a saved ending needs no animation', async () => {
     const root = document.documentElement;
@@ -550,6 +592,50 @@ test('live page', {timeout: 10000}, async t => {
     assert.equal(scheduled.size, 0);
   });
 
+  await t.test('a lost choice answer keeps all choices locked until the saved run answers', async () => {
+    for (const saved of [checked, null]) {
+      await open({...ready, letters_sent: 0});
+      failRead = loseAnswer = true;
+      try {
+        await choose.onclick();
+        assert.ok(choiceSignal instanceof AbortSignal, 'a hanging choice request needs a deadline');
+        assert.equal(second.disabled, true);
+        assert.equal(choose.disabled, true);
+        assert.equal(get('.plate').hidden, true);
+        assert.match(panel.querySelector('.choice-note').textContent, /choice.*confirmed|know.*choice/);
+        await second.onclick();
+        assert.deepEqual(reads, [base]);
+      } finally { failRead = loseAnswer = false; }
+      run = {...ready, commit: saved, letters_sent: saved ? 1 : 0};
+      await advance();
+      assert.deepEqual(reads, [base, base]);
+      assert.deepEqual(posted, [[base + '/choose', {ghost: 'past'}]]);
+      assert.equal(panel.querySelector('.choice-note').textContent, '');
+      assert.equal(get('.plate').hidden, false);
+      assert.equal(second.hidden, !!saved);
+      if (saved) {
+        assert.equal(get('.plate').textContent, '1 letter left the building');
+        assert.equal(get('#comparison').hidden, false);
+      } else assert.equal(second.disabled, false);
+    }
+  });
+
+  await t.test('an unanswered choice runs out of reads without guessing or reposting', async () => {
+    await open(ready);
+    failRead = loseAnswer = true;
+    try {
+      await choose.onclick();
+      while (scheduled.size && reads.length < 20) await advance();
+      assert.ok(reads.length > 1 && reads.length < 20);
+      assert.equal(scheduled.size, 0);
+      assert.equal(second.disabled, true);
+      assert.equal(get('#refresh').hidden, false);
+      assert.equal(posted.length, 1);
+    } finally { failRead = loseAnswer = false; }
+    await get('#refresh').onclick();
+    assert.equal(second.disabled, false);
+  });
+
   await t.test('an accepted choice survives a lost state read and recovers without posting twice', async () => {
     await open(ready);
     status = 202;
@@ -621,6 +707,68 @@ test('live page', {timeout: 10000}, async t => {
     assert.equal(choose.disabled, false);
     assert.equal(second.disabled, false);
     assert.equal(scheduled.size, 0);
+  });
+
+  await t.test('a rehearsal in another tab blocks a choice even when the first refresh fails', async () => {
+    await open(ready);
+    failRead = believerBusy = true;
+    try {
+      await choose.onclick();
+      assert.equal(second.disabled, true);
+      assert.equal(other.querySelector('.choice-note').textContent, 'The believer is still out. Choose when it is back.');
+    } finally { failRead = believerBusy = false; }
+    const extra = {...finished, status: 'failed', label: 'Rehearsal', instructions: {persona: 'One', errand: 'Two'}};
+    run = {...ready, believer: extra, can_believe: false};
+    await advance();
+    assert.equal(second.disabled, false);
+    assert.equal(other.querySelector('.choice-note').textContent, '');
+    assert.deepEqual(reads, [base, base]);
+    assert.equal(posted.length, 1);
+  });
+
+  await t.test('the original choices explain the rehearsal and unlock on either return', async () => {
+    for (const result of ['finished', 'failed']) {
+      await open(ready);
+      status = 202;
+      const extra = {...finished, status: 'working', label: 'Rehearsal', instructions: {persona: 'One', errand: 'Two'}};
+      run = {...ready, running: true, believer: extra, can_believe: false};
+      get('#believe').onclick();
+      await flush();
+      const note = panel.querySelector('.choice-note');
+      assert.equal(choose.disabled, true);
+      assert.equal(second.disabled, true);
+      assert.equal(note.textContent, 'The believer is still out. Choose when it is back.');
+      await second.onclick();
+      assert.deepEqual(posted, [[base + '/believe', {}]]);
+      latest().emit('snapshot', {...run, running: false, believer: {...extra, status: result}});
+      assert.equal(choose.disabled, false);
+      assert.equal(second.disabled, false);
+      assert.equal(note.textContent, '');
+    }
+  });
+
+  await t.test('resuming writes names the changes beside Finish my choice, Look again only reads', async () => {
+    const remaining = '2 letters and 1 file are still to go. Then the keeper looks again.';
+    const unfinished = {...commit, needs_writes: true, remaining};
+    await open({...ready, commit: unfinished});
+    assert.equal(get('#again').textContent, 'Finish my choice');
+    assert.equal(get('#remaining').textContent, remaining);
+    assert.equal(get('#remaining').hidden, false);
+    status = 202;
+    run = {...ready, commit: {...unfinished, needs_writes: false, remaining: ''}};
+    await get('#again').onclick();
+    assert.deepEqual(posted, [[base + '/look-again', {}]]);
+    assert.equal(get('#again').textContent, 'Look again');
+    assert.equal(get('#remaining').hidden, true);
+  });
+
+  await t.test('a confirmed letter waiting for the list has its own unfinished headline', async () => {
+    const headline = 'The mail service took the letter, but its list does not show it yet. The comparison is unfinished.';
+    await open({...ready, commit: {...commit, headline}, letters_sent: 1});
+    assert.equal(get('#outcome').textContent, headline);
+    assert.equal(get('#again').hidden, false);
+    assert.equal(get('#again').textContent, 'Look again');
+    assert.equal(get('.plate').textContent, '1 letter left the building');
   });
 
   await t.test('believe and Look again each POST and read the authoritative result after a closed stream', async () => {

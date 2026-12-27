@@ -72,7 +72,6 @@ class Driver:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     def _spawn(self, run_id: str, work: Coroutine[object, object, None], *, suffix: str = "") -> None:
-        # Choosing one of the original three is independent of the rehearsal.
         key = run_id + suffix
         with current_run.set(run_id):
             task = asyncio.create_task(work)

@@ -6,15 +6,40 @@ from pathlib import Path
 import httpx
 import pytest
 from keeper import bootstrap
+from keeper.adapters import demo
 from keeper.adapters.box import FileReader, FileWriter
 from keeper.adapters.gateway import Gateway
 from keeper.adapters.settings import Settings
+from keeper.application import ports
 from keeper.application.errors import ComparisonUnavailable, DeliveryRejected, DeliveryUnknown
 from keeper.application.ports import Chapter
 
 from tests.adapters.box_service import BoxService
 from tests.adapters.support import Connect, body, response, route
 from tests.application.fakes import NOW, Desk, digest
+
+
+@pytest.mark.parametrize("backend", ["box", "demo", "memory"])
+async def test_conditional_uploads_require_the_expected_contents(connect: Connect, backend: str) -> None:
+    reader: ports.FileReader
+    writer: ports.FileWriter
+    if backend == "box":
+        gateway = connect(BoxService())
+        reader, writer = FileReader(gateway, ""), FileWriter(gateway, "")
+    elif backend == "demo":
+        reader = demo.FileReader()
+        writer = demo.FileWriter(reader)
+    else:
+        desk = Desk()
+        reader, writer = desk.files_of("run"), desk.writer_of("run")
+
+    original = await writer.put_if_unchanged("Note", b"first", None)
+    updated = await writer.put_if_unchanged("note", b"second", original.sha1)
+    assert await writer.put_if_unchanged("NOTE", b"second", original.sha1) == updated
+    for previous in (None, original.sha1):
+        with pytest.raises(DeliveryUnknown, match="The file changed before the upload"):
+            await writer.put_if_unchanged("note", b"late", previous)
+    assert await reader.read("Note") == b"second"
 
 
 async def test_second_upload_becomes_a_new_version(connect: Connect) -> None:

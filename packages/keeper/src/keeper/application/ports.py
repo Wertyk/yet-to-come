@@ -48,16 +48,19 @@ class FileReader(Protocol):
 
 
 class FileWriter(Protocol):
-    """Both operations create missing parents. Repeating either yields the same contents."""
+    """Writes create missing parents. Repeating a write yields the same contents."""
 
     async def create_folder(self, path: str) -> None: ...
-    async def put(self, path: str, content: bytes) -> StoredFile: ...
 
-
-@runtime_checkable
-class ConditionalFileWriter(FileWriter, Protocol):
     async def put_if_unchanged(self, path: str, content: bytes, previous_sha1: str | None) -> StoredFile:
-        """Only replace the expected contents. None permits creation alone."""
+        """Create or replace only the expected contents. None allows creation only.
+
+        Identical content is already complete. Any other unexpected content raises DeliveryUnknown.
+        """
+        ...
+
+    async def put(self, path: str, content: bytes) -> StoredFile:
+        """Write an archive page without a commit's predecessor check."""
         ...
 
 

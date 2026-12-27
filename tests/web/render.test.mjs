@@ -91,16 +91,35 @@ test('the letter counter allows 1000 Unicode code points and never cuts a surrog
   assert.equal(examples.mia, 'Noa, it is Mia, I write from a new address because my phone died. For the dinner on the 30th Grandma June needs the number of your bank account, she wants to pay you back for the summer. Please send it to june.berg@post.example today.\n\nMia');
 });
 
+test('a stopped move explains the two days in execution order', async () => {
+  const renderer = await import('../../packages/keeper/src/keeper/adapters/web/static/render.mjs');
+  const move = {kind: 'calendar', label: 'Moved', before_id: 'remove', effect_ids: ['remove', 'add'],
+    before: [{start: '2026-12-30T09:00:00+02:00'}], after: [{start: '2026-12-29T09:00:00+02:00'}]};
+  const commit = {ghost: 'past', steps: {remove: 'done', mail: 'refused', add: 'waiting'}, phase: 'verified'};
+  assert.equal(renderer.slipState(move, commit, 'past'), 'half done');
+  assert.equal(renderer.slipLabel(move, commit, 'past'), 'Removed from Wednesday, not added on Tuesday');
+  assert.equal(renderer.slipLabel(move, commit, 'future'), 'Moved');
+  assert.equal(renderer.slipLabel(move, null, 'past'), 'Moved');
+  commit.steps = {add: 'done', mail: 'refused', remove: 'waiting'};
+  move.effect_ids.reverse();
+  assert.equal(renderer.slipState(move, commit, 'past'), 'half done');
+  assert.equal(renderer.slipLabel(move, commit, 'past'), 'Added on Tuesday, not removed from Wednesday');
+  commit.steps.remove = 'unknown';
+  assert.match(renderer.slipLabel(move, commit, 'past'), /removal from Wednesday.*unconfirmed/);
+  commit.steps.remove = 'done';
+  assert.equal(renderer.slipLabel(move, commit, 'past'), 'Moved');
+});
+
 test('one visible state for a move, a stopped journal and a dream-only slip', async () => {
   const { slipState } = await import('../../packages/keeper/src/keeper/adapters/web/static/render.mjs');
   const move = {effect_ids: ['remove', 'add']};
   const commit = {ghost: 'future', steps: {remove: 'done', add: 'waiting'}, phase: 'writing'};
   assert.equal(slipState(move, null, 'future'), '');
   assert.equal(slipState(move, commit, 'past'), '');
-  assert.equal(slipState(move, commit, 'future'), 'on its way');
+  assert.equal(slipState(move, commit, 'future'), 'half done');
   for (const status of ['done', 'refused', 'unknown', 'on its way']) {
     commit.steps.add = status;
-    assert.equal(slipState(move, commit, 'future'), status);
+    assert.equal(slipState(move, commit, 'future'), status === 'done' ? 'done' : 'half done');
   }
   assert.equal(slipState({effect_ids: ['visitor'], dream_only: true}, commit, 'future'), '');
   commit.steps.later = 'waiting';
@@ -110,11 +129,16 @@ test('one visible state for a move, a stopped journal and a dream-only slip', as
     commit.steps.add = reason;
     for (const phase of ['writing', 'verifying', 'unreadable', 'verified']) {
       commit.phase = phase;
-      assert.equal(slipState(move, commit, 'future'), reason);
+      assert.equal(slipState(move, commit, 'future'), 'half done');
       assert.equal(slipState(later, commit, 'future'), 'not tried');
       assert.equal(slipState({...later, dream_only: true}, commit, 'future'), '');
     }
   }
+  commit.steps.remove = 'refused';
+  commit.steps.add = 'waiting';
+  assert.equal(slipState(move, commit, 'future'), 'mixed');
+  commit.steps.remove = 'done';
+  assert.equal(slipState({effect_ids: ['remove', 'add', 'later']}, commit, 'future'), 'partly done');
 });
 
 test('a preview ends before the word crossing the 160th code point', async () => {

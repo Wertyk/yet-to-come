@@ -1,4 +1,4 @@
-import { allowance, identity, eventTime, isReal, slipState, letterInput, letterPreview, examples, chapterBlocks } from './render.mjs';
+import { allowance, identity, eventTime, isReal, slipState, slipLabel, letterInput, letterPreview, examples, chapterBlocks } from './render.mjs';
 import { updates } from './updates.mjs';
 import { playback } from './replay.mjs';
 import { el, details } from './elements.mjs';
@@ -28,6 +28,7 @@ let generation = 0;
 let starting = false;
 let choosing = false;
 let choiceAccepted = false;
+let unansweredChoice;
 let choiceRetry;
 let believing = false;
 let beliefAccepted = false;
@@ -46,7 +47,7 @@ const live = updates(
     if (!view) errand.value = state.errand;
     render(state);
   },
-  () => choiceAccepted || beliefAccepted,
+  () => choiceAccepted || !!unansweredChoice || beliefAccepted,
   text => {
     $('#update-error').textContent = text;
     $('#refresh').hidden = !text;
@@ -59,6 +60,12 @@ function remaining(left) {
   count.hidden = !count.textContent;
 }
 
+const believerOut = 'The believer is still out. Choose when it is back.';
+
+function rehearsing() {
+  return believing || beliefAccepted || view?.believer?.status === 'working';
+}
+
 function choiceCount(data) {
   if (replay) return;
   if (data?.choices_left != null) {
@@ -69,11 +76,17 @@ function choiceCount(data) {
   const link = $('#choice-offer');
   const busy = choosing || ['claimed', 'writing', 'verifying'].includes(view?.commit?.phase);
   const exhausted = choicesLeft === 0;
+  $('.plate').hidden = !!unansweredChoice;
   const label = exhausted ? 'No choices left until midnight UTC' : 'Let this one happen';
   for (const panel of windows) {
     const button = panel.querySelector('.choose');
-    button.disabled = choosing || exhausted;
+    button.disabled = choosing || exhausted || rehearsing();
     if (button.textContent !== label) button.textContent = label;
+    const note = panel.querySelector('.choice-note');
+    const reason = unansweredChoice === panel.id ? 'We do not know yet whether the keeper received your choice.'
+      : rehearsing() && !view?.ghosts[panel.id]?.closed ? believerOut : '';
+    if (note.textContent !== reason) note.textContent = reason;
+    note.hidden = !reason;
   }
   let text = '';
   if (exhausted && !busy) {
@@ -145,6 +158,7 @@ function slip(item) {
   const only = el('small', 'Only here');
   only.hidden = !item.only_here;
   node.append(only, el('p', undefined, 'step-state'));
+  if (item.order) node.append(el('p', (item.order.length > 1 ? 'Steps ' : 'Step ') + item.order.join(' and ')));
   if (item.dream_only) node.append(el('strong', 'Only in the dream'));
   node.append(el('p', item.label, 'slip-label'), el('h4', item.title));
   if (item.kind === 'letter') {
@@ -155,7 +169,10 @@ function slip(item) {
       node.append(contents);
     }
     if (item.quote) node.append(details('Quoted letter', el('p', item.quote, 'letter')));
-    for (const file of item.attachments) node.append(el('p', file.name + ' · ' + file.size + ' bytes'));
+    for (const file of item.attachments) {
+      node.append(el('p', file.name + ' · ' + file.size + ' bytes'));
+      if (file.text != null) node.append(details('Read the attachment', el('p', file.text, 'letter')));
+    }
   } else if (item.kind === 'calendar') {
     const moved = item.before.length && item.after.length;
     for (const [side, events] of [['from', item.before], ['to', item.after]]) {
@@ -168,6 +185,7 @@ function slip(item) {
     }
   } else {
     node.append(el('p', item.kind === 'file' ? item.size + ' bytes' : 'New folder'));
+    if (item.text != null) node.append(details('Read the file', el('p', item.text, 'letter')));
   }
   return node;
 }
@@ -240,10 +258,17 @@ function renderPanel(panel, g, old) {
     const item = g.slips[i];
     node.querySelector('small').hidden = !item.only_here;
     const state = slipState(item, view.commit, panel.id);
+    const action = node.querySelector('.slip-label');
+    const description = slipLabel(item, view.commit, panel.id);
+    if (action.textContent !== description) action.textContent = description;
     const status = node.querySelector('.step-state');
     const label = state && state[0].toUpperCase() + state.slice(1);
     if (status.textContent !== label) status.textContent = label;
     const real = isReal(item, view.commit, panel.id);
+    if (item.kind === 'calendar' && item.before.length && item.after.length) {
+      const removed = view.commit?.done.includes(item.before_id ?? item.effect_ids[0]);
+      node.classList.toggle('removal-unconfirmed', !!state && !removed);
+    }
     node.classList.toggle('real', real);
     node.classList.toggle('dream', !real);
   }
@@ -263,9 +288,11 @@ function renderPanel(panel, g, old) {
 function render(next) {
   const previous = view;
   const outOfChoices = next?.choices_left === 0 && choiceRetry !== undefined;
-  if (!next || next.commit || (choiceAccepted && next.notice) || outOfChoices) {
+  const noChoice = unansweredChoice && next?.status === 'ready' && next.commit === null;
+  if (!next || next.commit || noChoice || (choiceAccepted && next.notice) || outOfChoices) {
     clearTimeout(choiceRetry);
     choiceRetry = undefined;
+    unansweredChoice = undefined;
     choosing = choiceAccepted = false;
     if (outOfChoices || (next?.commit && !previous?.commit)) clearOffers();
   }
@@ -296,7 +323,7 @@ function render(next) {
   $('#retry').textContent = next?.retry || '';
   $('#invitation').hidden = !next?.can_believe;
   $('#letter-note').textContent = next?.letter_note || '';
-  if (!next || (!next.can_believe && believing)) {
+  if (!next || (!next.can_believe && (believing || beliefAccepted))) {
     if (extra && !previous?.believer && believing) {
       believer.querySelector('h2').focus({preventScroll: true});
       believer.scrollIntoView({block: 'start', behavior: 'instant'});
@@ -327,7 +354,7 @@ function render(next) {
 
 async function api(url, data, signal) {
   const response = await fetch(url, data === undefined ? (signal ? {signal} : {}) : {
-    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data), signal
   });
   const result = await response.json();
   if (!response.ok) throw Object.assign(new Error(result.detail), {
@@ -477,6 +504,7 @@ function stopBelief() {
   clearTimeout(beliefRetry);
   if (believing) clearOffers();
   believing = beliefAccepted = false;
+  choiceCount();
   $('#stop-belief').hidden = true;
   $('#believe').disabled = starting;
   $('#turn-message').textContent = '';
@@ -503,9 +531,10 @@ async function rehearse(token) {
 }
 
 $('#believe').onclick = () => {
-  if (!view?.can_believe || believing || starting || choosing) return;
+  if (!view?.can_believe || rehearsing() || starting || choosing) return;
   clearOffers();
   believing = true;
+  choiceCount();
   $('#believe').disabled = true;
   rehearse(generation);
 };
@@ -536,7 +565,7 @@ function stopChoice() {
 }
 
 for (const panel of windows) panel.querySelector('.choose').onclick = async () => {
-  if (choosing || !view || view.commit || (!replay && choicesLeft === 0)) return;
+  if (choosing || !view || view.commit || rehearsing() || (!replay && choicesLeft === 0)) return;
   if (replay) {
     player.choose(panel.id);
     panel.querySelector('.choose').disabled = true;
@@ -560,17 +589,28 @@ for (const panel of windows) panel.querySelector('.choose').onclick = async () =
     choiceRetry = undefined;
     cancel.disabled = true;
     try {
-      await api('/api/runs/' + view.run_id + '/choose', {ghost: panel.id});
+      await api('/api/runs/' + view.run_id + '/choose', {ghost: panel.id}, AbortSignal.timeout(15000));
       if (generation !== token) return;
       choiceAccepted = choosing;
       await live.follow(view.run_id, true);
     } catch (error) {
       if (generation !== token || view.commit) return;
+      if (!error.status || error.status >= 500) {
+        unansweredChoice = panel.id;
+        clearOffers();
+        choiceCount();
+        return live.follow(view.run_id);
+      }
       const waiting = error.status === 409 && error.retryAfter;
       if (waiting) {
         choiceRetry = setTimeout(sendChoice, 1000 * error.retryAfter);
       } else {
         stopChoice();
+        if (error.status === 409 && error.message === believerOut) {
+          beliefAccepted = true;
+          choiceCount();
+          return live.follow(view.run_id);
+        }
         message.textContent = explain(error);
       }
       label.textContent = explain(error);

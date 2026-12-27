@@ -1,5 +1,6 @@
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from typing import Protocol
 
 from keeper.application.errors import Busy, ComparisonUnavailable, FutureClosed
 from keeper.application.load_world import CALENDAR
@@ -17,6 +18,12 @@ from keeper.application.ports import (
 from keeper.domain.effects import Effect, ReplyEmail, SendEmail
 from keeper.domain.prophecy import Observation, Outcome, SentMessage, compare, label_of
 from keeper.domain.world import path_key
+
+UNLISTED = "The mail service took the letter, but its list does not show it yet. The comparison is unfinished."
+
+
+class VerificationRecorder(ComparisonRecorder, Protocol):
+    async def mark_unreadable(self, run_id: str, *, notice: str | None = None) -> None: ...
 
 
 async def find_sent_letters(
@@ -52,7 +59,7 @@ class VerifyProphecy:
         files_of: Callable[[str], FileReader],
         calendar: CalendarCodec,
         runs: RunReader,
-        repository: ComparisonRecorder,
+        repository: VerificationRecorder,
         events: EventSink,
         clock: Clock,
         sleep: Callable[[float], Awaitable[None]],
@@ -83,6 +90,11 @@ class VerifyProphecy:
                 # The driver can inspect __context__. Keep provider and calendar text out of public tracebacks.
                 raise ComparisonUnavailable("The observation is unfinished. Retry the comparison.") from None
         else:
+            done = {step.effect_id for step in commit.steps if step.status == "done"}
+            confirmed = {label_of(e.id) for e in effects if e.id in done and isinstance(e, (SendEmail, ReplyEmail))}
+            if confirmed.difference(m.label for m in seen.sent):
+                await self.repository.mark_unreadable(run_id, notice=UNLISTED)
+                return ()
             outcomes = compare(effects, seen)
             if await self.repository.save_comparison(run_id, outcomes):
                 for outcome in outcomes:

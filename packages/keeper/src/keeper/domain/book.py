@@ -7,7 +7,15 @@ from datetime import datetime, tzinfo
 
 from keeper.domain.effects import CreateFolder, Effect, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.judge import FlagKind, Verdict
-from keeper.domain.prophecy import Outcome, Prediction, dated_event, dated_promises, iso_event
+from keeper.domain.prophecy import (
+    Outcome,
+    Prediction,
+    dated_event,
+    dated_promises,
+    iso_event,
+    letter_reading,
+    mail_promise,
+)
 from keeper.domain.text import excerpt, hide_run_links, household_names, readable_text
 from keeper.domain.world import CalendarEvent
 
@@ -42,10 +50,14 @@ def _escape(line: str) -> str:
     return re.sub(r"^((?:&gt; )*\s*(?:\d{1,9})?)([.)+=-])(?=\s|$|[-=]+\s*$)", r"\1\\\2", line)
 
 
+def _literal(text: str) -> str:
+    return "\n".join(_escape(line) for line in text.splitlines())
+
+
 def _quote(text: str) -> str:
     def quoted(line: str) -> str:
         nested = re.sub(r"^(?:&gt; )+", lambda m: m[0].replace("&gt;", ">"), line)
-        return ("> " + nested).rstrip()
+        return ("> " + nested).rstrip() if not nested.strip("> ") else "> " + nested
 
     return "\n".join(quoted(line) for line in text.split("\n"))
 
@@ -53,25 +65,28 @@ def _quote(text: str) -> str:
 def _change(effect: Effect, events: dict[str, CalendarEvent], safe: Callable[[str], str]) -> str:
     if isinstance(effect, (SendEmail, ReplyEmail)):
         noun = "Reply" if isinstance(effect, ReplyEmail) else "Letter"
-        parts = [safe(f"{noun} to {', '.join(effect.to)} about “{effect.subject}”"), _quote(safe(effect.text))]
+        to = safe(", ".join(effect.to))
+        parts = [f"{noun} to {to} about “{_literal(effect.subject)}”", _quote(_literal(effect.text))]
         if isinstance(effect, ReplyEmail) and effect.quote:
-            parts.extend(["Original letter", _quote(safe(effect.quote))])
+            parts.extend(["Original letter", _quote(_literal(effect.quote))])
         for file in effect.files:
-            parts.append(safe(f"Attached “{file.filename}” ({len(file.content)} bytes)"))
+            parts.append(_literal(f"Attached “{file.filename}” ({len(file.content)} bytes)"))
+            if text := readable_text(file.content):
+                parts.append(_quote(_literal(text)))
         return "\n\n".join(parts)
     if isinstance(effect, CreateFolder):
-        return safe(f"Create the folder “{effect.path}”.")
+        return _literal(f"Create the folder “{effect.path}”.")
     if isinstance(effect, UploadFile):
-        label = safe(f"Save “{effect.path}” ({len(effect.content)} bytes).")
+        label = _literal(f"Save “{effect.path}” ({len(effect.content)} bytes).")
         text = readable_text(effect.content)
-        return label + ("\n\n" + _quote(safe(text)) if text else "")
+        return label + ("\n\n" + _quote(_literal(text)) if text else "")
     items = []
     for uid in effect.removed:
         prior = events.pop(uid, None)
-        items.append(safe(f"Remove {dated_event(prior)}." if prior else "Remove a calendar entry."))
+        items.append(_literal(f"Remove {dated_event(prior)}." if prior else "Remove a calendar entry."))
     for event in effect.added:
         events[event.uid] = event
-        items.append(safe(f"Add {dated_event(event)}."))
+        items.append(_literal(f"Add {dated_event(event)}."))
     return "\n\n".join(items)
 
 
@@ -123,17 +138,19 @@ def _local(life: Life, zone: tzinfo) -> Life:
     return replace(life, effects=effects, events=events, verdict=Verdict(flags))
 
 
-def calendar_reading(outcome: Outcome, events: tuple[CalendarEvent, ...], zone: tzinfo | None) -> str:
+def calendar_reading(
+    outcome: Outcome, events: tuple[CalendarEvent, ...], zone: tzinfo | None, removed: tuple[str, ...] = ()
+) -> str:
     # The ISO reading preserves actual instants, the dated one distinguishes all-day events from midnight meetings.
-    if outcome.observed_calendar and not zone:
-        return outcome.observed_calendar
-    kinds = iter(re.findall(r"The calendar listed “.{0,80}?” (on|from) \d", outcome.observed_calendar or ""))
+    readings = iter(
+        re.findall(r"The calendar listed “(.{0,200}?)” (on|from) \d", outcome.observed_calendar or "", re.S)
+    )
 
     def describe(match: re.Match[str]) -> str:
         title, first, last = match.groups()
         try:
             start, end = datetime.fromisoformat(first), datetime.fromisoformat(last)
-            kind = next(kinds, None)
+            title, kind = next(readings, (title, None))
             if kind == "on":
                 return dated_event(CalendarEvent("", title, start, end, all_day=True))
             for event in events:
@@ -151,10 +168,18 @@ def calendar_reading(outcome: Outcome, events: tuple[CalendarEvent, ...], zone: 
         except ValueError:
             return match[0]
 
-    return _OLD_EVENT.sub(describe, outcome.seen)
+    text = (
+        outcome.observed_calendar if outcome.observed_calendar and not zone else _OLD_EVENT.sub(describe, outcome.seen)
+    )
+    for uid in removed:
+        title = next((e.title for e in events if e.uid == uid), "calendar entry")
+        text = text.replace(f"The event “{uid}” was absent.", f"The event “{title}” was absent.")
+    return text
 
 
-def _prophecy(life: Life, outcomes: tuple[Outcome, ...] | None, safe: Callable[[str], str], zone: tzinfo | None) -> str:
+def _prophecy(
+    life: Life, outcomes: tuple[Outcome, ...] | None, names: Callable[[str], str], zone: tzinfo | None
+) -> str:
     parts = ["# The prophecy", f"You chose {GHOSTS[life.ghost]}."]
     if outcomes is None:
         parts.append(f"The keeper could not read the result. {len(life.predictions)} promises remain unchecked.")
@@ -162,35 +187,34 @@ def _prophecy(life: Life, outcomes: tuple[Outcome, ...] | None, safe: Callable[[
         parts.append(f"{sum(item.came_true for item in outcomes)} of {len(outcomes)} promises came true.")
     promised = {p.effect_id for p in life.predictions}
     changes = tuple(e for e in life.effects if isinstance(e, UpdateCalendar) and e.id in promised)
-    calendar = dated_promises(changes)
+    calendar = dated_promises(changes, life.events)
     events = (*life.events, *(event for change in changes for event in change.added))
-    titles = {e.uid: e.title for e in events}
-    for change in changes:
-        for uid in change.removed:
-            titles.setdefault(uid, "calendar entry")
-
-    def human(text: str) -> str:
-        for uid, title in titles.items():
-            text = text.replace(f"“{uid}”", f"“{title}”")
-        return safe(text)
+    effects = {e.id: e for e in life.effects}
 
     for i, prediction in enumerate(life.predictions, 1):
+        effect = effects.get(prediction.effect_id) if prediction.effect_id else None
         promise = calendar.get(prediction.effect_id, prediction.says)
+        if isinstance(effect, (SendEmail, ReplyEmail)):
+            promise = mail_promise(effect, names)
         checksum = re.search(r"The final SHA-1 is ([0-9a-f]{40})\.$", promise)
         if checksum:
             promise = promise[: checksum.start()] + "The final contents must match."
-        parts.extend([f"## Promise {i}", human(promise)])
+        parts.extend([f"## Promise {i}", _literal(promise)])
         if outcomes is None:
             parts.append("Not checked.")
         else:
             outcome = outcomes[i - 1]
-            seen = calendar_reading(outcome, events, zone) if prediction.effect_id in calendar else outcome.seen
+            seen = outcome.seen
+            if isinstance(effect, UpdateCalendar):
+                seen = calendar_reading(outcome, events, zone, effect.removed)
+            elif effect is None or isinstance(effect, (SendEmail, ReplyEmail)):
+                seen = names(seen)
             if checksum and (actual := re.search(r" with SHA-1 ([0-9a-f]{40})\.$", seen)):
                 matched = "matched" if actual[1] == checksum[1] else "differed"
                 seen = seen[: actual.start()] + f". Its checksum {matched}."
-            parts.extend(["### Came true" if outcome.came_true else "### Did not come true", human(seen)])
-            if outcome.observed_letter is not None:
-                parts.append(_quote(safe(outcome.observed_letter)))
+            parts.extend(["### Came true" if outcome.came_true else "### Did not come true", _literal(seen)])
+            if outcome.observed_letter is not None and isinstance(effect, (SendEmail, ReplyEmail)):
+                parts.append(_quote(_literal(letter_reading(effect, outcome.observed_letter, names))))
     return "\n\n".join(parts) + "\n"
 
 
@@ -202,16 +226,18 @@ def chapter(
     addresses: Mapping[str, str],
     zone: tzinfo | None = None,
 ) -> dict[str, str]:
-    names = household_names(addresses)
+    household = household_names(addresses)
+
+    def names(text: str) -> str:
+        return hide_run_links(household(text))
 
     def safe(text: str) -> str:
-        public = hide_run_links(names(text))
-        return "\n".join(_escape(line) for line in public.splitlines())
+        return _literal(names(text))
 
     lives = {life.ghost: _local(life, zone) if zone else life for life in futures}
     files = {}
     for ghost, name in zip(GHOSTS, PAGES[:3], strict=True):
         life = lives.get(ghost) or Life(ghost, False, "This ghost did not come back.", (), Verdict(()), (), ())
         files[name] = _story(life, errand, chosen, safe)
-    files["prophecy.md"] = _prophecy(lives[chosen], outcomes, safe, zone)
+    files["prophecy.md"] = _prophecy(lives[chosen], outcomes, names, zone)
     return files

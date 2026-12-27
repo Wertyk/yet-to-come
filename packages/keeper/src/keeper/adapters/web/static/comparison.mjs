@@ -7,6 +7,7 @@ const items = document.getElementById('items');
 const evidence = document.getElementById('evidence');
 const ending = document.getElementById('ending');
 const again = document.getElementById('again');
+const remaining = document.getElementById('remaining');
 const stopped = document.getElementById('stopped');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 let timer;
@@ -88,10 +89,13 @@ export function showComparison(previous, next, stamped = () => {}) {
     : statuses.includes('refused') ? 'A service refused a change. The keeper stopped there.' : '';
   if (stopped.textContent !== reason) stopped.textContent = reason;
   stopped.hidden = !reason;
-  if (before?.phase === commit.phase) return;
+  if (before?.phase === commit.phase && commit.phase !== 'unreadable') return;
   again.hidden = commit.phase !== 'unreadable';
+  again.textContent = commit.needs_writes ? 'Finish my choice' : 'Look again';
+  remaining.hidden = again.hidden || !commit.needs_writes;
+  remaining.textContent = remaining.hidden ? '' : commit.remaining;
   document.getElementById('read-error').textContent = '';
-  outcome.textContent = headlines[commit.phase];
+  outcome.textContent = commit.phase === 'unreadable' && commit.headline ? commit.headline : headlines[commit.phase];
   if (commit.phase === 'verified' && commit.items.length) reveal(commit, !previous, stamped);
 
   const phone = matchMedia('(width < 900px)').matches;

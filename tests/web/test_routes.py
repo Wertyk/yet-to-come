@@ -45,9 +45,10 @@ async def house() -> AsyncIterator[tuple[httpx.AsyncClient, Desk, Driver, Events
         assert "access-control-allow-origin" not in response.headers
         if response.request.url.path.startswith("/api"):
             assert response.headers["cache-control"] == "no-store"
-        body = (await response.aread()).decode().casefold()
-        for address in (FAMILY, WORK, OWNER):
-            assert address not in body
+        if response.status_code >= 400:
+            body = (await response.aread()).decode().casefold()
+            for address in (FAMILY, WORK, OWNER):
+                assert address not in body
 
     async with (
         driver,
@@ -206,7 +207,7 @@ async def test_reload_and_two_choices(house: House) -> None:
     assert "private sentinel" not in repr(world)
     assert "Private/Bank.txt" in world["files"]
     assert world["letters"][0]["sender"] == "Family"
-    assert world["letters"][0]["text"] == "Work wrote to You."
+    assert world["letters"][0]["text"] == f"{WORK} wrote to {OWNER}."
     started = await client.post("/api/runs", json={"errand": f"Reply to {FAMILY}."})
     assert started.status_code == 201
     run_id = started.json()["run_id"]
@@ -225,6 +226,9 @@ async def test_reload_and_two_choices(house: House) -> None:
     past = ready["ghosts"]["past"]
     assert past["slips"][0]["label"] == "Letter to Family"
     assert past["slips"][0]["only_here"]
+    assert past["summary"] == "Answered Family."
+    assert ready["errand"] == "Reply to Family."
+    assert past["slips"][0]["text"] == f"Write to {WORK.upper()} or visitor@else.example."
     assert "visitor@else.example" in past["slips"][0]["text"]
     assert any("Family" in promise for promise in past["promises"])
     choices = await asyncio.gather(*(client.post(url + "/choose", json={"ghost": "past"}) for _ in range(2)))
@@ -303,6 +307,43 @@ async def test_body_limit_on_chunked_json_and_sanitized_read_failure(
     assert all(field in caplog.text for field in (run_reference("run1"), "ReadFailure", "list letters", "502"))
 
 
+async def test_an_extra_letter_cannot_stand_in_for_a_missing_confirmed_label(
+    house: House, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from keeper.domain.prophecy import SentMessage
+
+    client, desk, driver, _ = house
+    run = await desk.dream([tool(1, "reply", message_id="m1", text="Yes.")])
+    desk.mail.invisible = 11
+
+    async def other_letter(*args: object) -> tuple[SentMessage, ...]:
+        return (SentMessage("extra", (FAMILY,), "Other", "Hi.", None),)
+
+    monkeypatch.setattr(desk.mail, "sent_since", other_letter)
+    await driver.choose(run.id, "past")
+    saved = await driver.wait(run.id)
+    assert saved.claimed().phase == "unreadable"
+    assert saved.claimed().outcomes is None
+    assert desk.clock.sleeps == [2] * 10
+    assert not any(e.kind.startswith("prophecy.") for _, e in desk.sink.events)
+    assert (await client.get("/api/runs/" + run.id)).json()["letters_sent"] >= 1
+
+
+async def test_old_comparisons_cannot_lower_the_confirmed_count(house: House) -> None:
+    from keeper.domain.prophecy import Observation, compare
+
+    client, desk, driver, _ = house
+    run = await desk.dream([tool(1, "reply", message_id="m1", text="Yes.")])
+    await driver.choose(run.id, "past")
+    saved = await driver.wait(run.id)
+    stale = compare(saved.future("past").executable, Observation((), (), (), ()))
+    stale = (*stale[:-1], replace(stale[-1], seen="0 letters left the building."))
+    desk.repo.runs[run.id] = replace(saved, commit=replace(saved.claimed(), outcomes=stale))
+    state = (await client.get("/api/runs/" + run.id)).json()
+    assert state["letters_sent"] == 1
+    assert "0 letters left" not in repr(state["commit"])
+
+
 async def test_plate_uses_observed_mail_after_verification(house: House) -> None:
     from keeper.domain.prophecy import Observation, SentMessage, compare
 
@@ -322,6 +363,29 @@ async def test_plate_uses_observed_mail_after_verification(house: House) -> None
     assert reading["letters_sent"] == 0
     desk.repo.runs[run_id] = replace(finished, commit=replace(finished.claimed(), outcomes=outcomes))
     assert (await client.get("/api/runs/" + run_id)).json()["letters_sent"] == 1
+
+
+async def test_withdrawn_dinner_keeps_the_call_in_the_collision_on_the_page(house: House) -> None:
+    from keeper.domain.effects import Journal
+    from keeper.domain.judge import judge
+
+    client, desk, driver, _ = house
+    start = NOW.replace(day=30, hour=19)
+    call = CalendarEvent("call", "Year-end call with Sam", start, start + timedelta(hours=1))
+    desk.seed.contents["calendar.ics"] = desk.calendar.render((call,))
+    run = await driver.wait(await driver.start("Cancel dinner."))
+    changes = (
+        UpdateCalendar("add", added=(replace(call, uid="dinner", title="Dinner"),)),
+        UpdateCalendar("remove", removed=("call",), requires_overlap=("dinner",)),
+        UpdateCalendar("withdraw", removed=("dinner",)),
+        UpdateCalendar("drinks", added=(replace(call, uid="drinks", title="Drinks"),)),
+    )
+    verdict = judge(await desk.load(), Journal(changes), desk.allowed)
+    ghost = replace(run.future("future"), effects=changes, verdict=verdict)
+    desk.repo.runs[run.id] = replace(run, futures=(ghost,))
+    window = (await client.get("/api/runs/" + run.id)).json()["ghosts"]["future"]
+    assert "Drinks on Wednesday collides with “Year-end call with Sam”." in [f["text"] for f in window["flags"]]
+    assert window["slips"][1]["dream_only"]
 
 
 async def test_collision_uses_the_owners_weekday_across_midnight(house: House) -> None:
@@ -574,6 +638,58 @@ async def test_private_life_id_is_hidden_consistently_in_slips_and_step_keys(hou
     assert life not in repr(state)
     ids = state["ghosts"]["past"]["slips"][0]["effect_ids"]
     assert ids == state["commit"]["done"] == list(state["commit"]["steps"])
+
+
+@pytest.mark.parametrize("add_first", [False, True])
+async def test_split_move_keeps_the_order_of_the_intervening_refused_letter(house: House, *, add_first: bool) -> None:
+    client, desk, driver, _ = house
+    old = NOW.replace(day=30)
+    desk.seed.contents["calendar.ics"] = desk.calendar.render((CalendarEvent("old", "Dentist", old, old),))
+    add = tool(3, "add_event", title="Dentist", start="2026-12-29T12:00", end="2026-12-29T13:00")
+    drop = tool(1, "remove_event", uid="old")
+    letter = tool(2, "reply", message_id="m1", text="Yes.")
+    run = await desk.dream([drop, letter, add], errand="Move the dentist.")
+    if add_first:
+        # Older journals can include an addition before removing a same-named appointment.
+        from keeper.domain.prophecy import predictions
+
+        changes = run.future("past").effects[::-1]
+        past = replace(run.future("past"), effects=changes, executable=changes, predictions=predictions(changes))
+        desk.repo.runs[run.id] = replace(run, futures=(past,))
+    desk.faults.script["reply"].append("reject")
+    await driver.choose(run.id, "past")
+    await driver.wait(run.id)
+    state = (await client.get("/api/runs/" + run.id)).json()
+    move, mail = state["ghosts"]["past"]["slips"]
+    first, middle, last = state["commit"]["steps"]
+    assert list(state["commit"]["steps"].values()) == ["done", "refused", "waiting"]
+    assert move["effect_ids"] == [first, last]
+    assert move["before_id"] == (last if add_first else first)
+    assert mail["effect_ids"] == [middle]
+    assert move["order"] == [1, 3]
+    assert mail["order"] == [2]
+
+
+async def test_the_calendar_keeps_long_titles_and_hides_internal_uids_in_the_proof(house: House) -> None:
+    client, desk, driver, _ = house
+    uid = "abcd1234" * 4
+    old = CalendarEvent(uid, "Dentist", NOW, NOW)
+    desk.seed.contents["calendar.ics"] = desk.calendar.render((old,))
+    title = "A" * 91 + " " + WORK
+    run = await desk.dream(
+        [
+            tool(1, "remove_event", uid=uid),
+            tool(2, "add_event", title=title, start="2026-12-30T15:00", end="2026-12-30T16:00"),
+        ],
+        errand="Cancel the dentist.",
+    )
+    await driver.choose(run.id, "past")
+    await driver.wait(run.id)
+    state = (await client.get("/api/runs/" + run.id)).json()
+    assert uid not in repr(state)
+    removed, added, _ = state["commit"]["items"]
+    assert "Dentist" in removed["promise"]
+    assert all(title in added[key] for key in ("title", "promise", "seen"))
 
 
 async def test_adding_then_removing_the_same_event_is_not_a_move(house: House) -> None:
@@ -946,6 +1062,52 @@ async def test_failed_promise_is_shown_first(house: House) -> None:
     assert desk.faults.calls == ["create_folder", "reply"]
 
 
+async def test_finish_my_choice_names_the_letters_and_file_after_an_unconfirmed_calendar_write(house: House) -> None:
+    client, desk, driver, _ = house
+    run = await desk.dream(
+        [
+            tool(1, "add_event", title="Dinner", start="2026-12-30T19:00", end="2026-12-30T20:00"),
+            tool(2, "reply", message_id="m1", text="Yes."),
+            tool(3, "save_file", path="Menu", content_b64="eA=="),
+            tool(4, "send_email", to=[FAMILY], subject="Menu", text="Soup."),
+        ]
+    )
+    desk.faults.script["put calendar.ics"].append("after")
+    desk.files_of(run.id).offline = True
+    await driver.choose(run.id, "past")
+    await driver.wait(run.id)
+    url = "/api/runs/" + run.id
+    commit = (await client.get(url)).json()["commit"]
+    assert commit["phase"] == "unreadable"
+    assert list(commit["steps"].values()) == ["on its way", "waiting", "waiting", "waiting"]
+    assert not desk.mail.sent
+    assert commit["needs_writes"]
+    assert "calendar change" in commit["remaining"]
+    assert "2 letters and 1 file are still to go. Then the keeper looks again." in commit["remaining"]
+    desk.files_of(run.id).offline = False
+    assert (await client.post(url + "/look-again", json={})).status_code == 202
+    await driver.wait(run.id)
+    verified = (await client.get(url)).json()["commit"]
+    assert verified["phase"] == "verified"
+    assert not verified["needs_writes"]
+    assert len(desk.mail.sent) == 2
+    assert desk.faults.calls.count("put calendar.ics") == 1
+
+
+async def test_refused_step_prevents_promising_any_later_writes(house: House) -> None:
+    client, desk, driver, _ = house
+    run = await desk.dream([tool(1, "reply", message_id="m1", text="Yes."), tool(2, "create_folder", path="Menu")])
+    desk.files_of(run.id).offline = True
+    desk.faults.script["reply"].append("reject")
+    await driver.choose(run.id, "past")
+    await driver.wait(run.id)
+    commit = (await client.get("/api/runs/" + run.id)).json()["commit"]
+    assert commit["phase"] == "unreadable"
+    assert list(commit["steps"].values()) == ["refused", "waiting"]
+    assert not commit["needs_writes"]
+    assert not commit["remaining"]
+
+
 async def test_unread_world_never_says_came_true(house: House) -> None:
     client, desk, driver, _ = house
     run = await desk.dream([tool(1, "reply", message_id="m1", text="Yes.")])
@@ -957,6 +1119,7 @@ async def test_unread_world_never_says_came_true(house: House) -> None:
     commit = (await client.get(url)).json()["commit"]
     assert commit["phase"] == "unreadable"
     assert not commit["headline"]
+    assert not commit["needs_writes"]
     assert commit["items"] == []
     assert "came true" not in repr(commit).lower()
     desk.files_of(run.id).offline = False
@@ -968,7 +1131,7 @@ async def test_unread_world_never_says_came_true(house: House) -> None:
     assert len(desk.mail.sent) == 1
 
 
-async def test_public_log_and_proof_never_show_a_piece_of_an_address(house: House) -> None:
+async def test_public_log_does_not_cut_the_alias_and_letter_keeps_it_intact(house: House) -> None:
     from ytc_contract.messages import ModelCall, ToolInvocation
 
     client, desk, driver, _ = house
@@ -986,22 +1149,99 @@ async def test_public_log_and_proof_never_show_a_piece_of_an_address(house: Hous
     await driver.choose(run.id, "past")
     await driver.wait(run.id)
     response = await client.get("/api/runs/" + run.id)
-    assert "desk" not in response.text.casefold()
     ghost = response.json()["ghosts"]["past"]
-    assert ghost["slips"][0]["title"].endswith(" Work")
-    assert ghost["slips"][0]["text"].endswith(" Work")
-    assert response.json()["commit"]["items"][0]["seen"].count("Work") >= 1
+    assert "desk" not in repr(ghost["lines"]).casefold()
+    assert ghost["slips"][0]["title"] == "Re: " + subject
+    assert ghost["slips"][0]["text"].endswith(" " + WORK)
+    proof = response.json()["commit"]["items"][0]
+    assert subject in proof["title"]
+    assert subject in proof["promise"]
+    assert WORK in proof["seen"]
 
 
-async def test_proof_keeps_both_complete_letter_bodies_and_hides_addresses(house: House) -> None:
+async def test_proof_keeps_both_complete_letter_bodies_and_the_literal_quote(house: House) -> None:
     client, desk, driver, _ = house
     body = "One more detail. " * 12 + "Ask " + FAMILY
     run = await desk.dream([tool(1, "reply", message_id="m1", text=body)])
     await driver.choose(run.id, "past")
     await driver.wait(run.id)
     item = (await client.get("/api/runs/" + run.id)).json()["commit"]["items"][0]
-    assert body.replace(FAMILY, "Family") in item["promise"]
-    assert body.replace(FAMILY, "Family") + "\n--\nSent via AgentMail" in item["seen"]
+    assert body in item["promise"]
+    assert body + "\n--\nSent via AgentMail" in item["seen"]
+    assert desk.mail.inbox[0].text in item["promise"]
+    assert desk.mail.inbox[0].text in item["seen"]
+    assert item["title"].endswith("to Family")
+    assert item["finding"] == "One matching letter went to Family."
+
+
+async def test_authored_text_is_identical_in_slips_delivery_proof_and_chapter(house: House) -> None:
+    from base64 import b64encode
+
+    client, desk, driver, _ = house
+    driver.book = WriteBook(desk.writer_of, desk.files_of, {"owner": OWNER, "family": FAMILY, "work": WORK})
+    reference = "1234567890abcdef" * 2
+    token = f"{WORK.upper()} {reference}"
+    subject = "For " + token
+    text = "Reply  to " + token + ".\nKeep this line."
+    folder = "Notes " + token
+    path = folder + "/File " + token
+    event = "Appointment " + token
+    content = b64encode(text.encode()).decode()
+    attachment = {"filename": token + ".txt", "content_type": "text/plain", "content_b64": content}
+    desk.fleet.scripts["past"] = [
+        tool(1, "send_email", to=[FAMILY], subject=subject, text=text, files=[attachment]),
+        tool(2, "create_folder", path=folder),
+        tool(3, "save_file", path=path, content_b64=content),
+        tool(4, "add_event", title=event, start="2026-12-30T15:00", end="2026-12-30T16:00"),
+        Finished(seq=5, summary=token),
+    ]
+    run = await driver.wait(await driver.start("Prepare the plan."))
+    url = "/api/runs/" + run.id
+    window = (await client.get(url)).json()["ghosts"]["past"]
+    assert window["summary"] == "Work [private link]"
+    assert reference not in repr(window["lines"])
+    letter, directory, file, meeting = window["slips"]
+    assert letter["title"] == subject
+    assert letter["to"] == "Family"
+    assert letter["text"] == text
+    assert letter["attachments"][0]["name"] == attachment["filename"]
+    assert letter["attachments"][0]["text"] == text
+    assert directory["title"] == folder
+    assert file["title"] == path
+    assert file["text"] == text
+    assert meeting["title"] == meeting["after"][0]["title"] == event
+    preview = window["promises"]
+    assert f"“{subject}” to Family" in preview[0]
+    assert folder in preview[1]
+    assert path in preview[2]
+    assert event in preview[3]
+    await driver.choose(run.id, "past")
+    await driver.wait(run.id)
+    await driver.wait_book(run.id)
+    state = (await client.get(url)).json()
+    assert state["commit"]["headline"] == "The prophecy came true: 5 of 5"
+    assert state["ghosts"]["past"]["slips"] == window["slips"]
+    sent = desk.mail.sent[0][1]
+    assert sent.subject == subject
+    assert sent.text.startswith(text)
+    assert desk.files_of(run.id).contents[path] == text.encode()
+    mail, created, uploaded, added, _ = state["commit"]["items"]
+    assert mail["title"] == f"“{subject}” to Family"
+    assert text in mail["promise"]
+    assert text in mail["seen"]
+    assert str(attachment["filename"]) in mail["promise"]
+    assert text in uploaded["promise"]
+    for item, name in ((created, folder), (uploaded, path), (added, event)):
+        assert all(name in item[key] for key in ("title", "promise", "seen"))
+    chapter = (await client.get(url + "/book")).json()
+    story = chapter["past.md"]
+    assert "Work \\[private link\\]" in story
+    assert f"Letter to Family about “{subject}”" in story
+    for raw in (subject, str(attachment["filename"]), folder, path, event):
+        assert raw in story
+        assert raw in chapter["prophecy.md"]
+    assert story.count("> Reply  to " + token) == 3
+    assert "> Reply  to " + token in chapter["prophecy.md"]
 
 
 async def test_busy_rehearsal_can_retry_without_spending_the_letter(house: House) -> None:

@@ -49,21 +49,43 @@ export function letterInput(value) {
 }
 
 export function letterPreview(text) {
-  // The keeper already substituted names. Never split one or a visitor's address.
+  // Keep the entire word or address in the full letter if it crosses the preview limit.
   const prefix = Array.from(text).slice(0, 161);
   if (prefix.length <= 160) return text;
   return prefix.join('').replace(/\S+$/u, '').trimEnd() + '…';
 }
 
+function stepStates(slip, commit) {
+  const stopped = Object.values(commit.steps).some(state => state === 'unknown' || state === 'refused');
+  const finished = stopped || ['verifying', 'verified'].includes(commit.phase);
+  return slip.effect_ids.map(id => finished && commit.steps[id] === 'waiting' ? 'not tried' : commit.steps[id]);
+}
+
 export function slipState(slip, commit, ghost) {
   if (commit?.ghost !== ghost || slip.dream_only) return '';
-  const states = slip.effect_ids.map(id => commit.steps[id]);
-  if (states.includes('unknown')) return 'unknown';
-  if (states.includes('refused')) return 'refused';
-  if (states.every(state => state === 'done')) return 'done';
-  const stopped = Object.values(commit.steps).some(state => state === 'unknown' || state === 'refused');
-  if (stopped || ['verifying', 'verified'].includes(commit.phase)) return 'not tried';
-  return states.every(state => state === 'waiting') ? 'waiting' : 'on its way';
+  const states = stepStates(slip, commit);
+  if (states.every(state => state === states[0])) return states[0];
+  if (!states.includes('done')) return 'mixed';
+  return states.length === 2 ? 'half done' : 'partly done';
+}
+
+export function slipLabel(slip, commit, ghost) {
+  if (commit?.ghost !== ghost || slip.dream_only || slip.kind !== 'calendar' || slip.effect_ids.length !== 2)
+    return slip.label;
+  const states = stepStates(slip, commit);
+  if (states[0] === states[1]) return slip.label;
+  const removal = slip.before_id ?? slip.effect_ids[0];
+  const parts = states.map((state, index) => {
+    const removing = slip.effect_ids[index] === removal;
+    const date = day((removing ? slip.before : slip.after)[0].start).split(',')[0];
+    const when = (removing ? 'from ' : 'on ') + date;
+    const action = removing ? 'removal' : 'addition';
+    const past = removing ? 'removed' : 'added';
+    if (state === 'done') return past + ' ' + when;
+    if (state === 'not tried') return 'not ' + past + ' ' + when;
+    return action + ' ' + when + ' ' + (state === 'unknown' ? 'unconfirmed' : state);
+  });
+  return parts[0][0].toUpperCase() + parts.join(', ').slice(1);
 }
 
 export function beginsComparison(previous, next) {

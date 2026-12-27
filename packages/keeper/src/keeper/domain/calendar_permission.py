@@ -6,18 +6,30 @@ from keeper.domain.effects import Effect, UpdateCalendar
 from keeper.domain.world import CalendarEvent
 
 _SENTENCE = re.compile(r"[^.!?]+[.!?]*")
-_CONDITION = re.compile(r"\b(?:if|unless|whether)\b")
+_TIME = re.compile(r"\b(?:after|before|once|when|until|as soon as)\b")
+_CONDITION = re.compile(r"\b(?:if|unless|whether|not sure|unsure)\b")
+_PRONOUN = re.compile(r"(?:i|you|we|they|he|she|it)\b")
 _NEGATION = re.compile(r"\b(?:not|never|no|without)\b|n't\b")
 _NEXT = re.compile(r"(?:, *| )(?:and(?: then)?|then|also),? ")
+_MOVE = r"move|remove|reschedule|postpone|delete|cancel|shift"
 _REQUEST = re.compile(
+    r"(?:(?:hi|hello|hey|good morning|good afternoon|good evening),? )?"
     r"(?:(?:and(?: then)?|then|also|so|but),? )?"
     r"(?:(?P<question>(?:can|could|would|will) you),? |i (?:want|need) you to |i'd like you to |let's )?"
     r"(?:please,? )?"
-    r"(?:(?P<move>move|remove|reschedule|postpone|delete|cancel|shift)|"
+    rf"(?:(?P<move>{_MOVE})|"
     # A coordinated request can start with another instruction, e.g. "Tell Sam ... and cancel lunch."
     r"tell [\w-]+(?: that .+)?$|email|send|sort|confirm|write|reply|call|book|make|check)\b"
 )
-_KEEP = re.compile(r"\b(?:keep|leave)\b")
+_KEEP = re.compile(
+    r"\b(?:keep|leave|forget|ignore|disregard|scratch|undo|cancel that|never ?mind|kidding|joking|wait|stop|hold on|"
+    r"changed my mind|take (?:it|that) back)\b"
+)
+_RETRACTION = re.compile(rf"{_KEEP.pattern}|{_NEGATION.pattern}")
+_UNNAMED = re.compile(
+    rf"{_MOVE}|do|proceed|anything|that|one|alone|request|message|cancellation|after|all|just|now|yet|sorry|thanks"
+)
+_SUFFIX = {"appointment", "meeting", "visit", "event"}
 _FILLER = re.compile(
     r"an|the|my|our|your|please|of|start|beginning|end|years?|new|eve|nye|days?|weeks?|months?|weekend|"
     r"morning|afternoon|evening|"
@@ -26,13 +38,46 @@ _FILLER = re.compile(
     r"mon|tues?|wed|thu|thurs|fri|sat|sun|january|february|march|april|may|june|july|august|september|october|"
     r"november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec"
 )
-_BOUNDARY = re.compile(r"\b(?:to|on|at|from|for|by|until|before|after|and|then|instead)\b")
+_BOUNDARY = re.compile(rf"\b(?:to|on|at|from|for|by|and|then|instead|because|since)\b|{_TIME.pattern}")
+_TAIL = re.compile(r"please|not .+|(?:because|since|i'm|i am|i have|i've|i can't|we're|we are) (?!not\b)[^,]+")
 
 
 def _meeting_name(text: str) -> tuple[str, ...]:
     # A participant or a date alone does not identify a meeting.
     subject = text.casefold().partition(" with ")[0]
-    return tuple(m[0] for m in re.finditer(r"\b[^\W\d_]{2,}\b", subject) if not _FILLER.fullmatch(m[0]))
+    words = tuple(m[0] for m in re.finditer(r"\b[^\W\d_]{2,}\b", subject) if not _FILLER.fullmatch(m[0]))
+    return words[:-1] if words and words[-1] in _SUFFIX else words
+
+
+def _conditional(scope: str) -> bool:
+    if _CONDITION.search(scope):
+        return True
+    for link in _TIME.finditer(scope):
+        reference = scope[link.end() :].partition(",")[0].strip()
+        if _PRONOUN.match(reference) or re.match(r"(?:ready|\w+ed)\b", reference):
+            return True
+        # "After Sam and I talk" is conditional. "After lunch and tell Sam" starts another instruction.
+        if (next_step := _NEXT.search(reference)) and not _REQUEST.match(reference, next_step.end()):
+            return True
+        # Keep the subject even when it resembles a date, as in "after June calls".
+        phrase = _BOUNDARY.split(reference, maxsplit=1)[0].partition(" with ")[0]
+        words = phrase.split()
+        if not words or not _meeting_name(phrase):
+            continue
+        article = words[0] in {"a", "an", "the", "my", "our", "your", "their", "his", "her"}
+        if article:
+            words = words[1:]
+        if len(words) <= 1:
+            continue
+        if len(words) == 2:
+            first, second = words
+            if first.endswith("'s") or first.isdigit() or second in {"appointment", "meeting", "event"}:
+                continue
+            # A noun phrase like "the Harbor review", unlike "the dentist agrees" or "my parents visit".
+            if article and not first.endswith("s") and not second.endswith(("s", "ed")):
+                continue
+        return True
+    return False
 
 
 def _scopes(sentence: str) -> Iterator[str]:
@@ -58,7 +103,7 @@ def _direct_request(scope: str, name: tuple[str, ...], participant: str, *, ques
             return False
         if verb["move"]:
             action, comma, tail = clause[verb.end() :].partition(",")
-            if comma and not re.fullmatch(r"please|not .+", tail.strip()):
+            if comma and not _TAIL.fullmatch(tail.strip()):
                 return False
             subject = _BOUNDARY.split(action, maxsplit=1)[0].strip()
             person = subject.partition(" with ")[2]
@@ -67,6 +112,21 @@ def _direct_request(scope: str, name: tuple[str, ...], participant: str, *, ques
         # Neither a comma nor a conjunction clears a preceding prohibition.
         if _NEGATION.search(clause):
             return False
+    return False
+
+
+def _withdraws(scope: str, name: tuple[str, ...]) -> bool:
+    for stop in _RETRACTION.finditer(scope):
+        tail = scope[stop.end() :]
+        words = set(re.findall(r"\w+", tail))
+        if words.issuperset(name) or ("it" in words and tail.strip() != "make it"):
+            return True
+        # A retraction without another meeting as its object refers back to this request.
+        target = _meeting_name(tail)
+        if target[-1:] == ("that",) or _PRONOUN.match(tail.partition(" that ")[2]):
+            return True
+        if all(_UNNAMED.fullmatch(word) for word in target):
+            return True
     return False
 
 
@@ -84,12 +144,10 @@ def permits_removal(
     participant = title.casefold().partition(" with ")[2]
     for sentence in _SENTENCE.finditer(text):
         for scope in _scopes(sentence[0].rstrip(".!?")):
-            if not _CONDITION.search(scope) and _direct_request(scope, name, participant, question="?" in sentence[0]):
+            if not _conditional(scope) and _direct_request(scope, name, participant, question="?" in sentence[0]):
                 requested = True
-            if requested and (stop := _KEEP.search(scope) or _NEGATION.search(scope)):
-                words = set(re.findall(r"\w+", scope[stop.end() :]))
-                if "it" in words or words.issuperset(name):
-                    requested = False
+            if requested and _withdraws(scope, name):
+                requested = False
     return requested
 
 

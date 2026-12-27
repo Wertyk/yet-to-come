@@ -366,6 +366,20 @@ async def test_rehearsal_finishes_the_run_again_without_creating_predictions(des
         assert events == ["run.updated", "ghost.effect", "run.finished"]
 
 
+async def test_timed_out_believer_releases_the_original_choice(desk: Desk) -> None:
+    async with driver(desk) as service:
+        run = await service.wait(await service.start("Dinner", "Please reply."))
+        desk.fleet.blocked.add("present")
+        await service.believe(run.id)
+        async with asyncio.timeout(2):
+            await desk.fleet.all_waiting.wait()
+            desk.timeout.set()
+            assert (await service.wait(run.id)).believer_status == "failed"
+        assert not desk.fleet.waiting
+        await service.choose(run.id, "past")
+        assert (await service.wait(run.id)).claimed().phase == "verified"
+
+
 async def test_interrupted_believer_releases_slot_without_losing_the_three_futures(desk: Desk) -> None:
     from keeper.application.errors import FutureClosed
 
@@ -380,4 +394,6 @@ async def test_interrupted_believer_releases_slot_without_losing_the_three_futur
         assert await service.state(original.id) == restored
         with pytest.raises(FutureClosed):
             await service.believe(original.id)
+        await service.choose(original.id, "past")
+        assert (await service.wait(original.id)).claimed().phase == "verified"
         assert (await service.wait(await service.start("Read."))).status == "ready"

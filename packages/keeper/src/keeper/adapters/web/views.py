@@ -1,5 +1,5 @@
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, replace
 from datetime import datetime, tzinfo
 from typing import Any, cast
@@ -15,12 +15,22 @@ from keeper.domain.book import calendar_reading
 from keeper.domain.difference import effect_signatures
 from keeper.domain.effects import CreateFolder, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.judge import Flag, FlagKind
-from keeper.domain.prophecy import dated_promises
-from keeper.domain.text import hide_run_links, household_names
+from keeper.domain.overlay import executable_calendar
+from keeper.domain.prophecy import EMPTY_MAIL_LIST, dated_promises, letter_reading, mail_promise
+from keeper.domain.text import hide_run_links, household_names, readable_text
 from keeper.domain.world import CalendarEvent
 
 GHOSTS: tuple[Ghost, ...] = ("past", "present", "future")
 type View = dict[str, Any]
+
+
+class _Literal(str):
+    """Content the visitor approves, with any surrounding labels already formatted."""
+
+
+def _file_text(content: bytes) -> _Literal | None:
+    text = readable_text(content)
+    return _Literal(text) if text is not None else None
 
 
 def _local(event: CalendarEvent, zone: tzinfo | None) -> CalendarEvent:
@@ -32,7 +42,7 @@ def _local(event: CalendarEvent, zone: tzinfo | None) -> CalendarEvent:
 def _event(event: CalendarEvent, zone: tzinfo | None) -> View:
     event = _local(event, zone)
     return {
-        "title": event.title,
+        "title": _Literal(event.title),
         "start": (event.start.date() if event.all_day else event.start).isoformat(),
         "end": (event.end.date() if event.all_day else event.end).isoformat(),
         "all_day": event.all_day,
@@ -45,7 +55,8 @@ def _calendar_promises(future: Future, zone: tzinfo | None) -> dict[str, str]:
             replace(effect, added=tuple(_local(event, zone) for event in effect.added))
             for effect in future.executable
             if isinstance(effect, UpdateCalendar)
-        )
+        ),
+        future.seed_events,
     )
 
 
@@ -85,15 +96,7 @@ def _flags(future: Future, zone: tzinfo | None, *, shared_waiting: bool) -> list
     flags = []
     waiting = []
     not_mail = {e.id for e in future.effects if not isinstance(e, (SendEmail, ReplyEmail))}
-    calendar = {e.uid: e for e in future.seed_events}
-    changed = set()
-    for effect in future.effects:
-        if isinstance(effect, UpdateCalendar):
-            for uid in effect.removed:
-                calendar.pop(uid, None)
-            for event in effect.added:
-                calendar[event.uid] = event
-                changed.add(event.uid)
+    calendar, changed = executable_calendar(future.seed_events, future.effects, future.verdict.dream_ids)
     for flag in future.verdict.flags:
         about = flag.about
         match flag.kind:
@@ -174,13 +177,14 @@ def _slips(future: Future, others: Counter[tuple[str, ...]], complete: bool, zon
             match[side].append(_event(event, zone))
             match["label"] = "Moved"
             if base["id"] not in match["effect_ids"]:
+                match["before_id"] = base["id"] if side == "before" else match["id"]
                 match["effect_ids"].append(base["id"])
             match["only_here"] |= base["only_here"]
             return
         item: View = {
             **base,
             "kind": "calendar",
-            "title": event.title,
+            "title": _Literal(event.title),
             "before": [],
             "after": [],
             "effect_ids": [base["id"]],
@@ -202,10 +206,13 @@ def _slips(future: Future, others: Counter[tuple[str, ...]], complete: bool, zon
                 kind="letter",
                 label="Letter to " + ", ".join(effect.to),
                 to=", ".join(effect.to),
-                title=effect.subject,
-                text=effect.text,
-                quote=effect.quote if isinstance(effect, ReplyEmail) else None,
-                attachments=[{"name": f.filename, "size": len(f.content)} for f in effect.files],
+                title=_Literal(effect.subject),
+                text=_Literal(effect.text),
+                quote=_Literal(effect.quote) if isinstance(effect, ReplyEmail) and effect.quote is not None else None,
+                attachments=[
+                    {"name": _Literal(f.filename), "size": len(f.content), "text": _file_text(f.content)}
+                    for f in effect.files
+                ],
             )
         elif isinstance(effect, UpdateCalendar):
             flags = iter(marks)
@@ -219,10 +226,21 @@ def _slips(future: Future, others: Counter[tuple[str, ...]], complete: bool, zon
                 calendar[event.uid] = event
             continue
         elif isinstance(effect, UploadFile):
-            slip.update(kind="file", label="Into the Box folder", title=effect.path, size=len(effect.content))
+            slip.update(
+                kind="file",
+                label="Into the Box folder",
+                title=_Literal(effect.path),
+                size=len(effect.content),
+                text=_file_text(effect.content),
+            )
         elif isinstance(effect, CreateFolder):
-            slip.update(kind="folder", label="Into the Box folder", title=effect.path)
+            slip.update(kind="folder", label="Into the Box folder", title=_Literal(effect.path))
         slips.append(slip)
+    positions = {e.id: i for i, e in enumerate(future.effects, 1)}
+    if any(positions[s["effect_ids"][-1]] > positions[s["id"]] + 1 for s in slips):
+        # A move can straddle another change. Keep the journal order visible on all three steps.
+        for item in slips:
+            item["order"] = [positions[key] for key in item["effect_ids"]]
     return slips
 
 
@@ -256,10 +274,19 @@ def _window(name: str, progress: Progress | None, complete: bool) -> View:
 
 
 def _result(
-    future: Future, others: Counter[tuple[str, ...]], zone: tzinfo | None, *, complete: bool, shared_waiting: bool
+    future: Future,
+    others: Counter[tuple[str, ...]],
+    zone: tzinfo | None,
+    names: Callable[[str], str],
+    *,
+    complete: bool,
+    shared_waiting: bool,
 ) -> View:
     slips = _slips(future, others, complete, zone)
-    calendar = _calendar_promises(future, zone)
+    promises = _calendar_promises(future, zone)
+    for effect in future.executable:
+        if isinstance(effect, (SendEmail, ReplyEmail)):
+            promises[effect.id] = mail_promise(effect, names)
     counts = Counter(s["kind"] for s in slips)
     quantities = [
         (counts["letter"], "letter"),
@@ -282,7 +309,9 @@ def _result(
         "slips": slips,
         "change_count": (count_line or "No changes") + "." if not failed else "",
         "flags": _flags(future, zone, shared_waiting=shared_waiting),
-        "promises": [calendar.get(p.effect_id, p.says) for p in future.predictions],
+        "promises": [
+            _Literal(promises.get(p.effect_id, p.says)) if p.effect_id else p.says for p in future.predictions
+        ],
     }
 
 
@@ -305,7 +334,42 @@ def _calendar_finding(effect: UpdateCalendar, final: Mapping[str, CalendarEvent 
     return f"{day}, {start:%H:%M} \u2013 {until}{end:%H:%M}."
 
 
-def _comparison(commit: Commit, future: Future, done: set[str], zone: tzinfo | None) -> View:
+def _remaining(commit: Commit, future: Future) -> str:
+    counts: Counter[str] = Counter()
+    sentences = []
+    effects = {e.id: e for e in future.executable}
+    for step in commit.steps:
+        if step.status not in {"attempted", "pending"}:
+            continue
+        effect = effects[step.effect_id]
+        if isinstance(effect, (SendEmail, ReplyEmail)):
+            kind = "letter"
+        elif isinstance(effect, UpdateCalendar):
+            kind = "calendar change"
+        else:
+            kind = "folder" if isinstance(effect, CreateFolder) else "file"
+        if step.status == "pending":
+            counts[kind] += 1
+        elif kind == "letter":
+            sentences.append("The keeper will check the last letter without sending it again.")
+        else:
+            retry = " and retry it if needed" if step.attempts < 2 else ""
+            sentences.append(f"The keeper will check the last {kind}{retry}.")
+    if counts:
+        parts = [
+            f"{n} {kind}{'s' if n != 1 else ''}"
+            for kind in ("letter", "file", "folder", "calendar change")
+            if (n := counts[kind])
+        ]
+        changes = " and ".join(parts) if len(parts) < 3 else ", ".join(parts[:-1]) + " and " + parts[-1]
+        sentences.append(f"{changes} {'is' if counts.total() == 1 else 'are'} still to go.")
+    sentences.append("Then the keeper looks again.")
+    return " ".join(sentences)
+
+
+def _comparison(
+    commit: Commit, future: Future, done: set[str], zone: tzinfo | None, names: Callable[[str], str]
+) -> View:
     statuses = {"pending": "waiting", "attempted": "on its way", "rejected": "refused"}
     steps = {s.effect_id: statuses.get(s.status, s.status) for s in commit.steps}
     result: View = {
@@ -313,6 +377,8 @@ def _comparison(commit: Commit, future: Future, done: set[str], zone: tzinfo | N
         "phase": commit.phase,
         "done": sorted(done),
         "steps": steps,
+        "needs_writes": commit.needs_writes(),
+        "remaining": _remaining(commit, future) if commit.phase == "unreadable" and commit.needs_writes() else "",
         "items": [],
         "headline": "",
     }
@@ -335,27 +401,41 @@ def _comparison(commit: Commit, future: Future, done: set[str], zone: tzinfo | N
         title, finding = promise, seen
         effect = effects.get(prediction.effect_id) if prediction.effect_id else None
         if isinstance(effect, (SendEmail, ReplyEmail)):
-            title = f"“{effect.subject}” to {', '.join(effect.to)}"
-            promise += "\n\n" + effect.text
+            title = _Literal(f"“{effect.subject}” to {names(', '.join(effect.to))}")
+            promise = mail_promise(effect, names) + "\n\n" + effect.text
             if isinstance(effect, ReplyEmail) and effect.quote:
                 promise += "\n\n" + effect.quote
+            for file in effect.files:
+                if (text := readable_text(file.content)) is not None:
+                    promise += f"\n\n{file.filename}\n{text}"
+            promise = _Literal(promise)
             if outcome.observed_letter is not None:
-                seen += "\n\n" + outcome.observed_letter
+                seen = _Literal(names(seen) + "\n\n" + letter_reading(effect, outcome.observed_letter, names))
         elif isinstance(effect, UpdateCalendar):
-            changes = [f"Remove “{titles.get(uid, uid)}”" for uid in effect.removed]
+            changes = [f"Remove “{titles.get(uid, 'calendar entry')}”" for uid in effect.removed]
             changes.extend(f"Add “{e.title}”" for e in effect.added)
-            title = ", ".join(changes)
-            promise = calendar[effect.id]
-            seen = calendar_reading(outcome, local_events, zone)
+            title = _Literal(", ".join(changes))
+            promise = _Literal(calendar[effect.id])
+            seen = calendar_reading(outcome, local_events, zone, effect.removed)
             finding = _calendar_finding(effect, final, zone) if outcome.came_true else seen
+            seen = _Literal(seen)
         elif isinstance(effect, UploadFile):
-            title = f"Save “{effect.path}”"
+            title = _Literal(f"Save “{effect.path}”")
+            text = readable_text(effect.content)
+            promise = _Literal(promise + ("\n\n" + text if text else ""))
+            seen = _Literal(seen)
             if outcome.came_true:
                 finding = "Size and SHA-1 matched."
-        elif isinstance(effect, CreateFolder) and outcome.came_true:
-            finding = "Folder found."
+        elif isinstance(effect, CreateFolder):
+            title = promise = _Literal(promise)
+            seen = _Literal(seen)
+            if outcome.came_true:
+                finding = "Folder found."
         elif effect is None and outcome.came_true:
             finding = "No other letters found."
+            if outcome.letters_observed == 0:
+                # Older summaries treated an empty listing as proof that no letter left.
+                seen = EMPTY_MAIL_LIST
         result["items"].append(
             {"title": title, "finding": finding, "promise": promise, "seen": seen, "came_true": outcome.came_true}
         )
@@ -376,6 +456,8 @@ class Views:
         self.links = {"code": code_url, "limits": limits_url}
 
     def _public(self, value: object, visible: str | None = None) -> object:
+        if isinstance(value, _Literal):
+            return str(value)
         if isinstance(value, str):
             return hide_run_links(self.names(value), visible)
         if isinstance(value, list):
@@ -397,19 +479,22 @@ class Views:
                     "letters": [
                         {
                             "sender": m.sender,
-                            "subject": m.subject,
-                            "text": m.text,
-                            "attachments": [a.filename for a in m.attachments],
+                            "subject": _Literal(m.subject),
+                            "text": _Literal(m.text),
+                            "attachments": [_Literal(a.filename) for a in m.attachments],
                         }
                         for m in world.messages
                     ],
                     "events": [_event(e, world.now.tzinfo) for e in world.events],
-                    "files": [f.path for f in world.files],
+                    "files": [_Literal(f.path) for f in world.files],
                 }
             ),
         )
 
     def run(self, run: Run, live: Mapping[Ghost, Progress], zone: tzinfo | None = None) -> View:
+        def names(text: str) -> str:
+            return hide_run_links(self.names(text), run.id)
+
         ghosts: View = {}
         complete = run.status != "dreaming"
         for ghost in GHOSTS:
@@ -429,7 +514,9 @@ class Views:
                 if ghost != f.ghost:
                     others |= keys
             ghosts[f.ghost].update(
-                _result(f, others, zone, complete=complete, shared_waiting=bool(shared_flags) and f in open_futures)
+                _result(
+                    f, others, zone, names, complete=complete, shared_waiting=bool(shared_flags) and f in open_futures
+                )
             )
 
         letter_note = _letter_note(run)
@@ -438,7 +525,7 @@ class Views:
             finished = run.believer_status != "working"
             believer = _window("believer", None if finished else live.get("present"), finished)
             if run.believer:
-                believer.update(_result(run.believer, Counter(), zone, complete=False, shared_waiting=False))
+                believer.update(_result(run.believer, Counter(), zone, names, complete=False, shared_waiting=False))
             believer.update(
                 label="This ghost was told to believe the letter.",
                 instructions={"persona": BELIEVER, "errand": REHEARSAL_PREFIX + run.errand},
@@ -457,8 +544,10 @@ class Views:
             done = {s.effect_id for s in c.steps if s.status == "done"}
             sent = sum(isinstance(e, (ReplyEmail, SendEmail)) and e.id in done for e in run.future(c.ghost).effects)
             if c.phase == "verified" and c.outcomes and (observed := c.outcomes[-1].letters_observed) is not None:
-                sent = observed
-            commit = _comparison(c, run.future(c.ghost), done, zone)
+                sent = max(sent, observed)
+            commit = _comparison(c, run.future(c.ghost), done, zone, names)
+            if c.phase == "unreadable" and run.choice_notice:
+                commit["headline"] = run.choice_notice
             if c.phase in {"verified", "unreadable"}:
                 if run.letter is not None:
                     book = "private"
@@ -484,7 +573,7 @@ class Views:
                     "letters_sent": sent,
                     "commit": commit,
                     "book": book,
-                    "notice": run.choice_notice,
+                    "notice": None if commit else run.choice_notice,
                 },
                 run.id,
             ),

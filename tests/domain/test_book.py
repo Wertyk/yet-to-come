@@ -46,6 +46,26 @@ def test_withdrawn_change_is_marked_even_in_an_unchosen_chapter(world: World, ch
     assert "Call with Sam" not in pages["prophecy.md"]
 
 
+def test_the_sender_in_a_reply_header_is_a_name_but_the_letter_and_quote_are_literal() -> None:
+    from keeper.domain.effects import ReplyEmail
+    from keeper.domain.prophecy import SentMessage, label_of
+
+    alias = ADDRESSES["family"]
+    body = f"Contact {alias} about " + "1234567890abcdef" * 2
+    quote = f"Ask {alias}, please."
+    reply = ReplyEmail("reply", "original", (alias,), f"Re: {alias}", body, quote=quote)
+    text = f"{body}\n\nOn Monday {alias} wrote:\n> {quote}"
+    sent = SentMessage("sent", reply.to, reply.subject, text, label_of(reply.id), in_reply_to="original")
+    life = Life("past", True, f"Answered {alias}.", (reply,), Verdict(()), (), predictions((reply,)))
+    pages = chapter("Answer.", (life,), "past", compare((reply,), Observation((sent,), (), (), ())), ADDRESSES)
+    assert "Answered Family." in pages["past.md"]
+    assert "On Monday Family wrote:" in pages["prophecy.md"]
+    for page in ("past.md", "prophecy.md"):
+        assert body in pages[page]
+        assert quote in pages[page]
+        assert reply.subject in pages[page]
+
+
 def test_letter_is_a_block_even_with_markdown() -> None:
     body = "Hello\r\n\r# False heading\n\n[click](https://else.example)\n<script>\n\nBye"
     change = SendEmail("internal-id", (ADDRESSES["family"],), "Plan", body)

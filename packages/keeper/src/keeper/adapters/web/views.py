@@ -449,9 +449,16 @@ def _comparison(
 
 class Views:
     def __init__(
-        self, addresses: Mapping[str, str], code_url: str = "", limits_url: str = "", rehearsal: str = ""
+        self,
+        addresses: Mapping[str, str],
+        code_url: str = "",
+        limits_url: str = "",
+        rehearsal: str = "",
+        *,
+        name_inboxes: Callable[[str], str] = str,
     ) -> None:
-        self.names = household_names(addresses)
+        aliases = household_names(addresses)
+        self.names = lambda text: aliases(name_inboxes(text))
         self.rehearsal = rehearsal
         self.links = {"code": code_url, "limits": limits_url}
 

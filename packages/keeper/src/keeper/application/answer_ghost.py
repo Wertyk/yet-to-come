@@ -1,5 +1,6 @@
 import json
 from base64 import b64decode, b64encode
+from collections.abc import Callable, Iterator
 from datetime import datetime
 
 from pydantic import ValidationError
@@ -23,10 +24,12 @@ from keeper.domain.effects import (
     reply_subject,
     writes_to_others,
 )
-from keeper.domain.overlay import is_dream_only, overlay, overlay_calendar
+from keeper.domain.overlay import effect_texts, is_dream_only, overlay, overlay_calendar
 from keeper.domain.prophecy import executable
 from keeper.domain.text import excerpt, readable_text
 from keeper.domain.world import CalendarEvent, Message, World, check_path, path_key
+
+PRIVATE_ADDRESS = "This text holds a private address of the household. Use the name instead."
 
 
 def _json(value: object) -> str:
@@ -115,6 +118,18 @@ def _check_change(
     return ()
 
 
+def _change_texts(effect: Effect, view: World) -> Iterator[str]:
+    yield from effect_texts(effect)
+    # Include the fields the keeper resolves on behalf of the ghost.
+    if isinstance(effect, (SendEmail, ReplyEmail)):
+        yield from effect.to
+        if isinstance(effect, ReplyEmail) and effect.quote:
+            yield effect.quote
+    elif isinstance(effect, UpdateCalendar) and effect.removed:
+        yield from effect.removed
+        yield from (event.title for event in view.events if event.uid in effect.removed)
+
+
 def _future_receipt(line: str, errand: str, effect: Effect, world: World, journal: Journal) -> str:
     receipt = f"{line}\nThe errand is still only this: {errand} Finish as soon as it is done."
     if isinstance(effect, UpdateCalendar) and effect.added and not is_dream_only(effect, world):
@@ -177,10 +192,17 @@ def _change(
 
 
 class AnswerGhost:
-    def __init__(self, mail: MailboxReader, files: FileReader, calendar: CalendarCodec) -> None:
+    def __init__(
+        self,
+        mail: MailboxReader,
+        files: FileReader,
+        calendar: CalendarCodec,
+        private: Callable[[str], bool] = lambda _: False,
+    ) -> None:
         self.mail = mail
         self.files = files
         self.calendar = calendar
+        self.private = private
 
     async def __call__(
         self,
@@ -211,8 +233,13 @@ class AnswerGhost:
                     raise ToolRefused(f"{owner_name.split()[0]} never did more than this in one errand. Finish now.")
                 raise ToolRefused(f"All {limit} changes are used. Read the world or finish with a summary.")
             requires_overlap = _check_change(args, world, view, journal, ghost, errand)
+            # An encoded recipient may not even parse as a mailbox. Give the same guidance for it.
+            if isinstance(args, (tools.SendEmail, tools.Reply)) and any(map(self.private, args.to or ())):
+                raise ToolRefused(PRIVATE_ADDRESS)
             effect_id = f"{run_id}-{ghost}-{len(journal.effects) + 1}"
             effect, line = _change(args, view, len(world.messages), effect_id, requires_overlap)
+            if any(map(self.private, _change_texts(effect, view))):
+                raise ToolRefused(PRIVATE_ADDRESS)
             if isinstance(effect, (SendEmail, ReplyEmail)) and not writes_to_others(effect, view.owner):
                 raise ToolRefused(
                     "The owner reads your summary. Write only to other people, and to nobody if nobody waits."

@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from keeper.adapters.inboxes import inbox_pattern
 from keeper.adapters.seed import save_private
 from keeper.adapters.settings import Settings
 from keeper.adapters.web.views import GHOSTS, View
@@ -43,9 +44,8 @@ class Playback:
 
 
 def check_addresses(text: str, settings: Settings) -> None:
-    folded = text.casefold()
     for address in (settings.owner_inbox, settings.family_inbox, settings.work_inbox):
-        if address and address.casefold() in folded:
+        if address and inbox_pattern(address).search(text):
             raise RecordingError("A recording cannot contain a real inbox address.")
 
 

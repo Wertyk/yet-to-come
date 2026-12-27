@@ -71,6 +71,8 @@ class LiveFutures:
         events: EventSink,
         allowed: frozenset[str],
         sleep: Callable[[float], Awaitable[None]],
+        *,
+        name_inboxes: Callable[[str], str] = str,
     ) -> None:
         self.fleet = fleet
         self.model = model
@@ -79,6 +81,7 @@ class LiveFutures:
         self.events = events
         self.allowed = allowed
         self.sleep = sleep
+        self.name_inboxes = name_inboxes
 
     async def __call__(
         self,
@@ -173,15 +176,16 @@ class LiveFutures:
                         reply = await self._model_answer(run.id, ghost, request)
                     answers += 1
                     if reply.tool_calls and reply.text.strip():
-                        await record(Line("thought", clip_text(reply.text, 300)))
+                        await record(Line("thought", clip_text(self.name_inboxes(reply.text), 300)))
                     await self.fleet.reply(ghost, life_id, reply)
                     kept, _ = selected_calls(reply.tool_calls, last_turn=answers == MODEL_TURNS)
                     for call in kept:
                         if call.name == "run":
                             try:
-                                detail = clip_text(RunCommand.model_validate(call.arguments).command, 2000)
+                                command = RunCommand.model_validate(call.arguments).command
                             except ValidationError:
                                 continue
+                            detail = clip_text(self.name_inboxes(command), 2000)
                             await record(Line("computer", "Sent a command to its own computer", detail))
                 else:
                     journal, reply, effect, text = await self.answer(
@@ -194,6 +198,7 @@ class LiveFutures:
                         choices=choices,
                         owner_name=owner_name or world.owner,
                     )
+                    text = self.name_inboxes(text)
                     if effect:
                         await record(Line("effect", text), effect.id)
                     else:
@@ -220,7 +225,7 @@ class LiveFutures:
             effects=journal.effects,
             executable=effects,
             verdict=judge(world, journal, self.allowed),
-            summary=summary,
+            summary=self.name_inboxes(summary),
             lines=tuple(lines),
             fingerprint=world.fingerprint(),
             predictions=() if rehearsal else predictions(effects),

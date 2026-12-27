@@ -18,7 +18,7 @@ from keeper.adapters.web.views import View, Views
 from keeper.application.driver import Driver
 from keeper.application.errors import DeliveryUnknown, current_run
 from keeper.application.ports import MailboxWriter
-from keeper.bootstrap import keeper
+from keeper.bootstrap import keeper, public_views
 from keeper.domain.effects import ReplyEmail, SendEmail
 from ytc_contract.messages import Ghost
 
@@ -146,7 +146,7 @@ async def run(args: argparse.Namespace) -> None:
                 service.commit.post = DropFirstAnswer(service.commit.post)
             if recording:
                 run_id = await service.start(args.errand)
-                await record_local(service, run_id, args.choose, events, Views(settings.addresses), recording)
+                await record_local(service, run_id, args.choose, events, public_views(settings), recording)
                 recording.save(args.record, settings)
                 if args.json:
                     show_result(await service.state(run_id), args.json)

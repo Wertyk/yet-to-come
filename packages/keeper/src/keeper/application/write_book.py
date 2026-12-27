@@ -7,13 +7,17 @@ from keeper.application.ports import Chapter, FileReader, FileWriter, Run
 from keeper.domain.book import PAGES, Life, chapter
 
 
-def documents(run: Run, addresses: Mapping[str, str], zone: tzinfo | None = None) -> dict[str, str]:
+def documents(
+    run: Run, addresses: Mapping[str, str], zone: tzinfo | None = None, *, name_inboxes: Callable[[str], str] = str
+) -> dict[str, str]:
     commit = run.claimed()
     lives = tuple(
-        Life(f.ghost, f.status == "finished", f.summary, f.effects, f.verdict, f.seed_events, f.predictions)
+        Life(
+            f.ghost, f.status == "finished", name_inboxes(f.summary), f.effects, f.verdict, f.seed_events, f.predictions
+        )
         for f in run.futures
     )
-    return chapter(run.errand, lives, commit.ghost, commit.outcomes, addresses, zone)
+    return chapter(name_inboxes(run.errand), lives, commit.ghost, commit.outcomes, addresses, zone)
 
 
 class WriteBook:
@@ -23,11 +27,14 @@ class WriteBook:
         reader: Callable[[str], FileReader],
         addresses: Mapping[str, str],
         zone: tzinfo | None = None,
+        *,
+        name_inboxes: Callable[[str], str] = str,
     ) -> None:
         self.writer = writer
         self.reader = reader
         self.addresses = addresses
         self.zone = zone
+        self.name_inboxes = name_inboxes
 
     @staticmethod
     def chapter_for(run: Run) -> Chapter | None:
@@ -39,7 +46,7 @@ class WriteBook:
         if not (entry := self.chapter_for(run)):
             return
         folder = entry.folder(run.id)
-        files = await asyncio.to_thread(documents, run, self.addresses, self.zone)
+        files = await asyncio.to_thread(documents, run, self.addresses, self.zone, name_inboxes=self.name_inboxes)
         writer = self.writer(folder)
         # A lost receipt or a shutdown after upload should not create another Box version.
         existing = {f.path: f.sha1.casefold() for f in await self.reader(folder).files()}

@@ -98,6 +98,7 @@ def test_recording_version_must_be_an_integer(tmp_path: Path, version: object) -
     ("private", "reason"),
     [
         ("Unpublished@Real.Example", "inbox address"),
+        ("%55npublished%40Real%2eExample", "inbox address"),
         ("a1b2c3d4" * 4, "run link"),
         ("A1B2C3D4" * 4, "run link"),
     ],

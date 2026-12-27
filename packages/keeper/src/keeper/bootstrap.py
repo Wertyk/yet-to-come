@@ -24,6 +24,7 @@ from keeper.adapters.demo import Demo
 from keeper.adapters.gateway import Gateway
 from keeper.adapters.ghosts import GhostFleet
 from keeper.adapters.ics import CalendarCodec
+from keeper.adapters.inboxes import PrivateInboxes
 from keeper.adapters.seed import Seed, save_private, story_times
 from keeper.adapters.settings import STATE, Settings, configuration, connected_settings, connector_url, connectors
 from keeper.adapters.sqlite import RunRepository
@@ -42,6 +43,7 @@ from keeper.application.start_run import StartRun
 from keeper.application.verify_prophecy import VerifyProphecy
 from keeper.application.write_book import WriteBook
 from keeper.domain.choices import Choice
+from keeper.domain.text import household_names
 
 
 class Clock:
@@ -94,6 +96,7 @@ async def keeper(
         files: ports.FileReader
         files_of: Callable[[str], ports.FileReader]
         writer_of: Callable[[str], ports.FileWriter]
+        inboxes = _private_inboxes(settings)
         if settings.world == "demo":
             demo = Demo(settings.demo_root, settings.addresses)
             if settings.database != ":memory:":
@@ -142,7 +145,9 @@ async def keeper(
             def write_chapter(folder: str) -> ports.FileWriter:
                 return box.FileWriter(library, f"{settings.book_folder}/{folder}")
 
-            archive = WriteBook(write_chapter, read_chapter, settings.addresses, ZoneInfo(zone))
+            archive = WriteBook(
+                write_chapter, read_chapter, settings.addresses, ZoneInfo(zone), name_inboxes=inboxes.substitute
+            )
 
             def destination(run_id: str) -> str:
                 if settings.runs_folder == "in_place":
@@ -191,11 +196,12 @@ async def keeper(
         live = LiveFutures(
             fleet,
             model or ollama.LanguageModel(gateway(model_url), settings.model_name, {}),
-            AnswerGhost(mail, files, calendar),
+            AnswerGhost(mail, files, calendar, private=inboxes.contains),
             repository,
             sink,
             allowed,
             asyncio.sleep,
+            name_inboxes=inboxes.substitute,
         )
         verify = VerifyProphecy(mail, files_of, calendar, repository, repository, sink, clock, asyncio.sleep)
         commit = CommitFuture(
@@ -235,6 +241,23 @@ def _address_book(settings: Settings) -> dict[str, str]:
         settings.family_inbox: settings.family_address,
         settings.work_inbox: settings.work_address,
     }
+
+
+def _private_inboxes(settings: Settings) -> PrivateInboxes:
+    if settings.world == "demo":
+        return PrivateInboxes({})
+    name = household_names(settings.addresses)
+    return PrivateInboxes({real: name(alias) for real, alias in _address_book(settings).items()})
+
+
+def public_views(settings: Settings, rehearsal: str = "") -> Views:
+    return Views(
+        settings.addresses,
+        settings.code_url,
+        settings.limits_url,
+        rehearsal,
+        name_inboxes=_private_inboxes(settings).substitute,
+    )
 
 
 @asynccontextmanager
@@ -308,7 +331,7 @@ def service_app(
         rehearsal += " Letters and files live in the demo household."
     return create_app(
         events,
-        Views(settings.addresses, settings.code_url, settings.limits_url, rehearsal),
+        public_views(settings, rehearsal),
         lifespan,
         public_url=settings.public_url,
         replay=load_recording(replay_path or settings.demo_root / "replay.json", settings),

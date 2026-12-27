@@ -2,7 +2,7 @@ import codecs
 import re
 import unicodedata
 from collections import deque
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import date
 from itertools import islice
 
@@ -60,11 +60,15 @@ def _pairs(tokens: tuple[int, ...], offset: int) -> Iterator[tuple[int, int]]:
     return zip(tokens, islice(tokens, offset, None), strict=False)
 
 
+def words_in(text: str) -> list[str]:
+    return [match[0] for match in _WORD.finditer(_normalized(text).casefold())]
+
+
 def word_runs(text: str, run: int = 8) -> frozenset[tuple[str, ...]]:
     """Index short contiguous runs exactly, for reuse across documents."""
     if run < 1:
         raise ValueError("A word run must be positive")
-    words = _WORD.findall(_normalized(text).casefold())
+    words = words_in(text)
     if len(words) < run:
         return frozenset()
     return frozenset(zip(*(islice(words, offset, None) for offset in range(run)), strict=False))
@@ -249,3 +253,24 @@ def matching_number_sources(sources: Sequence[frozenset[str]], batches: Sequence
                 state = edges[state].get(digit, 0)
                 mask |= matches[state]
         yield frozenset(i for i in range(len(sources)) if mask & (1 << i))
+
+
+# An in-place calendar can contain UIDs derived from previous runs.
+RUN_LINK = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", re.I)
+
+
+def hide_run_links(text: str, visible: str | None = None) -> str:
+    return RUN_LINK.sub(lambda match: match[0] if match[0] == visible else "[private link]", text)
+
+
+def household_names(addresses: Mapping[str, str]) -> Callable[[str], str]:
+    names = {
+        addresses[role].casefold(): name for role, name in (("owner", "You"), ("family", "Family"), ("work", "Work"))
+    }
+    alternatives = "|".join(re.escape(a) for a in sorted(names, key=len, reverse=True))
+    pattern = re.compile(r"(?<![\w.+%-])(?:" + alternatives + r")(?![\w@-]|\.[\w-])", re.I)
+
+    def substitute(text: str) -> str:
+        return pattern.sub(lambda m: names.get(m.group().casefold(), m.group()), text)
+
+    return substitute

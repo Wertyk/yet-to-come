@@ -47,6 +47,7 @@
   <header>
     <div class="eave" aria-hidden="true"></div>
     <div class="sign"><h1>Yet to Come</h1></div>
+    <!--recording-->
     <p class="intro">Give your agent an errand. Three ghosts live it to the end. You choose which future happens.</p>
   </header>
   <main>
@@ -55,6 +56,7 @@
         <p id="identity">You are Noa Berg. It is Monday, 28 December 2026, nine in the morning.</p>
         <button class="link" id="inbox">Look into the inbox</button>
       </div>
+      <p id="replay-errand" hidden></p>
       <form id="commission">
         <label id="errand-label" for="errand">What should get done?</label>
         <div class="entry">
@@ -79,7 +81,9 @@
           <output id="letter-count" for="letter">0 of 1000 characters</output>
         </details>
       </form>
+      <p id="left" role="status" hidden></p>
       <div class="queue"><p role="status" id="message"></p><a href="/" id="another" hidden>Give another errand</a><button id="stop" hidden>Stop waiting</button></div>
+      <div id="queue-offer" hidden></div>
       <noscript>Turn on JavaScript to give the ghosts an errand and choose a future.</noscript>
     </section>
     <div id="turn" hidden>
@@ -94,6 +98,7 @@
       </div>
       <a href="#believer-name" id="find-believer" hidden>See the rehearsal</a>
       <p role="status" id="turn-message"></p>
+      <div id="turn-offer" hidden></div>
     </div>
     <section class="windows" id="windows" aria-label="Three futures">
       <article class="window past" id="past" aria-labelledby="past-name">
@@ -212,7 +217,12 @@
           <summary>Prove it to me</summary>
           <div id="evidence"></div>
         </details>
-        <a class="action" href="/">Give another errand</a>
+        <a class="action" href="/" id="new-errand">Give another errand</a>
+        <!--repeat-->
+      </div>
+      <div id="book" hidden>
+        <p role="status" id="book-status"></p>
+        <button id="read-book" class="link" hidden>Read the chapter</button>
       </div>
     </section>
     <div class="stoop">
@@ -225,13 +235,17 @@
       <p>Each ghost lives on its own Fly.io Sprite with the internet closed. It may run any command there.
         It can only ask the keeper for help. Nothing is written to your world before you choose.</p>
     </details>
-    <nav aria-label="Project"><a id="code" hidden>Code</a><a id="limits" hidden>Known limits</a></nav>
+    <nav aria-label="Project"><!--watch--><a id="code" hidden>Code</a><a id="limits" hidden>Known limits</a></nav>
   </footer>
   <dialog aria-labelledby="household"><div class="dialog-head"><h2 id="household">The inbox</h2><button id="close">Close</button></div>
     <p id="world-note">An invented person with real inboxes and a real Box folder.</p>
     <p>In a live run the model in Ollama Cloud can read letters and files before you choose.</p>
     <div id="slipped"></div>
     <div id="world"></div>
+  </dialog>
+  <dialog id="chapter" aria-labelledby="book-heading">
+    <div class="dialog-head"><h2 id="book-heading">Book of Futures</h2><button id="close-book">Close</button></div>
+    <div id="pages" role="status" tabindex="0"></div>
   </dialog>
   <template id="grave">
     <div class="stone">

@@ -56,7 +56,9 @@ def test_every_copy_line_is_in_the_page() -> None:
 def test_render_helpers() -> None:
     if not (node := shutil.which("node")):
         pytest.skip("Node is unavailable for the rendering tests.")
-    subprocess.run([node, "--test", "tests/web/render.test.mjs", "tests/web/app.test.mjs"], check=True)  # noqa: S603
+    subprocess.run(  # noqa: S603
+        [node, "--test", "tests/web/render.test.mjs", "tests/web/app.test.mjs", "tests/web/replay.test.mjs"], check=True
+    )
 
 
 def test_each_window_puts_the_choice_before_the_slips_and_steps() -> None:

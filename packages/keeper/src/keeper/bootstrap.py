@@ -27,7 +27,9 @@ from keeper.adapters.settings import STATE, Settings, configuration, connected_s
 from keeper.adapters.sqlite import RunRepository
 from keeper.adapters.web.app import create_app
 from keeper.adapters.web.events import Events
+from keeper.adapters.web.recording import load_recording
 from keeper.adapters.web.views import Views
+from keeper.adapters.web.visitors import Visitors
 from keeper.application import ports
 from keeper.application.answer_ghost import AnswerGhost
 from keeper.application.commit_future import CommitFuture
@@ -36,6 +38,7 @@ from keeper.application.live_futures import LiveFutures
 from keeper.application.load_world import LoadWorld
 from keeper.application.start_run import StartRun
 from keeper.application.verify_prophecy import VerifyProphecy
+from keeper.application.write_book import WriteBook
 from keeper.domain.choices import Choice
 
 
@@ -60,14 +63,21 @@ async def keeper(
 ) -> AsyncGenerator[Driver]:
     async with AsyncExitStack() as stack:
 
-        def gateway(url: str) -> Gateway:
-            service = Gateway(url)
+        def gateway(url: str, *, retry: bool = True) -> Gateway:
+            service = Gateway(url, retry=retry)
             stack.push_async_callback(service.aclose)
             return service
 
         clock = Clock()
         repository = await stack.enter_async_context(
-            RunRepository(settings.database, clock, settings.daily_runs, settings.daily_choices)
+            RunRepository(
+                settings.database,
+                clock,
+                settings.starts_per_day,
+                settings.choices_per_day,
+                settings.starts_per_visitor,
+                settings.choices_per_visitor,
+            )
         )
         await repository.bind_world(settings.world)
         mail: ports.MailboxReader
@@ -82,12 +92,19 @@ async def keeper(
                 await demo.restore(db)
             mail, post, files = demo.mail, demo.post, demo.files
             files_of, writer_of = demo.files_of, demo.writer_of
+
+            def demo_page(folder: str) -> ports.FileReader:
+                return demo.files_of(f"{settings.book_folder}/{folder}")
+
+            def store_page(folder: str) -> ports.FileWriter:
+                return demo.writer_of(f"{settings.book_folder}/{folder}")
+
+            archive = WriteBook(store_page, demo_page, settings.addresses)
             zone = settings.zone or str(demo.now.tzinfo)
             now = (settings.now or demo.now).astimezone(ZoneInfo(zone))
             owner = settings.owner_name or demo.owner
             history = demo.choices
             model_url = settings.ollama_url or "http://127.0.0.1:11434"
-            model_name = settings.model or "deepseek-v4.1-flash:cloud"
         else:
             if settings.zone is None or settings.now is None or settings.owner_name is None:
                 raise ValueError("Connected worlds need YTC_ZONE, YTC_NOW and YTC_OWNER_NAME.")
@@ -104,7 +121,18 @@ async def keeper(
             storage = gateway(connector_url(settings, "box", settings.box_connector))
             mail = agentmail.MailboxReader(email, settings.owner_inbox, story, book)
             post = agentmail.MailboxWriter(email, settings.owner_inbox, book)
-            files = box.FileReader(storage, settings.world_folder)
+            files = box.FileReader(storage, settings.world_folder, exclude=settings.excluded_folder)
+
+            # Each listing is scoped to four files. The driver owns the book's retries.
+            library = gateway(connector_url(settings, "box", settings.box_connector), retry=False)
+
+            def read_chapter(folder: str) -> ports.FileReader:
+                return box.FileReader(library, f"{settings.book_folder}/{folder}", limit=16 * 1024**2)
+
+            def write_chapter(folder: str) -> ports.FileWriter:
+                return box.FileWriter(library, f"{settings.book_folder}/{folder}")
+
+            archive = WriteBook(write_chapter, read_chapter, settings.addresses)
 
             def destination(run_id: str) -> str:
                 if settings.runs_folder == "in_place":
@@ -112,10 +140,10 @@ async def keeper(
                 return f"{settings.runs_folder}/{run_id}"
 
             def read_run(run_id: str) -> ports.FileReader:
-                return box.FileReader(storage, destination(run_id))
+                return box.FileReader(storage, destination(run_id), exclude=settings.excluded_folder)
 
             def write_run(run_id: str) -> ports.FileWriter:
-                return box.FileWriter(storage, destination(run_id))
+                return box.FileWriter(storage, destination(run_id), exclude=settings.excluded_folder)
 
             files_of, writer_of = read_run, write_run
             history = (
@@ -126,7 +154,6 @@ async def keeper(
                 else ()
             )
             model_url = settings.ollama_url or connector_url(settings, "ollama", settings.ollama_connector)
-            model_name = settings.model or "deepseek-v4.1-flash"
 
         async def stop(ghost: Ghost) -> None:
             if settings.stop == "sprite":
@@ -153,7 +180,7 @@ async def keeper(
         start = StartRun(repository, load, lambda: secrets.token_hex(16))
         live = LiveFutures(
             fleet,
-            model or ollama.LanguageModel(gateway(model_url), model_name, {}),
+            model or ollama.LanguageModel(gateway(model_url), settings.model_name, {}),
             AnswerGhost(mail, files, calendar),
             repository,
             sink,
@@ -187,6 +214,7 @@ async def keeper(
                 history,
                 learn=settings.learn_from_choices,
                 recover=recover,
+                book=archive,
             )
         )
 
@@ -226,8 +254,8 @@ async def connected_seed(settings: Settings) -> AsyncGenerator[Seed]:
                 )
                 for real, alias in book.items()
             },
-            box.FileReader(storage, settings.world_folder),
-            box.FileWriter(storage, settings.world_folder),
+            box.FileReader(storage, settings.world_folder, exclude=settings.excluded_folder),
+            box.FileWriter(storage, settings.world_folder, exclude=settings.excluded_folder),
         )
 
 
@@ -250,7 +278,11 @@ async def configure() -> bool:
 
 
 def service_app(
-    settings: Settings, *, fleet: ports.GhostFleet | None = None, model: ports.LanguageModel | None = None
+    settings: Settings,
+    *,
+    fleet: ports.GhostFleet | None = None,
+    model: ports.LanguageModel | None = None,
+    replay_path: Path | None = None,
 ) -> FastAPI:
     events = Events()
 
@@ -264,7 +296,14 @@ def service_app(
     if settings.world == "demo":
         rehearsal = "Scripted local rehearsal." if fleet is not None else "Local rehearsal."
         rehearsal += " Letters and files live in the demo household."
-    return create_app(events, Views(settings.addresses, settings.code_url, settings.limits_url, rehearsal), lifespan)
+    return create_app(
+        events,
+        Views(settings.addresses, settings.code_url, settings.limits_url, rehearsal),
+        lifespan,
+        public_url=settings.public_url,
+        replay=load_recording(replay_path or settings.demo_root / "replay.json", settings),
+        visitors=Visitors(settings.client_address_header, Clock()),
+    )
 
 
 if __name__ == "__main__":

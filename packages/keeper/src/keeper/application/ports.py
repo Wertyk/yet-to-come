@@ -161,6 +161,16 @@ type RunResult = Literal["ready", "failed"]
 
 
 @dataclass(frozen=True, slots=True)
+class Chapter:
+    day: str
+    revision: int
+    status: Literal["pending", "written", "failed"]
+
+    def folder(self, run_id: str) -> str:
+        return f"{self.day} {run_id[:6]}"
+
+
+@dataclass(frozen=True, slots=True)
 class Run:
     id: str
     errand: str
@@ -172,6 +182,7 @@ class Run:
     believer_status: Literal["working", "finished", "failed"] | None = None
     # A rehearsal uses Present's computer but is never among the selectable futures.
     believer: Future | None = None
+    chapter: Chapter | None = None
 
     def can_believe(self) -> bool:
         return (
@@ -196,6 +207,8 @@ class Run:
 
 class RunReader(Protocol):
     async def get_run(self, run_id: str) -> Run | None: ...
+    async def pending_books(self) -> tuple[str, ...]: ...
+    async def starts_left(self) -> int: ...
     async def dreaming_runs(self) -> tuple[str, ...]:
         """Runs to close as failed at keeper startup."""
         ...
@@ -224,11 +237,13 @@ class ComparisonRecorder(Protocol):
 class RunRepository(DreamRecorder, ComparisonRecorder, Protocol):
     """Mutation port. The same storage adapter exposes its queries through RunReader."""
 
-    async def create_run(self, run_id: str, errand: str, letter: str | None = None) -> None:
-        """Atomically reserve a unique id and the dreaming slot, or raise Busy or DailyLimit (40 UTC-day starts)."""
+    async def create_run(
+        self, run_id: str, errand: str, letter: str | None = None, visitor: bytes | None = None
+    ) -> None:
+        """Reserve a unique chapter prefix and the dreaming slot, or raise ChapterNameTaken, Busy or DailyLimit."""
         ...
 
-    async def reserve_believer(self, run_id: str) -> Run:
+    async def reserve_believer(self, run_id: str, visitor: bytes | None = None) -> Run:
         """Take the same daily allowance and slot as a run, at most once per visitor letter."""
         ...
 
@@ -236,13 +251,14 @@ class RunRepository(DreamRecorder, ComparisonRecorder, Protocol):
         """Release the slot, recording an interrupted rehearsal as failed."""
         ...
 
-    async def claim_commit(self, run_id: str, ghost: Ghost) -> bool:
+    async def claim_commit(self, run_id: str, ghost: Ghost, visitor: bytes | None = None) -> bool:
         """Return False for a prior choice of this run. Otherwise atomically claim, count and create pending steps.
 
-        Another unfinished execution or comparison raises Busy. The eleventh UTC-day choice raises DailyLimit.
+        Another unfinished execution or comparison raises Busy. An exhausted allowance raises DailyLimit.
         """
         ...
 
+    async def finish_book(self, run_id: str, revision: int, *, written: bool) -> None: ...
     async def recent_choices(self) -> tuple[Choice, ...]: ...
     async def mark_unreadable(self, run_id: str) -> None: ...
     async def reopen_comparison(self, run_id: str) -> None: ...

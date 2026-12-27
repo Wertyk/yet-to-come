@@ -1,6 +1,7 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -8,13 +9,15 @@ from keeper.adapters.web.app import create_app
 from keeper.adapters.web.events import Events
 from keeper.adapters.web.views import Views
 from keeper.application.driver import Driver
-from keeper.application.errors import Busy, DailyLimit
+from keeper.application.errors import Busy, DailyLimit, run_reference
 from keeper.application.ports import Event, Line
+from keeper.application.write_book import WriteBook
+from keeper.domain.book import PAGES
 from keeper.domain.effects import UpdateCalendar
-from keeper.domain.world import CalendarEvent
+from keeper.domain.world import CalendarEvent, StoredFile
 from ytc_contract.messages import Failed, Finished
 
-from tests.application.fakes import FAMILY, GHOSTS, NOW, OWNER, Desk, tool
+from tests.application.fakes import FAMILY, GHOSTS, NOW, OWNER, Desk, MemoryFiles, tool
 
 WORK = "desk@test.example"
 CSP = (
@@ -30,7 +33,9 @@ async def house() -> AsyncIterator[tuple[httpx.AsyncClient, Desk, Driver, Events
     events = Events()
     desk.live.events = desk.commit.events = desk.verify.events = events
     driver = Driver(desk.start, desk.live, desk.commit, desk.repo, desk.repo, "Noa Berg", (), learn=False)
-    app = create_app(events, Views({"owner": OWNER, "family": FAMILY, "work": WORK}))
+    app = create_app(
+        events, Views({"owner": OWNER, "family": FAMILY, "work": WORK}), monotonic=lambda: desk.clock.now().timestamp()
+    )
     app.state.driver = driver
 
     async def check(response: httpx.Response) -> None:
@@ -54,6 +59,124 @@ async def house() -> AsyncIterator[tuple[httpx.AsyncClient, Desk, Driver, Events
 
 
 type House = tuple[httpx.AsyncClient, Desk, Driver, Events]
+
+
+async def test_only_page_reads_share_the_world_for_one_minute(house: House) -> None:
+    client, desk, driver, _ = house
+    desk.seed.contents["calendar.ics"] = desk.calendar.render(())
+    first = (await client.get("/api/world")).json()
+    assert first["starts_left"] == 40
+    desk.seed.contents["new.txt"] = b"New in Box"
+    started = await client.post("/api/runs", json={"errand": "Dinner"})
+    run = await driver.wait(started.json()["run_id"])
+    assert run.future("past").fingerprint == (await desk.load()).fingerprint()
+    desk.seed.contents["new.txt"] = b"Changed after the start"
+    refusal = await client.post(f"/api/runs/{run.id}/choose", json={"ghost": "past"})
+    assert refusal.status_code == 409
+    assert "world changed" in refusal.json()["detail"]
+
+    desk.trace.clear()
+    desk.clock.moment += timedelta(seconds=59)
+    assert (await client.get("/api/world")).json() == {**first, "starts_left": 39}
+    assert desk.trace == []
+    desk.clock.moment += timedelta(seconds=1)
+    assert "new.txt" in (await client.get("/api/world")).json()["files"]
+    assert sorted(desk.trace) == ["files seed", "messages", "read seed/calendar.ics"]
+
+
+async def written_chapter(desk: Desk, driver: Driver) -> tuple[str, MemoryFiles]:
+    driver.book = WriteBook(desk.writer_of, desk.files_of, {"owner": OWNER, "family": FAMILY, "work": WORK})
+    run = await desk.dream()
+    await desk.commit(run.id, "past")
+    chapter = desk.repo.runs[run.id].chapter
+    assert chapter
+    await desk.repo.finish_book(run.id, chapter.revision, written=True)
+    files = desk.files_of(chapter.folder(run.id))
+    files.contents.update({name: f"Box copy of {name}".encode() for name in PAGES})
+    return run.id, files
+
+
+@pytest.mark.parametrize("page", ["world", "chapter"])
+async def test_page_read_survives_disconnect_and_shares_but_does_not_keep_failure(
+    house: House, monkeypatch: pytest.MonkeyPatch, page: str
+) -> None:
+    client, desk, driver, _ = house
+    if page == "world":
+        url, files = "/api/world", desk.seed
+    else:
+        run_id, files = await written_chapter(desk, driver)
+        url = f"/api/runs/{run_id}/book"
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+    listing = files.files
+
+    async def hold() -> Sequence[StoredFile]:
+        nonlocal calls
+        calls += 1
+        entered.set()
+        await release.wait()
+        return await listing()
+
+    monkeypatch.setattr(files, "files", hold)
+    files.offline = True
+    async with asyncio.timeout(3):
+        leaving = asyncio.create_task(client.get(url))
+        await entered.wait()
+        others = [asyncio.create_task(client.get(url), eager_start=True) for _ in range(2)]
+        leaving.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await leaving
+        assert all(not request.done() for request in others)
+        release.set()
+        assert [response.status_code for response in await asyncio.gather(*others)] == [503, 503]
+        assert calls == 1
+        files.offline = False
+        one, two = await asyncio.gather(client.get(url), client.get(url))
+        assert one.status_code == two.status_code == 200
+        assert one.json() == two.json()
+        assert calls == 2
+
+
+async def test_chapter_rechecks_status_and_revision_before_reusing_a_box_read(house: House) -> None:
+    client, desk, driver, _ = house
+    run_id, files = await written_chapter(desk, driver)
+    url = f"/api/runs/{run_id}/book"
+    assert (await client.get(url)).json()["past.md"] == "Box copy of past.md"
+    files.contents["past.md"] = b"Edited in Box"
+    desk.trace.clear()
+    desk.clock.moment += timedelta(seconds=59)
+    assert (await client.get(url)).json()["past.md"] == "Box copy of past.md"
+    assert desk.trace == []
+    desk.clock.moment += timedelta(seconds=1)
+    assert (await client.get(url)).json()["past.md"] == "Edited in Box"
+
+    run = desk.repo.runs[run_id]
+    assert run.chapter
+    revision = run.chapter.revision + 1
+    desk.trace.clear()
+    for status in ("pending", "failed"):
+        desk.repo.runs[run_id] = replace(run, chapter=replace(run.chapter, revision=revision, status=status))
+        assert (await client.get(url)).status_code == 404
+    assert desk.trace == []
+    files.contents["past.md"] = b"After Look again"
+    await desk.repo.finish_book(run_id, revision, written=True)
+    assert (await client.get(url)).json()["past.md"] == "After Look again"
+
+
+async def test_page_keeps_at_most_eight_chapters(house: House) -> None:
+    client, desk, driver, _ = house
+    urls = []
+    for _ in range(9):
+        run_id, files = await written_chapter(desk, driver)
+        files.contents["past.md"] = run_id.encode()
+        urls.append(f"/api/runs/{run_id}/book")
+        assert (await client.get(urls[-1])).json()["past.md"] == run_id
+    desk.trace.clear()
+    for url in urls[1:]:
+        assert (await client.get(url)).status_code == 200
+    assert desk.trace == []
+    assert (await client.get(urls[0])).status_code == 200
+    assert len([line for line in desk.trace if line.startswith("read ")]) == 4
 
 
 async def test_reload_and_two_choices(house: House) -> None:
@@ -132,7 +255,9 @@ async def test_limits_errors_and_unknown_runs(house: House, monkeypatch: pytest.
         raise DailyLimit(OWNER)
 
     monkeypatch.setattr(driver, "choose", busy)
-    assert (await client.post(url, json={"ghost": "future"})).status_code == 409
+    occupied = await client.post(url, json={"ghost": "future"})
+    assert occupied.status_code == 409
+    assert occupied.headers["retry-after"] == "5"
     monkeypatch.setattr(driver, "choose", limit)
     assert (await client.post(url, json={"ghost": "future"})).status_code == 429
     monkeypatch.setattr(driver, "start", limit)
@@ -163,7 +288,7 @@ async def test_body_limit_on_chunked_json_and_sanitized_read_failure(
     assert "/private" not in response.text + caplog.text
     assert OWNER not in caplog.text
     assert len(caplog.records) == 1
-    assert all(field in caplog.text for field in ("run1", "ReadFailure", "list letters", "502"))
+    assert all(field in caplog.text for field in (run_reference("run1"), "ReadFailure", "list letters", "502"))
 
 
 async def test_plate_uses_observed_mail_after_verification(house: House) -> None:

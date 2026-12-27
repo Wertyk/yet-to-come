@@ -1,7 +1,9 @@
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from functools import partial
+from html import escape
 from itertools import count
 from pathlib import Path
 from typing import cast
@@ -9,13 +11,16 @@ from typing import cast
 from fastapi import FastAPI, Request
 from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
-from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Lifespan, Message, Receive, Scope, Send
 from ytc_contract.messages import Ghost
 
 from keeper.adapters.web.events import Events
+from keeper.adapters.web.readings import PageReadings
+from keeper.adapters.web.recording import Playback
 from keeper.adapters.web.views import GHOSTS, View, Views
+from keeper.adapters.web.visitors import Visitors
 from keeper.application.driver import Driver
 from keeper.application.errors import Busy, DailyLimit, FutureClosed, WorldChanged, warn_attempt
 from keeper.application.ports import Run
@@ -33,7 +38,30 @@ HEADERS = {
 MISSING = "This run could not be found, so open the home page to start another."
 BUSY = "Someone else's ghosts are out. Yours are next."
 RETRY = "The keeper could not finish this request, so please try again."
-RUN_LIMIT = "Today's errands are used up, so press Show me three futures after midnight UTC."
+
+
+def exhausted(exc: DailyLimit, *, choices: bool = False) -> JSONResponse:
+    n = exc.limit or (10 if choices else 40)
+    if exc.personal:
+        if choices:
+            return error(429, f"You have chosen {n} {'future' if n == 1 else 'futures'} today.")
+        return error(429, f"You have sent the ghosts out {n} {'time' if n == 1 else 'times'} today.")
+    noun = ("choice" if choices else "errand") + ("" if n == 1 else "s")
+    return error(429, f"Today's {n} {noun} {'is' if n == 1 else 'are'} done. The ghosts start again at midnight UTC.")
+
+
+def page_source(public_url: str) -> str:
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    if not public_url:
+        return html
+    base = escape(public_url.rstrip("/"))
+    tags = [f'<meta property="og:url" content="{base}/">']
+    card = "summary"
+    if (STATIC / "card.png").is_file():
+        tags.append(f'<meta property="og:image" content="{base}/static/card.png">')
+        card = "summary_large_image"
+    tags.append(f'<meta name="twitter:card" content="{card}">')
+    return html.replace("</head>", "\n".join(tags) + "\n</head>")
 
 
 def _valid_text(value: object, limit: int) -> bool:
@@ -49,8 +77,8 @@ def error(status: int, sentence: str) -> JSONResponse:
     return JSONResponse({"detail": sentence}, status_code=status)
 
 
-def busy() -> JSONResponse:
-    return JSONResponse({"detail": BUSY}, status_code=409, headers={"Retry-After": "5"})
+def busy(sentence: str = BUSY) -> JSONResponse:
+    return JSONResponse({"detail": sentence}, status_code=409, headers={"Retry-After": "5"})
 
 
 class ResponsePolicy:
@@ -154,10 +182,39 @@ class Reader(StreamingResponse):
             self.release()
 
 
-def create_app(events: Events, views: Views, lifespan: Lifespan[FastAPI] | None = None) -> FastAPI:
+def create_app(
+    events: Events,
+    views: Views,
+    lifespan: Lifespan[FastAPI] | None = None,
+    *,
+    public_url: str = "",
+    visitors: Visitors | None = None,
+    replay: Playback | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> FastAPI:
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.add_middleware(ResponsePolicy)
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    inbox = PageReadings[str, View](1, monotonic)
+    chapters = PageReadings[tuple[str, int], dict[str, str]](8, monotonic)
+
+    html = page_source(public_url)
+    if replay:
+        recording = html.replace("<body>", '<body class="replaying"><strong id="replay-label">REPLAY</strong>')
+        recording = recording.replace("<!--recording-->", f'<p id="recorded">{escape(replay.label)}</p>')
+        recording = recording.replace("<!--repeat-->", '<a class="action" href="/replay">Play it again</a>')
+        recording = recording.replace('id="new-errand">Give another errand', 'id="new-errand">Give your own errand')
+        html = html.replace("<!--watch-->", '<a href="/replay" id="watch">Watch a recording</a>')
+
+        @app.api_route("/replay", methods=["GET", "HEAD"])
+        async def watch() -> Response:
+            return HTMLResponse(recording)
+
+        @app.api_route("/api/replay", methods=["GET", "HEAD"])
+        async def playback() -> Response:
+            return Response(replay.content, media_type="application/json")
+
+    def visitor(request: Request) -> bytes | None:
+        return visitors(request) if visitors else None
 
     def driver() -> Driver:
         return cast(Driver, app.state.driver)
@@ -181,18 +238,23 @@ def create_app(events: Events, views: Views, lifespan: Lifespan[FastAPI] | None 
     async def health() -> Response:
         return JSONResponse({"status": "ok"})
 
-    @app.get("/")
+    @app.api_route("/static/index.html", methods=["GET", "HEAD"])
+    @app.api_route("/", methods=["GET", "HEAD"])
     async def home() -> Response:
-        return FileResponse(STATIC / "index.html")
+        return HTMLResponse(html)
 
-    @app.get("/r/{run_id}")
+    @app.api_route("/r/{run_id}", methods=["GET", "HEAD"])
     async def page(run_id: str) -> Response:
         run = await driver().runs.get_run(run_id)
-        return FileResponse(STATIC / "index.html", status_code=404 if run is None else 200)
+        return HTMLResponse(html, status_code=404 if run is None else 200)
+
+    async def read_inbox() -> View:
+        return views.world(await driver().start_run.load.inbox(), driver().owner_name)
 
     @app.get("/api/world")
     async def world() -> Response:
-        return JSONResponse(views.world(await driver().start_run.load.inbox(), driver().owner_name))
+        data = await inbox.get("world", read_inbox)
+        return JSONResponse({**data, "starts_left": await driver().runs.starts_left()})
 
     @app.post("/api/runs")
     async def start(request: Request) -> Response:
@@ -202,19 +264,37 @@ def create_app(events: Events, views: Views, lifespan: Lifespan[FastAPI] | None 
         if "letter" in body and not _valid_text(body["letter"], 1000):
             return error(422, "Write a letter of 1 to 1000 characters or leave it out and try again.")
         try:
-            run_id = await driver().start(body["errand"], body.get("letter"))
+            run_id = await driver().start(body["errand"], body.get("letter"), visitor(request))
         except Busy:
             return busy()
-        except DailyLimit:
-            return error(429, RUN_LIMIT)
+        except DailyLimit as exc:
+            return exhausted(exc)
         except Exception:
-            # Loading a world logs the attempt with the reserved run id.
+            # A failed load has already logged a diagnostic reference.
             return error(503, RETRY)
-        return JSONResponse({"run_id": run_id}, status_code=201)
+        return JSONResponse({"run_id": run_id, "starts_left": await driver().runs.starts_left()}, status_code=201)
 
     @app.get("/api/runs/{run_id}")
     async def state(run_id: str) -> Response:
         return JSONResponse(await view(run_id))
+
+    @app.get("/api/runs/{run_id}/book")
+    async def chapter(run_id: str) -> Response:
+        run = await known(run_id)
+        book = driver().book
+        if not (
+            book
+            and run.chapter
+            and run.chapter.status == "written"
+            and run.commit
+            and run.commit.phase in {"verified", "unreadable"}
+        ):
+            return error(404, "This chapter is not available.")
+        try:
+            key = (run.id, run.chapter.revision)
+            return JSONResponse(await chapters.get(key, partial(book.read, run)))
+        except Exception:
+            return error(503, "Box could not open this chapter. Try again shortly.")
 
     @app.get("/api/runs/{run_id}/events")
     async def stream(run_id: str) -> Response:
@@ -234,15 +314,15 @@ def create_app(events: Events, views: Views, lifespan: Lifespan[FastAPI] | None 
             return error(422, "Select a ghost and press Let this one happen.")
         ghost = cast(Ghost, body["ghost"])
         try:
-            commit = await driver().choose(run_id, ghost)
+            commit = await driver().choose(run_id, ghost, visitor(request))
         except FutureClosed:
             return error(409, "This future is unavailable, so choose a finished open window.")
         except WorldChanged as refusal:
             return error(409, str(refusal))
         except Busy:
-            return error(409, "Another choice is being carried out, so try this window again shortly.")
-        except DailyLimit:
-            return error(429, "Today's choices are used up, so choose again after midnight UTC.")
+            return busy("Another choice is being carried out. Yours is next.")
+        except DailyLimit as exc:
+            return exhausted(exc, choices=True)
         if commit.ghost != ghost:
             return error(409, "Another future was chosen, so look at the open window.")
         return JSONResponse({"run_id": run_id, "ghost": ghost}, status_code=202)
@@ -253,14 +333,14 @@ def create_app(events: Events, views: Views, lifespan: Lifespan[FastAPI] | None 
         if request.state.payload != {}:
             return error(422, "Use the letter already in this run and press Send a ghost who believes it.")
         try:
-            await driver().believe(run_id)
+            await driver().believe(run_id, visitor(request))
         except Busy:
             return busy()
-        except DailyLimit:
-            return error(429, RUN_LIMIT)
+        except DailyLimit as exc:
+            return exhausted(exc)
         except FutureClosed:
             return error(409, "This run cannot send another ghost, so look at the existing windows.")
-        return JSONResponse({"run_id": run_id}, status_code=202)
+        return JSONResponse({"run_id": run_id, "starts_left": await driver().runs.starts_left()}, status_code=202)
 
     @app.post("/api/runs/{run_id}/look-again")
     async def look_again(run_id: str, request: Request) -> Response:
@@ -275,4 +355,5 @@ def create_app(events: Events, views: Views, lifespan: Lifespan[FastAPI] | None 
             return error(409, "Another choice is being carried out, so press Look again shortly.")
         return JSONResponse({"run_id": run_id}, status_code=202)
 
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

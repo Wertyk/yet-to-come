@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC
 
@@ -42,6 +42,8 @@ class Outcome:
     seen: str
     letters_observed: int | None = None
     observed_letter: str | None = None
+    # The ISO times in seen retain precision but lose the all-day flag and zone name.
+    observed_calendar: str | None = None
 
 
 def label_of(effect_id: str) -> str:
@@ -162,8 +164,14 @@ def _upload(path: str, final: UploadFile, prediction: Prediction, found: StoredF
     )
 
 
-def _event_details(event: CalendarEvent) -> str:
+def iso_event(event: CalendarEvent) -> str:
     return f"“{excerpt(event.title)}” from {event.start.isoformat(' ')} to {event.end.isoformat(' ')}"
+
+
+def dated_event(event: CalendarEvent) -> str:
+    if event.all_day:
+        return f"“{event.title}” on {event.start:%d %B %Y} (all day)"
+    return f"“{event.title}” from {event.start:%d %B %Y %H:%M} to {event.end:%d %B %Y %H:%M %Z}"
 
 
 def _same_event(expected: CalendarEvent | None, found: CalendarEvent | None) -> bool:
@@ -184,13 +192,14 @@ def _calendar_prediction(
     effect: UpdateCalendar,
     index: int,
     final: FinalEvents,
+    describe: Callable[[CalendarEvent], str] = iso_event,
 ) -> Prediction:
     promises: list[str] = []
     for uid, original in effect.changes().items():
         position, expected = final[uid]
-        says = f"Remove event “{uid}”" if original is None else f"Add {_event_details(original)}"
+        says = f"Remove event “{uid}”" if original is None else f"Add {describe(original)}"
         if position > index:
-            says += ", later removed" if expected is None else f", later replaced by {_event_details(expected)}"
+            says += ", later removed" if expected is None else f", later replaced by {describe(expected)}"
         promises.append(says + ".")
     return Prediction(effect.id, " ".join(promises) or "Make no calendar changes.")
 
@@ -199,6 +208,7 @@ def _calendar(
     effect: UpdateCalendar, prediction: Prediction, final: FinalEvents, observed: dict[str, CalendarEvent]
 ) -> Outcome:
     findings: list[str] = []
+    reading: list[str] = []
     came_true = True
     for uid in effect.changes():
         _, expected = final[uid]
@@ -206,10 +216,17 @@ def _calendar(
         if found is None:
             title = expected.title if expected is not None else uid
             findings.append(f"The event “{title}” was absent.")
+            reading.append(findings[-1])
         else:
-            findings.append(f"The calendar listed {_event_details(found)}.")
+            findings.append(f"The calendar listed {iso_event(found)}.")
+            reading.append(f"The calendar listed {dated_event(found)}.")
         came_true = came_true and _same_event(expected, found)
-    return Outcome(prediction, came_true, " ".join(findings) or "There were no event changes to verify.")
+    return Outcome(
+        prediction,
+        came_true,
+        " ".join(findings) or "There were no event changes to verify.",
+        observed_calendar=" ".join(reading) if reading != findings else None,
+    )
 
 
 def _delivery_summary(messages: tuple[SentMessage, ...], *, unexpected: bool = False) -> str:
@@ -230,6 +247,14 @@ def _final_versions(effects: tuple[Effect, ...]) -> tuple[dict[str, tuple[int, U
         elif isinstance(effect, UpdateCalendar):
             calendar.update((uid, (index, event)) for uid, event in effect.changes().items())
     return uploads, calendar
+
+
+def dated_promises(changes: tuple[UpdateCalendar, ...]) -> dict[str, str]:
+    """Use the original events, since even identical ISO ranges can differ on all-day status."""
+    _, final = _final_versions(changes)
+    return {
+        effect.id: _calendar_prediction(effect, index, final, dated_event).says for index, effect in enumerate(changes)
+    }
 
 
 def predictions(effects: tuple[Effect, ...]) -> tuple[Prediction, ...]:

@@ -1,4 +1,3 @@
-import re
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import asdict
@@ -15,6 +14,7 @@ from keeper.application.ports import Commit, Future, Line, Run
 from keeper.domain.difference import effect_signatures
 from keeper.domain.effects import CreateFolder, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.judge import FlagKind
+from keeper.domain.text import hide_run_links, household_names
 from keeper.domain.world import CalendarEvent
 
 GHOSTS: tuple[Ghost, ...] = ("past", "present", "future")
@@ -313,22 +313,17 @@ class Views:
     def __init__(
         self, addresses: Mapping[str, str], code_url: str = "", limits_url: str = "", rehearsal: str = ""
     ) -> None:
-        self.names = {
-            addresses[role].casefold(): name
-            for role, name in (("owner", "You"), ("family", "Family"), ("work", "Work"))
-        }
-        alternatives = "|".join(re.escape(a) for a in sorted(self.names, key=len, reverse=True))
-        self.pattern = re.compile(r"(?<![\w.+%-])(?:" + alternatives + r")(?![\w@-]|\.[\w-])", re.I)
+        self.names = household_names(addresses)
         self.rehearsal = rehearsal
         self.links = {"code": code_url, "limits": limits_url}
 
-    def _public(self, value: object) -> object:
+    def _public(self, value: object, visible: str | None = None) -> object:
         if isinstance(value, str):
-            return self.pattern.sub(lambda m: self.names.get(m.group().casefold(), m.group()), value)
+            return hide_run_links(self.names(value), visible)
         if isinstance(value, list):
-            return [self._public(item) for item in value]
+            return [self._public(item, visible) for item in value]
         if isinstance(value, dict):
-            return {key: self._public(item) for key, item in value.items()}
+            return {key: self._public(item, visible) for key, item in value.items()}
         return value
 
     def world(self, world: Inbox, owner: str) -> View:
@@ -418,7 +413,9 @@ class Views:
                     "shared_flags": shared_flags,
                     "letters_sent": sent,
                     "commit": commit,
+                    "book": run.chapter.status if run.chapter and c and c.phase in {"verified", "unreadable"} else None,
                     "notice": run.choice_notice,
-                }
+                },
+                run.id,
             ),
         )

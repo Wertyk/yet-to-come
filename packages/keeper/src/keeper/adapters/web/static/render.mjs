@@ -69,3 +69,54 @@ export function beginsComparison(previous, next) {
   const reading = view => ['verifying', 'verified', 'unreadable'].includes(view?.commit?.phase);
   return !!previous && !reading(previous) && reading(next);
 }
+
+export function allowance(left) {
+  return left <= 5 ? `${left} ${left === 1 ? 'errand' : 'errands'} left today.` : '';
+}
+
+function bookText(line) {
+  const entities = {amp: '&', lt: '<', gt: '>'};
+  return line.replace(/\\([\\`*_{}\[\]#|~.)+=-])|&(amp|lt|gt);/g,
+    (_, escaped, entity) => escaped ?? entities[entity]);
+}
+
+// Recognise only the markers written by domain/book.py. Decode text once, after
+// deciding the structure, so a letter can never introduce headings or lists.
+export function chapterBlocks(text) {
+  const blocks = [];
+  const levels = [blocks];
+  let paragraph;
+  for (let line of text.split(/\r\n?|\n/)) {
+    let depth = 0;
+    while (line === '>' || line.startsWith('> ')) {
+      depth++;
+      line = line.slice(2);
+    }
+    if (depth !== levels.length - 1) {
+      paragraph = null;
+      levels.length = Math.min(levels.length, depth + 1);
+      while (levels.length <= depth) {
+        const children = [];
+        levels.at(-1).push({tag: 'blockquote', children});
+        levels.push(children);
+      }
+    }
+    const heading = !depth && /^(#{1,3}) (.+)$/.exec(line);
+    if (!line) {
+      paragraph = null;
+    } else if (heading) {
+      blocks.push({tag: 'h' + (heading[1].length + 2), text: bookText(heading[2])});
+      paragraph = null;
+    } else if (!depth && line.startsWith('- ')) {
+      if (blocks.at(-1)?.tag !== 'ul') blocks.push({tag: 'ul', children: []});
+      paragraph = {tag: 'li', text: bookText(line.slice(2))};
+      blocks.at(-1).children.push(paragraph);
+    } else if (paragraph) {
+      paragraph.text += '\n' + bookText(line);
+    } else {
+      paragraph = {tag: 'p', text: bookText(line)};
+      levels[depth].push(paragraph);
+    }
+  }
+  return blocks;
+}

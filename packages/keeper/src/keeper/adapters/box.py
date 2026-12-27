@@ -75,14 +75,21 @@ def _join(parent: str, name: str) -> str:
 
 
 class _Tree:
-    def __init__(self, gateway: Gateway, root: str) -> None:
+    def __init__(self, gateway: Gateway, root: str, *, exclude: str | None = None, limit: int = FILE_BYTES) -> None:
         if root:
             check_path(root)
         self._gateway = gateway
         self._root = root
+        self._exclude = path_key(exclude) if exclude else None
+        self._limit = limit
         self._depth = len(root.split("/")) if root else 0
         self._slots = asyncio.Semaphore(5)
         self._index = _Index()
+
+    def _check(self, path: str) -> None:
+        check_path(path)
+        if path_key(path.partition("/")[0]) == self._exclude:
+            raise ValueError("The book is outside the world.")
 
     def _relative(self, path: str) -> str:
         return "/".join(path.split("/")[self._depth :])
@@ -156,6 +163,8 @@ class _Tree:
                 pages = await asyncio.gather(*(children(folder) for folder in parents))
                 for parent, items in zip(parents, pages, strict=True):
                     for item in items:
+                        if parent == root and path_key(item.name) == self._exclude:
+                            continue
                         if item.type not in {"file", "folder"}:
                             continue
                         try:
@@ -198,7 +207,7 @@ class FileReader(_Tree):
         return tuple(sorted((p for f in index.directories.values() if (p := self._relative(f.path))), key=path_key))
 
     async def read(self, path: str) -> bytes:
-        check_path(path)
+        self._check(path)
         key = path_key(path)
         if key not in self._index.files:
             await self._refresh()
@@ -208,7 +217,7 @@ class FileReader(_Tree):
                 raise ReadFailure("Could not read a file. It is missing from the Box listing.", operation="read a file")
             try:
                 content = await self._gateway.download(
-                    "read a file", f"/2.0/files/{quote(file.id, safe='')}/content", FILE_BYTES
+                    "read a file", f"/2.0/files/{quote(file.id, safe='')}/content", self._limit
                 )
             except ReadFailure as error:
                 if attempt or error.status != 404:
@@ -260,11 +269,11 @@ class FileWriter(_Tree):
         return await write()
 
     async def create_folder(self, path: str) -> None:
-        check_path(path)
+        self._check(path)
         await self._with_current_ids(lambda: self._directory(_join(self._root, path)))
 
     async def put(self, path: str, content: bytes, *, replace_ids: frozenset[str] | None = None) -> StoredFile:
-        check_path(path)
+        self._check(path)
         return await self._with_current_ids(lambda: self._put(path, content, replace_ids))
 
     async def _put(self, path: str, content: bytes, replace_ids: frozenset[str] | None) -> StoredFile:

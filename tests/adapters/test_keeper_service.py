@@ -248,3 +248,24 @@ async def test_sqlite_reservation_survives_disconnect_or_shutdown(tmp_path: Path
         svc.runs = svc.repository = repo
         async with svc:
             assert not await repo.dreaming_runs()
+
+
+def test_settings_in_the_keeper_environment(
+    tmp_path: Path, catalog: dict[str, list[dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "local.json"
+    target.write_bytes(configuration(catalog, inboxes("Family", "Owner", "Work"), Path("demo"), tmp_path))
+    for name, value in (
+        ("STARTS_PER_DAY", "22"),
+        ("CHOICES_PER_DAY", "7"),
+        ("STARTS_PER_VISITOR", "6"),
+        ("CHOICES_PER_VISITOR", "2"),
+        ("CLIENT_ADDRESS_HEADER", "Client-IP"),
+        ("PUBLIC_URL", "https://house.example"),
+    ):
+        monkeypatch.setenv("YTC_" + name, value)
+    settings = connected_settings(target)
+    assert (settings.starts_per_day, settings.choices_per_day) == (22, 7)
+    assert (settings.starts_per_visitor, settings.choices_per_visitor) == (6, 2)
+    assert settings.client_address_header == "Client-IP"
+    assert settings.public_url == "https://house.example"

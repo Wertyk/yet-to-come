@@ -1,4 +1,5 @@
-import { merge, plate, identity, eventTime, isReal, slipState, letterInput, letterPreview, examples } from './render.mjs';
+import { merge, allowance, plate, identity, eventTime, isReal, slipState, letterInput, letterPreview, examples, chapterBlocks } from './render.mjs';
+import { playback } from './replay.mjs';
 import { el, details } from './elements.mjs';
 import { showComparison } from './comparison.mjs';
 
@@ -25,10 +26,52 @@ let stream;
 let generation = 0;
 let starting = false;
 let choosing = false;
+let choiceRetry;
 let believing = false;
 let beliefRetry;
 let retry;
 let world;
+const replay = location.pathname === '/replay';
+let player;
+const watch = $('#watch');
+let offerTimer;
+
+function remaining(left) {
+  const count = $('#left');
+  count.textContent = allowance(left);
+  count.hidden = !count.textContent;
+}
+
+function offer(root, prompt = 'Watch a recording') {
+  if (!watch) return;
+  const link = el('a', prompt);
+  link.href = watch.href;
+  root.replaceChildren(link);
+  root.hidden = false;
+}
+
+function clearOffers() {
+  clearTimeout(offerTimer);
+  offerTimer = undefined;
+  $('#queue-offer').hidden = $('#turn-offer').hidden = true;
+  for (const note of document.querySelectorAll('.choice-error')) note.remove();
+}
+
+function fallback(error, root) {
+  if (error.status === 429) offer(root);
+  if (error.status === 409 && error.retryAfter && offerTimer === undefined)
+    offerTimer = setTimeout(() => offer(root), 180000);
+}
+
+function showBook(status) {
+  const written = status === 'written';
+  $('#book').hidden = replay || !status;
+  $('#read-book').hidden = !written;
+  $('#book-status').textContent = written ? 'This run is now a chapter of the Book of Futures in Box.'
+    : status === 'failed' ? 'The keeper could not save this chapter in Box.'
+    : 'Writing this chapter in the Book of Futures…';
+}
+
 // The ghost and run frames of a shared flag can arrive separately.
 let sharedWasOpen = false;
 let sharedHadFocus = false;
@@ -191,12 +234,24 @@ function renderPanel(panel, g, old) {
   if (button) {
     button.hidden = !g || g.closed || working || view?.status !== 'ready' || !!view?.commit;
     button.disabled = choosing;
+    if (replay) {
+      const other = player.chosen !== panel.id;
+      button.hidden ||= other;
+      const note = panel.querySelector('.not-chosen');
+      note.hidden = !other || view?.status !== 'ready' || !!view?.commit;
+    }
   }
   activity(panel, g);
 }
 
 function render(next) {
   const previous = view;
+  if (!next || next.commit) {
+    clearTimeout(choiceRetry);
+    choiceRetry = undefined;
+    choosing = false;
+    if (next?.commit && !previous?.commit) clearOffers();
+  }
   view = next;
   for (const panel of windows) renderPanel(panel, next?.ghosts[panel.id], previous?.ghosts[panel.id]);
   const extra = next?.believer;
@@ -248,6 +303,10 @@ function render(next) {
   $('.stoop').classList.toggle('open', !!next?.commit);
   if (next?.notice) message.textContent = next.notice;
   showComparison(previous, next);
+  if (previous?.book !== next?.book) showBook(next?.book);
+  if (next?.status === 'failed' && previous?.status !== 'failed' && watch) {
+    offer($('#turn-offer'), 'The ghosts did not come back. Watch how it looks when they do.');
+  }
   if (next?.status === 'failed') message.textContent = 'The ghosts could not finish this errand. Press Show me three futures to try again.';
 }
 
@@ -282,11 +341,13 @@ function listen(id, token) {
       lastId = number;
       render(merge(view, kind, JSON.parse(event.data)));
       if (kind === 'snapshot' && message.textContent.startsWith('Connection lost')) message.textContent = '';
-      if (view.commit?.phase === 'verified' && view.believer?.status !== 'working') stream.close();
+      if (view.commit?.phase === 'verified' && view.believer?.status !== 'working' && view.book !== 'pending')
+        stream.close();
     });
   }
   connection.onerror = () => {
     if (token !== generation || connection !== stream) return;
+    if (connection.readyState === EventSource.CLOSED) offer($('#queue-offer'));
     message.textContent = connection.readyState === EventSource.CLOSED
       ? 'The live stream is unavailable. Close an extra tab and reload this run.'
       : 'Connection lost. Reload now or wait to reconnect.';
@@ -295,6 +356,8 @@ function listen(id, token) {
 
 function cancelWait() {
   clearTimeout(retry);
+  clearTimeout(offerTimer);
+  offerTimer = undefined;
   stop.hidden = true;
   starting = false;
   start.disabled = false;
@@ -307,7 +370,9 @@ function cancelWait() {
 async function locationChanged() {
   const token = ++generation;
   stream?.close();
+  clearOffers();
   cancelWait();
+  if ($('#chapter').open) $('#chapter').close();
   choosing = believing = false;
   $('#again').disabled = false;
   letter.value = '';
@@ -315,7 +380,7 @@ async function locationChanged() {
   $('#visitor').open = false;
   render(null);
   message.textContent = '';
-  const id = location.pathname.split('/')[2];
+  const id = location.pathname.startsWith('/r/') && location.pathname.split('/')[2];
   errand.value = '';
   if (!id) return;
   try {
@@ -334,6 +399,7 @@ async function commission(payload, token) {
   try {
     const result = await api('/api/runs', payload);
     if (generation !== token || !starting) return;
+    remaining(result.starts_left);
     history.pushState(null, '', '/r/' + result.run_id);
     await locationChanged();
     if (view?.run_id === result.run_id) {
@@ -348,6 +414,7 @@ async function commission(payload, token) {
     if (generation !== token || !starting) return;
     message.textContent = explain(error);
     if (view?.retry) $('#turn-message').textContent = explain(error);
+    fallback(error, $(view?.retry ? '#turn-offer' : '#queue-offer'));
     if (error.status === 409) {
       stop.hidden = false;
       retry = setTimeout(() => commission(payload, token), 1000 * (error.retryAfter || 5));
@@ -385,7 +452,9 @@ for (const button of $('#visitor').querySelectorAll('button')) {
 }
 
 function begin(payload) {
-  if (starting) return;
+  if (starting || replay) return;
+  if (choiceRetry !== undefined) stopChoice();
+  clearOffers();
   stopBelief();
   starting = true;
   start.disabled = true;
@@ -404,12 +473,13 @@ $('#commission').addEventListener('submit', event => {
   begin(payload);
 });
 $('#retry').onclick = () => begin({errand: view.errand});
-stop.onclick = () => { cancelWait(); message.textContent = $('#turn-message').textContent = ''; start.focus(); };
+stop.onclick = () => { clearOffers(); cancelWait(); message.textContent = $('#turn-message').textContent = ''; start.focus(); };
 for (const button of document.querySelectorAll('#commission > .suggestions button'))
   button.onclick = () => { errand.value = button.textContent; errand.focus(); };
 
 function stopBelief() {
   clearTimeout(beliefRetry);
+  if (believing) clearOffers();
   believing = false;
   $('#stop-belief').hidden = true;
   $('#believe').disabled = starting;
@@ -420,19 +490,22 @@ async function rehearse(token) {
   $('#stop-belief').hidden = true;
   $('#turn-message').textContent = 'Waking up';
   try {
-    await api('/api/runs/' + view.run_id + '/believe', {});
+    const result = await api('/api/runs/' + view.run_id + '/believe', {});
+    if (token === generation) remaining(result.starts_left);
   } catch (error) {
     if (token !== generation || !believing) return;
     if (error.status === 409 && error.retryAfter) {
       $('#stop-belief').hidden = false;
       beliefRetry = setTimeout(() => rehearse(token), 1000 * error.retryAfter);
     } else stopBelief();
+    fallback(error, $('#turn-offer'));
     $('#turn-message').textContent = explain(error);
   }
 }
 
 $('#believe').onclick = () => {
-  if (!view?.can_believe || believing || starting) return;
+  if (!view?.can_believe || believing || starting || choosing) return;
+  clearOffers();
   believing = true;
   $('#believe').disabled = true;
   rehearse(generation);
@@ -454,23 +527,62 @@ $('#again').onclick = async () => {
   }
 };
 
+function stopChoice() {
+  clearTimeout(choiceRetry);
+  choiceRetry = undefined;
+  choosing = false;
+  clearOffers();
+  render(view);
+}
+
 for (const panel of windows) panel.querySelector('.choose').onclick = async () => {
-  if (choosing || !view) return;
+  if (choosing || !view || view.commit) return;
+  if (replay) {
+    player.choose(panel.id);
+    panel.querySelector('.choose').disabled = true;
+    return;
+  }
+  clearOffers();
   const token = generation;
   choosing = true;
   panel.querySelector('h2').focus({preventScroll: true});
   render(view);
-  try {
-    await api('/api/runs/' + view.run_id + '/choose', {ghost: panel.id});
-  } catch (error) {
-    if (generation === token) message.textContent = explain(error);
-  } finally {
-    if (generation === token) { choosing = false; render(view); }
+  const note = el('div', undefined, 'choice-error');
+  const label = el('p');
+  label.setAttribute('role', 'status');
+  const cancel = el('button', 'Stop waiting');
+  cancel.onclick = () => { stopChoice(); panel.querySelector('.choose').focus(); };
+  const link = el('div');
+  note.append(label, cancel, link);
+
+  async function sendChoice() {
+    if (generation !== token || !choosing || view.commit) return;
+    choiceRetry = undefined;
+    cancel.disabled = true;
+    try {
+      await api('/api/runs/' + view.run_id + '/choose', {ghost: panel.id});
+      if (generation === token) stopChoice();
+    } catch (error) {
+      if (generation !== token || view.commit) return;
+      const waiting = error.status === 409 && error.retryAfter;
+      if (waiting) {
+        choiceRetry = setTimeout(sendChoice, 1000 * error.retryAfter);
+      } else {
+        stopChoice();
+        message.textContent = explain(error);
+      }
+      label.textContent = explain(error);
+      cancel.disabled = cancel.hidden = !waiting;
+      panel.querySelector('.result').append(note);
+      fallback(error, link);
+    }
   }
+  await sendChoice();
 };
 
 async function loadWorld() {
   const data = await api('/api/world');
+  remaining(data.starts_left);
   $('#identity').textContent = identity(data.owner, data.now);
   if (data.rehearsal) $('#world-note').textContent = data.rehearsal;
   const root = $('#world');
@@ -505,9 +617,55 @@ function inbox() {
 }
 $('#inbox').onclick = () => { $('dialog').showModal(); world ||= inbox(); };
 $('#close').onclick = () => $('dialog').close();
-world = inbox();
-window.addEventListener('popstate', locationChanged);
-locationChanged();
+
+function bookElement({tag, text, children}) {
+  const node = el(tag, text);
+  if (children) for (const child of children) node.append(bookElement(child));
+  return node;
+}
+
+$('#read-book').onclick = async () => {
+  if (replay || view?.book !== 'written') return;
+  const token = generation;
+  const pages = $('#pages');
+  pages.textContent = 'Opening the chapter in Box…';
+  $('#chapter').showModal();
+  try {
+    const files = await api('/api/runs/' + view.run_id + '/book');
+    if (token !== generation) return;
+    pages.replaceChildren(...Object.values(files).map(text =>
+      bookElement({tag: 'article', children: chapterBlocks(text)})));
+  } catch (error) {
+    if (token === generation) pages.textContent = explain(error);
+  }
+};
+$('#close-book').onclick = () => $('#chapter').close();
+
+async function playRecording() {
+  for (const panel of windows) {
+    const note = el('p', 'Not chosen in this recording.', 'not-chosen');
+    note.hidden = true;
+    panel.querySelector('.choose').after(note);
+  }
+  try {
+    const {events} = await api('/api/replay');
+    const prompt = $('#replay-errand');
+    prompt.textContent = events[0][2].errand;
+    prompt.hidden = false;
+    player = playback(events, render);
+    player.start();
+  } catch {
+    message.textContent = 'The recording could not be opened. Reload to try again.';
+    $('#another').hidden = false;
+  }
+}
+
+if (replay) playRecording();
+else {
+  world = inbox();
+  window.addEventListener('popstate', locationChanged);
+  locationChanged();
+}
 setInterval(() => {
   for (const panel of panels) activity(panel, panel === believer ? view?.believer : view?.ghosts[panel.id]);
 }, 1000);

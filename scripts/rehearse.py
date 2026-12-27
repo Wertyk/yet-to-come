@@ -189,6 +189,7 @@ async def run_errand(service: Driver, args: argparse.Namespace) -> None:
         await service.choose(run_id, args.choose)
         run = await service.wait(run_id)
     show_result(run, args.json)
+    await service.wait_book(run_id)
 
 
 def show_result(run: Run, target: Path | None) -> None:

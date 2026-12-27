@@ -13,6 +13,7 @@ from keeper.adapters import agentmail, box, gateway, ics, ollama, sqlite
 from keeper.application.answer_ghost import AnswerGhost
 from keeper.application.commit_future import CommitFuture
 from keeper.application.driver import Driver
+from keeper.application.errors import run_reference
 from keeper.application.live_futures import LiveFutures
 from keeper.application.load_world import LoadWorld
 from keeper.application.ports import Future
@@ -292,6 +293,8 @@ async def test_failed_comparison_logs_only_safe_read_diagnostics(
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 2
     for warning in warnings:
-        assert all(field in warning for field in (run.id, "resume", "ReadFailure", "list letters", "400"))
+        assert all(
+            field in warning for field in (run_reference(run.id), "resume", "ReadFailure", "list letters", "400")
+        )
     assert "Private provider detail" not in caplog.text
     assert "visitor@inbox.example" not in caplog.text

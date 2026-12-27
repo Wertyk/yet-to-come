@@ -14,6 +14,7 @@ from keeper.application.commit_future import CommitFuture
 from keeper.application.errors import (
     UNREAD_WORLD,
     Busy,
+    ChapterNameTaken,
     DailyLimit,
     DeliveryRejected,
     DeliveryUnknown,
@@ -22,7 +23,7 @@ from keeper.application.errors import (
 )
 from keeper.application.live_futures import LiveFutures
 from keeper.application.load_world import LoadWorld
-from keeper.application.ports import Baseline, Commit, Event, Future, Run, RunResult, Step
+from keeper.application.ports import Baseline, Chapter, Commit, Event, Future, Run, RunResult, Step
 from keeper.application.start_run import StartRun
 from keeper.application.verify_prophecy import VerifyProphecy
 from keeper.domain.choices import Choice, choice_from_future
@@ -260,6 +261,9 @@ class MemoryRepository:
     async def get_run(self, run_id: str) -> Run | None:
         return self.runs.get(run_id)
 
+    async def starts_left(self) -> int:
+        return 40 - self.starts[self.clock.now().astimezone(UTC).date()]
+
     async def dreaming_runs(self) -> tuple[str, ...]:
         return tuple(r.id for r in self.runs.values() if r.status == "dreaming" or r.believer_status == "working")
 
@@ -276,13 +280,15 @@ class MemoryRepository:
             raise DailyLimit
         self.starts[day] += 1
 
-    async def create_run(self, run_id: str, errand: str, letter: str | None = None) -> None:
-        if run_id in self.runs:
-            raise ValueError("A run already has that id.")
+    async def create_run(
+        self, run_id: str, errand: str, letter: str | None = None, visitor: bytes | None = None
+    ) -> None:
+        if any(key[:6] == run_id[:6] for key in self.runs):
+            raise ChapterNameTaken
         await self._reserve()
         self.runs[run_id] = Run(run_id, errand, letter=letter)
 
-    async def reserve_believer(self, run_id: str) -> Run:
+    async def reserve_believer(self, run_id: str, visitor: bytes | None = None) -> Run:
         run = self.runs[run_id]
         if not run.can_believe():
             raise FutureClosed
@@ -302,7 +308,7 @@ class MemoryRepository:
         run = self.runs[run_id]
         self.runs[run_id] = replace(run, futures=(*run.futures, future))
 
-    async def claim_commit(self, run_id: str, ghost: Ghost) -> bool:
+    async def claim_commit(self, run_id: str, ghost: Ghost, visitor: bytes | None = None) -> bool:
         run = self.runs[run_id]
         if run.commit is not None:
             return False
@@ -324,8 +330,21 @@ class MemoryRepository:
         self.trace.append("claim")
         return True
 
+    async def pending_books(self) -> tuple[str, ...]:
+        return tuple(r.id for r in self.runs.values() if r.chapter and r.chapter.status != "written")
+
+    async def finish_book(self, run_id: str, revision: int, *, written: bool) -> None:
+        run = self.runs[run_id]
+        if run.chapter and run.chapter.revision == revision:
+            self.runs[run_id] = replace(run, chapter=replace(run.chapter, status="written" if written else "failed"))
+
     def _save(self, run_id: str, commit: Commit) -> None:
-        self.runs[run_id] = replace(self.runs[run_id], commit=commit)
+        run = self.runs[run_id]
+        chapter = run.chapter
+        if commit.phase in ("verified", "unreadable"):
+            day = self.clock.now().astimezone(UTC).date().isoformat()
+            chapter = Chapter(chapter.day if chapter else day, chapter.revision + 1 if chapter else 1, "pending")
+        self.runs[run_id] = replace(run, commit=commit, chapter=chapter)
 
     async def recent_choices(self) -> tuple[Choice, ...]:
         return tuple(

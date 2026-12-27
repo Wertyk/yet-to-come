@@ -11,14 +11,16 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from keeper.adapters.sqlite import RunRepository
-from keeper.application.errors import Busy, DailyLimit, FutureClosed
-from keeper.application.ports import Baseline, Future, Line, Step
+from keeper.adapters.web.views import Views
+from keeper.application.errors import Busy, DailyLimit, FutureClosed, run_reference
+from keeper.application.ports import Baseline, Chapter, Future, Line, Step
+from keeper.application.write_book import documents
 from keeper.domain.effects import CreateFolder, OutgoingFile, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.judge import Flag, FlagKind, Verdict
-from keeper.domain.prophecy import Outcome, predictions
+from keeper.domain.prophecy import Observation, Outcome, compare, predictions
 from keeper.domain.world import CalendarEvent
 
-from tests.application.fakes import FAMILY, NOW, ManualClock
+from tests.application.fakes import FAMILY, NOW, OWNER, ManualClock
 
 
 @pytest.fixture
@@ -181,7 +183,7 @@ async def test_a_broken_row_names_the_run(tmp_path: Path, clock: ManualClock, fu
         await ready(repo, "runbroken", future)
         with closing(sqlite3.connect(path, autocommit=True)) as damage:
             damage.execute("UPDATE futures SET data=? WHERE run_id=?", (bad, "runbroken"))
-        with pytest.raises(ValueError, match="runbroken"):
+        with pytest.raises(ValueError, match=run_reference("runbroken")):
             await repo.get_run("runbroken")
 
 
@@ -210,7 +212,7 @@ async def test_damage_to_the_executable_journal_is_named_before_a_claim(
             data = json.loads(raw)
             data["future"]["executable"][0]["text"] = "Different from the selected journal."
             damage.execute("UPDATE futures SET data=? WHERE run_id='damaged'", (json.dumps(data),))
-        with pytest.raises(ValueError, match="damaged"):
+        with pytest.raises(ValueError, match=run_reference("damaged")):
             await repo.claim_commit("damaged", "past")
         assert await repo.unfinished_commit() is None
 
@@ -311,6 +313,35 @@ async def test_previous_schema_preserves_choices_and_their_futures(
         assert await migrated.unfinished_commit() == "run"
     with closing(sqlite3.connect(path)) as db:
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+async def test_calendar_comparison_saved_before_the_chapter_reader(
+    tmp_path: Path, clock: ManualClock, future: Future
+) -> None:
+    path = tmp_path / "runs.db"
+    outcomes = compare(future.executable, Observation((), (), (), future.seed_events))
+    async with RunRepository(path, clock) as repo:
+        await ready(repo, "run", future)
+        await repo.claim_commit("run", "past")
+        await repo.save_baseline("run", Baseline(NOW, frozenset()))
+        await repo.finish_writes("run")
+        await repo.save_comparison("run", outcomes)
+    with closing(sqlite3.connect(path, autocommit=True)) as db:
+        commit = json.loads(db.execute("SELECT commit_json FROM runs").fetchone()[0])
+        for item in commit["outcomes"]:
+            del item["observed_calendar"]
+        db.execute("UPDATE runs SET commit_json=?", (json.dumps(commit),))
+    async with RunRepository(path, clock) as repo:
+        run = await repo.get_run("run")
+        assert run
+        addresses = {"owner": OWNER, "family": FAMILY, "work": "sam@work.example"}
+        items = Views(addresses).run(run, {})["commit"]["items"]
+        dinner = next(item for item in items if "Dinner" in item["title"] and "Add" in item["title"])
+        assert "2026-12-28 11:00:00+02:00" in dinner["promise"]
+        assert "2026-12-28 11:00:00+02:00" in dinner["seen"]
+        assert (
+            documents(run, addresses)["prophecy.md"].count("28 December 2026 11:00 to 28 December 2026 13:00 IST") == 2
+        )
 
 
 async def test_released_claim_does_not_count_as_a_choice_of_the_day(clock: ManualClock, future: Future) -> None:
@@ -436,3 +467,79 @@ async def test_late_rehearsal_cannot_reopen_a_failure(tmp_path: Path, clock: Man
         assert run
         assert run.believer_status == "failed"
         assert run.believer is None
+
+
+async def test_daily_visitor_table_is_bounded_and_refunds_claims(clock: ManualClock, future: Future) -> None:
+    async with RunRepository(":memory:", clock, daily_runs=2, choices_per_visitor=1) as repo:
+        for i in range(5):
+            for name in ("a", "b"):
+                key = f"{name}{i}"
+                await repo.create_run(key, "Dinner", visitor=name.encode())
+                await repo.save_future(key, future)
+                await repo.finish_run(key, "ready")
+            for _ in range(10):
+                assert await repo.claim_commit(f"a{i}", "past", b"one")
+                await repo.release_claim(f"a{i}")
+            for j in range(30):
+                with pytest.raises(DailyLimit):
+                    await repo.create_run(f"unused{j}", "Dinner", visitor=str(j).encode())
+            db = await repo._connection()
+            assert next(iter(await db.execute_fetchall("SELECT count(*) FROM visits")))[0] == 2
+            clock.moment += timedelta(days=1)
+
+
+async def test_a_late_release_cannot_refund_a_visitor_after_the_baseline(clock: ManualClock, future: Future) -> None:
+    async with RunRepository(":memory:", clock, choices_per_visitor=1) as repo:
+        await ready(repo, "one", future)
+        await ready(repo, "two", future)
+        assert await repo.claim_commit("one", "past", b"guest")
+        await repo.save_baseline("one", Baseline(None, frozenset()))
+        await repo.release_claim("one")
+        await repo.finish_writes("one")
+        await repo.save_comparison("one", ())
+        with pytest.raises(DailyLimit) as exhausted:
+            await repo.claim_commit("two", "past", b"guest")
+        assert exhausted.value.personal
+        assert await repo.claim_commit("two", "past", b"another")
+
+
+async def test_only_the_current_chapter_revision_can_be_finished(clock: ManualClock, future: Future) -> None:
+    async with RunRepository(":memory:", clock) as repo:
+        await ready(repo, "one", future)
+        await repo.claim_commit("one", "past")
+        await repo.save_baseline("one", Baseline(None, frozenset()))
+        await repo.mark_unreadable("one")
+        first = await repo.get_run("one")
+        assert first
+        assert first.chapter == Chapter("2026-12-28", 1, "pending")
+        clock.moment += timedelta(days=1)
+        await repo.reopen_comparison("one")
+        assert await repo.pending_books() == ()
+        await repo.finish_writes("one")
+        assert await repo.save_comparison("one", ())
+        for written in (True, False):
+            await repo.finish_book("one", 1, written=written)
+            revised = await repo.get_run("one")
+            assert revised
+            assert revised.chapter == Chapter("2026-12-28", 2, "pending")
+        await repo.finish_book("one", 2, written=True)
+        final = await repo.get_run("one")
+        assert final
+        assert final.chapter == Chapter("2026-12-28", 2, "written")
+
+
+async def test_restart_selects_pending_and_failed_chapters_only(
+    tmp_path: Path, clock: ManualClock, future: Future
+) -> None:
+    path = tmp_path / "keeper.sqlite"
+    async with RunRepository(path, clock) as repo:
+        for key in ("pending", "failed", "written"):
+            await ready(repo, key, future)
+            await repo.claim_commit(key, "past")
+            await repo.save_baseline(key, Baseline(None, frozenset()))
+            await repo.finish_writes(key)
+            await repo.save_comparison(key, ())
+            if key != "pending":
+                await repo.finish_book(key, 1, written=key == "written")
+    async with RunRepository(path, clock) as restarted:
+        assert sorted(await restarted.pending_books()) == ["failed", "pending"]

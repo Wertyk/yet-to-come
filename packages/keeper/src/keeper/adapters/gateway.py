@@ -28,7 +28,7 @@ _ACTIVE = ContextVar("keeper_gateway_request", default=False)
 
 def _outside_gateway(record: logging.LogRecord) -> bool:
     # httpx logs the request URL and httpcore can log Location headers. Only suppress our own exchanges.
-    return not _ACTIVE.get()
+    return not _ACTIVE.get() and current_run.get() == "unavailable"
 
 
 for _logger in (
@@ -134,9 +134,11 @@ class Gateway:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        retry: bool = True,
     ) -> None:
         self._client = httpx.AsyncClient(base_url=base_url, transport=transport, trust_env=False)
         self._sleep = sleep
+        self._retry = retry
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -237,7 +239,7 @@ class Gateway:
                     )
             raise _Failure("Too many download redirects.")
 
-        retries = 0 if mode == "model" else 2
+        retries = 0 if mode == "model" or not self._retry else 2
         while True:
             marker = _ACTIVE.set(True)
             try:

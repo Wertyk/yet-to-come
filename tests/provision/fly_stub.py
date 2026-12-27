@@ -182,7 +182,7 @@ elif cmd == "services":
             "process": {
                 "argv": argv,
                 "cwd": opt("--cwd"),
-                "env": dict([opt("--env").split("=")]) if "--env" in args else {},
+                "env": dict(args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == "--env"),
             },
             "endpoint": {"protocol": opt("--protocol"), "port": int(opt("--port"))},
             "desired_state": opt("--state"),

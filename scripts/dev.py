@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import cast
 
+import httpx
 import uvicorn
 from fastapi import FastAPI
 from keeper.adapters.settings import Settings
@@ -19,12 +20,13 @@ from keeper.application.driver import Driver
 from keeper.application.errors import DeliveryUnknown
 from keeper.application.load_world import VISITOR_SUBJECT
 from keeper.application.personas import BELIEVER
-from keeper.application.ports import FileReader, MailboxWriter
+from keeper.application.ports import FileReader, FileWriter, MailboxWriter
 from keeper.bootstrap import service_app
 from keeper.domain.effects import ReplyEmail, SendEmail
 from ytc_contract.messages import (
     Brief,
     ChatMessage,
+    Failed,
     Finished,
     Ghost,
     GhostRequest,
@@ -161,6 +163,8 @@ class ScriptedGhosts:
         self.scripts[ghost] = script(brief)
 
     async def next(self, ghost: Ghost, run_id: str, after: int) -> GhostRequest:
+        if self.scene in {"failed", "day-limit", "visitor-limit"}:
+            return Failed(seq=1, reason="The model was unavailable on both attempts.")
         steps = self.scripts[ghost]
         await asyncio.sleep(self.pace * {"past": 6, "present": 9, "future": 12}[ghost] / len(steps))
         return steps[after]
@@ -213,8 +217,16 @@ class RehearsalClock:
 
 
 def scripted_app(scene: str, pace: float = 1) -> FastAPI:
+    settings = Settings(
+        world="demo",
+        database=":memory:",
+        client_address_header="X-Rehearsal-Visitor" if scene == "visitor-limit" else "",
+    )
     app = service_app(
-        Settings(world="demo", database=":memory:"), fleet=ScriptedGhosts(pace, scene), model=ScriptedModel()
+        settings,
+        fleet=ScriptedGhosts(pace, scene),
+        model=ScriptedModel(),
+        replay_path=Path("tests/fixtures/replay.json"),
     )
     open_house = app.router.lifespan_context
 
@@ -227,6 +239,18 @@ def scripted_app(scene: str, pace: float = 1) -> FastAPI:
             clock = RehearsalClock(pace)
             commit.clock = commit.verify.clock = clock
             commit.sleep = commit.verify.sleep = clock.sleep
+            if scene in {"day-limit", "visitor-limit"}:
+                count = settings.starts_per_day if scene == "day-limit" else settings.starts_per_visitor
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
+                    for _ in range(count):
+                        response = await client.post("/api/runs", json={"errand": "Rehearsal"})
+                        await driver.wait(response.json()["run_id"])
+            if scene == "book-failure" and driver.book:
+
+                def full(folder: str) -> FileWriter:
+                    raise ConnectionError
+
+                driver.book.writer = full
             if scene == "unreadable":
                 deadlines: dict[str, datetime] = {}
 
@@ -249,7 +273,7 @@ async def serve(*, real: bool, scene: str) -> None:
             settings = Settings(world="demo", database=":memory:")
             root = stack.enter_context(TemporaryDirectory(prefix="ytc-page-"))
             ghosts = await stack.enter_async_context(local_ghosts(Path(root), sandbox))
-            app = service_app(ghosts.settings(settings))
+            app = service_app(ghosts.settings(settings), replay_path=Path("tests/fixtures/replay.json"))
         else:
             app = scripted_app(scene)
         config = uvicorn.Config(app, host="127.0.0.1", port=8000, server_header=False, access_log=False)
@@ -262,9 +286,21 @@ if __name__ == "__main__":
     mode.add_argument("--real", action="store_true", help="Use local Ollama and three sandboxed ghost processes.")
     mode.add_argument(
         "--scene",
-        choices=("tombstone", "all-closed", "refused", "partial", "unknown", "unreadable"),
+        choices=(
+            "tombstone",
+            "all-closed",
+            "refused",
+            "partial",
+            "unknown",
+            "unreadable",
+            "day-limit",
+            "visitor-limit",
+            "failed",
+            "book-failure",
+        ),
         default="",
-        help="Choose Yet to Come for dinner for 7 of 7 (partial gives 5 of 7). Add a letter to see the believer.",
+        help="Choose Yet to Come for dinner to read a chapter (partial gives 5 of 7). "
+        "Add a letter to see the believer. Open /replay for the scripted recording.",
     )
     args = parser.parse_args()
     with suppress(KeyboardInterrupt):

@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 from typing import Any, Literal, Self
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AwareDatetime, Field, model_validator
@@ -28,6 +29,7 @@ class Settings(BaseSettings):
     work_address: str = "sam@work.example"
     world_folder: str = ""
     runs_folder: str = ""
+    book_folder: str = "Book of Futures"
     story_file: Path | None = None
     now: AwareDatetime | None = None
     zone: str | None = None
@@ -41,8 +43,12 @@ class Settings(BaseSettings):
     present_sprite: str = "present"
     future_sprite: str = "future"
     database: str = Field(default_factory=lambda data: "demo.sqlite" if data["world"] == "demo" else "keeper.sqlite")
-    daily_runs: int = Field(default=40, gt=0)
-    daily_choices: int = Field(default=10, gt=0)
+    client_address_header: str = Field(default="", pattern=r"^[a-zA-Z0-9_-]*$")
+    public_url: str = ""
+    starts_per_visitor: int = Field(default=8, gt=0)
+    choices_per_visitor: int = Field(default=4, gt=0)
+    starts_per_day: int = Field(default=40, gt=0)
+    choices_per_day: int = Field(default=10, gt=0)
     code_url: str = ""
     limits_url: str = ""
     learn_from_choices: bool = False
@@ -52,11 +58,36 @@ class Settings(BaseSettings):
         return {"owner": self.owner_address, "family": self.family_address, "work": self.work_address}
 
     @property
+    def model_name(self) -> str:
+        return self.model or ("deepseek-v4.1-flash:cloud" if self.world == "demo" else "deepseek-v4.1-flash")
+
+    @property
     def urls(self) -> dict[Ghost, str]:
         return {"past": self.past_url, "present": self.present_url, "future": self.future_url}
 
+    @property
+    def excluded_folder(self) -> str | None:
+        if self.runs_folder == "in_place" and self.book_folder.casefold().startswith(
+            self.world_folder.casefold() + "/"
+        ):
+            return self.book_folder.split("/")[-1]
+        return None
+
     @model_validator(mode="after")
     def check_world(self) -> Self:
+        if self.public_url:
+            url = urlsplit(self.public_url)
+            if (
+                url.scheme not in {"https", "http"}
+                or not url.hostname
+                or url.username is not None
+                or url.query
+                or url.fragment
+                or url.path not in ("", "/")
+                or any(c.isspace() for c in self.public_url)
+            ):
+                raise ValueError("YTC_PUBLIC_URL must be an absolute home page URL.")
+        check_path(self.book_folder)
         if self.zone:
             try:
                 ZoneInfo(self.zone)
@@ -92,6 +123,13 @@ class Settings(BaseSettings):
             world, runs = self.world_folder.casefold() + "/", self.runs_folder.casefold() + "/"
             if self.runs_folder != "in_place" and (world.startswith(runs) or runs.startswith(world)):
                 raise ValueError("world_folder and runs_folder must be separate trees.")
+            book = self.book_folder.casefold() + "/"
+            if self.runs_folder != "in_place" and (book.startswith(runs) or runs.startswith(book)):
+                raise ValueError("The book must stay outside the runs folder.")
+            if world.startswith(book) or (
+                book.startswith(world) and (not self.excluded_folder or book.count("/") != world.count("/") + 1)
+            ):
+                raise ValueError("Keep the book outside the world or in a dedicated top-level folder for in_place.")
         return self
 
 

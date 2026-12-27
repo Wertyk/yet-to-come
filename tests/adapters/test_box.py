@@ -1,13 +1,19 @@
 import asyncio
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
 
 import httpx
 import pytest
+from keeper import bootstrap
 from keeper.adapters.box import FileReader, FileWriter
+from keeper.adapters.gateway import Gateway
+from keeper.adapters.settings import Settings
 from keeper.application.errors import ComparisonUnavailable, DeliveryRejected, DeliveryUnknown
 
 from tests.adapters.box_service import BoxService
 from tests.adapters.support import Connect, body, response, route
-from tests.application.fakes import digest
+from tests.application.fakes import NOW, Desk, digest
 
 
 async def test_second_upload_becomes_a_new_version(connect: Connect) -> None:
@@ -263,3 +269,112 @@ async def test_upload_receipt_checks_the_parent(connect: Connect) -> None:
 
     with pytest.raises(DeliveryUnknown):
         await FileWriter(connect(exchange), "").put("note", b"x")
+
+
+def connected(tmp_path: Path, *, runs: str = "Runs", book: str = "Book of Futures", world: str = "World") -> Settings:
+    story = tmp_path / "story.json"
+    story.write_text("{}")
+    return Settings(
+        world="connected",
+        world_folder=world,
+        runs_folder=runs,
+        book_folder=book,
+        database=":memory:",
+        owner_name="Noa",
+        now=NOW,
+        zone="UTC",
+        story_file=story,
+        agentmail_connector="mail",
+        box_connector="box",
+        ollama_connector="model",
+        owner_inbox="owner@test.example",
+        family_inbox="family@test.example",
+        work_inbox="work@test.example",
+    )
+
+
+@pytest.mark.parametrize(
+    ("world", "book"),
+    [
+        ("World", "rUNs/Book"),
+        ("Book/House/World", "bOOK"),
+        ("World", "world/Book"),
+    ],
+)
+def test_connected_settings_refuse_overlapping_book_trees(tmp_path: Path, world: str, book: str) -> None:
+    with pytest.raises(ValueError, match="book"):
+        connected(tmp_path, world=world, book=book)
+
+
+async def test_only_the_top_level_book_is_excluded_in_place(connect: Connect, tmp_path: Path) -> None:
+    drive = BoxService()
+    root = drive.add("0", "folder", "World")
+    for parent in (root, drive.add(root, "folder", "Archive")):
+        folder = drive.add(parent, "folder", "Book of Futures")
+        drive.add(folder, "file", "past.md", b"History")
+    settings = connected(tmp_path, runs="in_place", book="world/BOOK OF FUTURES")
+    reader = FileReader(connect(drive), "World", exclude=settings.excluded_folder)
+    assert await reader.folders() == ("Archive", "Archive/Book of Futures")
+    (page,) = await reader.files()
+    assert page.path == "Archive/Book of Futures/past.md"
+    assert await reader.read(page.path) == b"History"
+    assert connected(tmp_path).excluded_folder is None
+
+
+async def test_driver_attempts_do_not_multiply_with_box_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.application.test_driver import driver
+
+    calls = []
+
+    def offline(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        return httpx.Response(503)
+
+    monkeypatch.setattr(bootstrap, "Gateway", partial(Gateway, transport=httpx.MockTransport(offline)))
+    desk = Desk()
+    run = await desk.dream()
+    await desk.commit(run.id, "past")
+    async with bootstrap.keeper(connected(tmp_path)) as keeper:
+        service = driver(desk)
+        service.book = keeper.book
+        async with service:
+            await service.wait_book(run.id)
+            chapter = (await service.state(run.id)).chapter
+            assert chapter
+            assert chapter.status == "failed"
+    assert len(calls) == 3
+    assert desk.clock.sleeps == [2, 5]
+
+
+@pytest.mark.parametrize("runs", ["Runs", "in_place"])
+async def test_book_does_not_change_the_world(
+    connect: Connect, runs: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from keeper.application.ports import Chapter
+
+    drive = BoxService()
+    gateway = connect(drive)
+    monkeypatch.setattr(bootstrap, "Gateway", lambda url, **kwargs: gateway)
+    book = "World/Book of Futures" if runs == "in_place" else "Book of Futures"
+    settings = connected(tmp_path, runs=runs, book=book)
+    drive.add("0", "folder", "World")
+    desk = Desk()
+    run = await desk.dream()
+    await desk.commit(run.id, "past")
+    async with bootstrap.keeper(settings) as driver:
+        assert driver.book
+        load = driver.start_run.load
+        load.mail = desk.mail
+        before = await load()
+        await driver.book(replace(desk.repo.runs[run.id], chapter=Chapter("2026-12-30", 1, "pending")))
+        assert len([n for n in drive.nodes.values() if n["type"] == "file"]) == 4
+        after = await load()
+        assert before.fingerprint() == after.fingerprint()
+        assert before.files == after.files
+        assert before.folders == after.folders
+        assert not await driver.commit.files_of(run.id).files()
+        if runs == "in_place":
+            with pytest.raises(ValueError, match="book"):
+                await driver.commit.writer_of(run.id).put("book OF futures/a", b"no")

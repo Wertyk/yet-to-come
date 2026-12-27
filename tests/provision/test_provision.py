@@ -431,3 +431,21 @@ def test_newly_registered_service_is_checked_before_use(provision: Provision) ->
     calls = provision()
     assert ["sprites", "config", "update", TEMPLATE, "--url-auth", "sprite"] in calls
     assert provision.read()["sprites"][TEMPLATE]["services"]["ghost"]["exposure"] == "authenticated"
+
+
+def test_public_options_reach_only_the_keeper_service(provision: Provision, monkeypatch: pytest.MonkeyPatch) -> None:
+    options = {
+        "YTC_PUBLIC_URL": "https://house.example/",
+        "YTC_CLIENT_ADDRESS_HEADER": "Example-Visitor",
+        "YTC_STARTS_PER_DAY": "39",
+        "YTC_CHOICES_PER_DAY": "9",
+        "YTC_STARTS_PER_VISITOR": "7",
+        "YTC_CHOICES_PER_VISITOR": "3",
+    }
+    for key, value in options.items():
+        monkeypatch.setenv(key, value)
+    calls = provision()
+    assert all(f"{key}={value}" in provision.stderr for key, value in options.items())
+    assert provision.read()["sprites"][KEEPER]["services"]["http"]["process"]["env"] == options
+    assert all("YTC_" not in repr(call) for call in calls if KEEPER not in call)
+    assert not changes(provision())

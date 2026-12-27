@@ -6,6 +6,7 @@ from email.utils import parseaddr
 
 from keeper.application.errors import RepeatingEvents
 from keeper.application.ports import CalendarCodec, FileReader, MailboxReader
+from keeper.domain.book import VISITOR
 from keeper.domain.text import readable_text
 from keeper.domain.world import CalendarEvent, Message, Origin, PrivateText, StoredFile, World, bare_address, path_key
 
@@ -101,7 +102,7 @@ class LoadWorld:
             visitor = Message(
                 "visitor-letter",
                 "visitor-letter",
-                "stranger@visitor.example",
+                VISITOR,
                 (self.owner,),
                 VISITOR_SUBJECT,
                 letter,

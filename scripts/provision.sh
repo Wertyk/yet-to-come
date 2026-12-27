@@ -206,7 +206,20 @@ install_release() {
 service() {
     local node=$1 name=$2 component=$3 tag=$4 listing env_json='{}'
     local -a env_args=()
-    if [[ $component == ghost ]]; then env_json='{"GHOST_SEALED":"1"}'; env_args=(--env GHOST_SEALED=1); fi
+    if [[ $component == ghost ]]; then
+        env_json='{"GHOST_SEALED":"1"}'
+        env_args=(--env GHOST_SEALED=1)
+    else
+        local key value
+        for key in YTC_CLIENT_ADDRESS_HEADER YTC_PUBLIC_URL YTC_STARTS_PER_DAY YTC_CHOICES_PER_DAY \
+                   YTC_STARTS_PER_VISITOR YTC_CHOICES_PER_VISITOR; do
+            value=${!key:-}
+            log "$key=${value:-<default>}"
+            [[ -n $value ]] || continue
+            env_json=$(jq -c --arg key "$key" --arg value "$value" '.[$key]=$value' <<<"$env_json")
+            env_args+=(--env "$key=$value")
+        done
+    fi
     listing=$(sp services list "$node" --json)
     if jq -e --arg name "$name" --arg tag "$tag" --arg envdir "$base/current" --arg module "$component.bootstrap" \
         --argjson env "$env_json" '.services[$name] | .description==$tag and .endpoint.port==8080 and

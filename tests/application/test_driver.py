@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 from keeper.application.driver import Driver
-from keeper.application.errors import Busy
+from keeper.application.errors import Busy, run_reference
 from keeper.domain.world import StoredFile
 
 from tests.application.fakes import Desk, tool
@@ -96,7 +96,10 @@ async def test_driver_retries_interrupted_preflight(desk: Desk, caplog: pytest.L
         assert desk.repo.choices.total() == 1
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert len(warnings) == len(desk.clock.sleeps)
-        assert all(all(field in warning for field in (run.id, "prepare", "ConnectionError")) for warning in warnings)
+        assert all(
+            all(field in warning for field in (run_reference(run.id), "prepare", "ConnectionError"))
+            for warning in warnings
+        )
 
 
 @pytest.mark.parametrize("learn", [False, True])
@@ -180,8 +183,8 @@ async def test_disconnect_during_reservation_hands_run_to_worker(desk: Desk, mon
     entered, proceed = asyncio.Event(), asyncio.Event()
     create = desk.repo.create_run
 
-    async def reserved(run_id: str, errand: str, letter: str | None = None) -> None:
-        await create(run_id, errand, letter)
+    async def reserved(run_id: str, errand: str, letter: str | None = None, visitor: bytes | None = None) -> None:
+        await create(run_id, errand, letter, visitor)
         entered.set()
         await proceed.wait()
 

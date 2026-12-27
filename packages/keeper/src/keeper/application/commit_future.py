@@ -82,7 +82,7 @@ class CommitFuture:
         await self.prepare(run_id, retry_reads=False)
         return await self.resume(run_id)
 
-    async def claim(self, run_id: str, ghost: Ghost) -> bool:
+    async def claim(self, run_id: str, ghost: Ghost, visitor: bytes | None = None) -> bool:
         run = await self._run(run_id)
         if run.commit is not None:
             return False
@@ -92,7 +92,7 @@ class CommitFuture:
         for effect in future.executable:
             if isinstance(effect, (SendEmail, ReplyEmail)) and not self.allowed.issuperset(effect.to):
                 raise FutureClosed("Choose a future with only allowed recipients.")
-        claimed = await self.repository.claim_commit(run_id, ghost)
+        claimed = await self.repository.claim_commit(run_id, ghost, visitor)
         if claimed:
             await self.events.publish(run_id, Event("commit.claimed", ghost))
         return claimed

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import Coroutine
 from datetime import timedelta
 from typing import Self
@@ -11,6 +12,7 @@ from keeper.application.live_futures import LiveFutures
 from keeper.application.personas import persona
 from keeper.application.ports import Commit, Event, Run, RunReader, RunRepository, StartedRun
 from keeper.application.start_run import StartRun
+from keeper.application.write_book import WriteBook
 from keeper.domain.choices import Choice
 
 
@@ -27,6 +29,7 @@ class Driver:
         *,
         learn: bool,
         recover: bool = True,
+        book: WriteBook | None = None,
     ) -> None:
         self.start_run = start
         self.live = live
@@ -37,6 +40,8 @@ class Driver:
         self.history = history
         self.learn = learn
         self.recover = recover
+        self.book = book
+        self._book_updates: set[str] = set()
         self.tasks: dict[str, asyncio.Task[None]] = {}
         self.handovers: set[asyncio.Task[object]] = set()
         self.lock = asyncio.Lock()
@@ -50,6 +55,9 @@ class Driver:
                 await self.repository.finish_believer(run_id, None)
             else:
                 await self.repository.finish_run(run_id, "failed")
+        if self.book:
+            for run_id in await self.runs.pending_books():
+                self._queue_book(run_id)
         if run_id := await self.runs.unfinished_commit():
             self._spawn(run_id, self._execute(run_id))
         return self
@@ -63,9 +71,9 @@ class Driver:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _spawn(self, run_id: str, work: Coroutine[object, object, None], *, rehearsal: bool = False) -> None:
+    def _spawn(self, run_id: str, work: Coroutine[object, object, None], *, suffix: str = "") -> None:
         # Choosing one of the original three is independent of the rehearsal.
-        key = run_id + ":believer" if rehearsal else run_id
+        key = run_id + suffix
         with current_run.set(run_id):
             task = asyncio.create_task(work)
         self.tasks[key] = task
@@ -88,14 +96,14 @@ class Driver:
             await asyncio.shield(handover)
             raise
 
-    async def start(self, errand: str, letter: str | None = None) -> str:
-        return await self._handover(self._begin_run(errand, letter))
+    async def start(self, errand: str, letter: str | None = None, visitor: bytes | None = None) -> str:
+        return await self._handover(self._begin_run(errand, letter, visitor))
 
-    async def _begin_run(self, errand: str, letter: str | None) -> str:
+    async def _begin_run(self, errand: str, letter: str | None, visitor: bytes | None) -> str:
         history = self.history
         if self.learn:
             history = (*history, *await self.repository.recent_choices())[-10:]
-        run = await self.start_run(errand, letter)
+        run = await self.start_run(errand, letter, visitor)
         ghosts: tuple[Ghost, ...] = ("past", "present", "future")
         personas = {g: persona(g, history, self.owner_name) for g in ghosts}
 
@@ -105,11 +113,11 @@ class Driver:
         self._spawn(run.id, dream())
         return run.id
 
-    async def believe(self, run_id: str) -> None:
-        await self._handover(self._begin_rehearsal(run_id))
+    async def believe(self, run_id: str, visitor: bytes | None = None) -> None:
+        await self._handover(self._begin_rehearsal(run_id, visitor))
 
-    async def _begin_rehearsal(self, run_id: str) -> None:
-        run = await self.repository.reserve_believer(run_id)
+    async def _begin_rehearsal(self, run_id: str, visitor: bytes | None) -> None:
+        run = await self.repository.reserve_believer(run_id, visitor)
 
         async def rehearse() -> None:
             future = None
@@ -121,7 +129,7 @@ class Driver:
                 await self.repository.finish_believer(run_id, future)
                 await self.live.events.publish(run_id, Event("run.finished"))
 
-        self._spawn(run_id, rehearse(), rehearsal=True)
+        self._spawn(run_id, rehearse(), suffix=":believer")
 
     async def state(self, run_id: str) -> Run:
         run = await self.runs.get_run(run_id)
@@ -135,9 +143,9 @@ class Driver:
                 await asyncio.shield(task)
         return await self.state(run_id)
 
-    async def choose(self, run_id: str, ghost: Ghost) -> Commit:
+    async def choose(self, run_id: str, ghost: Ghost, visitor: bytes | None = None) -> Commit:
         # A disconnect cannot separate the durable claim from starting its driver.
-        prepared = await self._handover(self._begin_choice(run_id, ghost))
+        prepared = await self._handover(self._begin_choice(run_id, ghost, visitor))
         if prepared is not None:
             refusal = await asyncio.shield(prepared)
             if refusal:
@@ -147,11 +155,13 @@ class Driver:
             raise WorldChanged(run.choice_notice)
         return run.claimed()
 
-    async def _begin_choice(self, run_id: str, ghost: Ghost) -> asyncio.Future[WorldChanged | None] | None:
+    async def _begin_choice(
+        self, run_id: str, ghost: Ghost, visitor: bytes | None = None
+    ) -> asyncio.Future[WorldChanged | None] | None:
         async with self.lock:
             if pending := self.preflights.get(run_id):
                 return pending
-            if not await self.commit.claim(run_id, ghost):
+            if not await self.commit.claim(run_id, ghost, visitor):
                 return None
             prepared = asyncio.Future[WorldChanged | None]()
             self.preflights[run_id] = prepared
@@ -189,6 +199,7 @@ class Driver:
                             prepared.set_result(None)
                         action = "resume"
                         await self.commit.resume(run_id)
+                    self._queue_book(run_id)
                     return
                 except WorldChanged as error:
                     if prepared and not prepared.done():
@@ -213,8 +224,51 @@ class Driver:
                 await self.repository.release_claim(run_id, UNREAD_WORLD)
             else:
                 await self.repository.mark_unreadable(run_id)
+                self._queue_book(run_id)
         finally:
             await self.commit.events.publish(run_id, Event("run.updated"))
             self.preflights.pop(run_id, None)
             if prepared and not prepared.done():
                 prepared.set_result(None)
+
+    def _queue_book(self, run_id: str) -> None:
+        if self.book is None:
+            return
+        self._book_updates.add(run_id)
+        task = self.tasks.get(run_id + ":book")
+        if not task or task.done():
+            self._spawn(run_id, self._write_chapters(run_id, self.book), suffix=":book")
+
+    async def wait_book(self, run_id: str) -> None:
+        if task := self.tasks.get(run_id + ":book"):
+            await asyncio.shield(task)
+
+    async def _write_chapters(self, run_id: str, book: WriteBook) -> None:
+        # Look again can finish while the older chapter is in flight. Serialize just this folder.
+        while run_id in self._book_updates:
+            self._book_updates.discard(run_id)
+            run = await self.state(run_id)
+            if (
+                not run.chapter
+                or run.chapter.status == "written"
+                or run.claimed().phase not in {"verified", "unreadable"}
+            ):
+                continue
+            written = False
+            for pause in (0, 2, 5):
+                if pause:
+                    await self.commit.sleep(pause)
+                try:
+                    await book(run)
+                except Exception:
+                    # Only the final failure is reported. Service errors may contain private text.
+                    written = False
+                else:
+                    written = True
+                    break
+            if not written:
+                logging.getLogger(__name__).warning(
+                    "Could not write a chapter of the Book of Futures after three attempts."
+                )
+            await self.repository.finish_book(run_id, run.chapter.revision, written=written)
+            await self.commit.events.publish(run_id, Event("run.updated"))

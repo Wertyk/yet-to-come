@@ -1,5 +1,6 @@
 import logging
 from contextvars import ContextVar
+from hashlib import sha256
 
 UNREAD_WORLD = "Nothing was done: the world could not be read. Choose again."
 
@@ -31,6 +32,15 @@ class Busy(Exception):
 
 class DailyLimit(Exception):
     """The UTC day's run or commit allowance is exhausted. Offer replay or wait for the next day."""
+
+    def __init__(self, message: str = "", *, limit: int = 0, personal: bool = False) -> None:
+        super().__init__(message)
+        self.limit = limit
+        self.personal = personal
+
+
+class ChapterNameTaken(Exception):
+    """The short id would let two runs overwrite one another's chapter."""
 
 
 class FutureClosed(Exception):
@@ -65,6 +75,11 @@ class RepeatingEvents(ValueError):
 _LOG = logging.getLogger(__name__)
 
 
+def run_reference(run_id: str) -> str:
+    """Correlate diagnostics without disclosing the link to the run."""
+    return sha256(run_id.encode()).hexdigest()[:12]
+
+
 def warn_attempt(run_id: str, action: str, error: BaseException) -> None:
     seen: set[int] = set()
     operation = action
@@ -84,7 +99,7 @@ def warn_attempt(run_id: str, action: str, error: BaseException) -> None:
         error = cause
     _LOG.warning(
         "Run %s %s failed: %s, operation=%s, HTTP status=%s",
-        run_id,
+        run_reference(run_id),
         action,
         type(error).__name__,
         operation,

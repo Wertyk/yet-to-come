@@ -1,5 +1,6 @@
 import asyncio
 import fcntl
+import logging
 import sqlite3
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -13,14 +14,18 @@ import aiosqlite
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 from ytc_contract.messages import Ghost
 
-from keeper.application.errors import UNREAD_WORLD, Busy, DailyLimit, FutureClosed
+from keeper.application.errors import UNREAD_WORLD, Busy, ChapterNameTaken, DailyLimit, FutureClosed, run_reference
 from keeper.application.ports import Baseline, Clock, Commit, Future, Run, RunResult, Step
 from keeper.domain.choices import Choice, choice_from_future
 from keeper.domain.effects import Effect, UpdateCalendar
 from keeper.domain.prophecy import Outcome
+from keeper.domain.text import RUN_LINK
 from keeper.domain.world import CalendarEvent
 
-_VERSION = 5
+# aiosqlite logs bound parameters on its worker thread, outside the request context.
+logging.getLogger("aiosqlite").addFilter(lambda record: not RUN_LINK.search(record.getMessage()))
+
+_VERSION = 6
 _DREAMING = """
     SELECT id FROM runs WHERE status='dreaming'
     UNION ALL SELECT run_id FROM visitors WHERE status='working'
@@ -132,7 +137,7 @@ def _commit(data: str, run_id: str) -> Commit:
     try:
         return _COMMIT.validate_json(data, strict=True, extra="forbid")
     except ValueError:
-        raise ValueError(f"Invalid commit stored for run {run_id}.") from None
+        raise ValueError(f"Invalid commit stored for run {run_reference(run_id)}.") from None
 
 
 class DatabaseOwned(Busy):
@@ -140,11 +145,21 @@ class DatabaseOwned(Busy):
 
 
 class RunRepository:
-    def __init__(self, path: str | Path, clock: Clock, daily_runs: int = 40, daily_choices: int = 10) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        clock: Clock,
+        daily_runs: int = 40,
+        daily_choices: int = 10,
+        starts_per_visitor: int = 8,
+        choices_per_visitor: int = 4,
+    ) -> None:
         self._path = path
         self._clock = clock
         self.daily_runs = daily_runs
         self.daily_choices = daily_choices
+        self.starts_per_visitor = starts_per_visitor
+        self.choices_per_visitor = choices_per_visitor
         self._owner: BinaryIO | None = None
         self._lock = asyncio.Lock()
         self._db: aiosqlite.Connection | None = None
@@ -190,6 +205,11 @@ class RunRepository:
             db.row_factory = sqlite3.Row
             version = await self._version(db)
             await db.execute_fetchall("PRAGMA journal_mode=WAL")
+            # A process-local salt makes yesterday's and a prior process's hashes useless.
+            await db.execute("PRAGMA temp_store=MEMORY")
+            await db.execute("""CREATE TEMP TABLE visits (
+                day TEXT NOT NULL, visitor BLOB NOT NULL, kind TEXT NOT NULL, reservation TEXT
+            )""")
             await db.execute("PRAGMA foreign_keys=OFF")
             await db.execute("BEGIN IMMEDIATE")
             if version == 0:
@@ -218,6 +238,11 @@ class RunRepository:
                     )"""
                 )
                 await db.execute("CREATE INDEX IF NOT EXISTS believers_per_day ON visitors(believer_day)")
+            await db.execute("""CREATE TABLE IF NOT EXISTS chapters (
+                run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+                day TEXT NOT NULL, revision INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('pending','written','failed'))
+            )""")
             await db.execute(f"PRAGMA user_version={_VERSION}")
             await db.execute("CREATE TABLE IF NOT EXISTS choices (run_id TEXT UNIQUE NOT NULL, data TEXT NOT NULL)")
             if version in (1, 2, 3):
@@ -273,8 +298,10 @@ class RunRepository:
     async def _run(self, db: aiosqlite.Connection, run_id: str) -> Run | None:
         row = await _row(
             db,
-            """SELECT runs.*, v.letter, v.status AS believer_status, v.data AS believer
-               FROM runs LEFT JOIN visitors v ON v.run_id=runs.id WHERE runs.id=?""",
+            """SELECT runs.*, v.letter, v.status AS believer_status, v.data AS believer,
+                      c.day, c.revision, c.status AS book_status
+               FROM runs LEFT JOIN visitors v ON v.run_id=runs.id
+               LEFT JOIN chapters c ON c.run_id=runs.id WHERE runs.id=?""",
             run_id,
         )
         if row is None:
@@ -301,6 +328,9 @@ class RunRepository:
                     "commit": commit,
                     "choice_notice": row["choice_notice"],
                     "letter": row["letter"],
+                    "chapter": {"day": row["day"], "revision": row["revision"], "status": row["book_status"]}
+                    if row["day"]
+                    else None,
                     "believer_status": row["believer_status"],
                     "believer": _FUTURE.validate_json(row["believer"], strict=True, extra="forbid").restore()
                     if row["believer"] is not None
@@ -308,7 +338,7 @@ class RunRepository:
                 }
             )
         except ValueError, KeyError, TypeError:
-            raise ValueError(f"Invalid data stored for run {run_id}.") from None
+            raise ValueError(f"Invalid data stored for run {run_reference(run_id)}.") from None
 
     async def bind_world(self, world: str) -> None:
         async with self._transaction() as db:
@@ -337,10 +367,24 @@ class RunRepository:
     def _day(self) -> str:
         return self._clock.now().astimezone(UTC).date().isoformat()
 
-    async def _available_day(self, db: aiosqlite.Connection) -> str:
-        if await _row(db, _DREAMING):
-            raise Busy("A run is already dreaming.")
-        day = self._day()
+    async def _visit(
+        self, db: aiosqlite.Connection, day: str, visitor: bytes | None, reservation: str | None = None
+    ) -> None:
+        if visitor is None:
+            return
+        # One row per accepted operation at most, bounded by the two global allowances.
+        await db.execute("DELETE FROM visits WHERE day<>?", (day,))
+        kind, limit = ("choice", self.choices_per_visitor) if reservation else ("start", self.starts_per_visitor)
+        count = await _row(db, "SELECT COUNT(*) FROM visits WHERE visitor=? AND kind=?", visitor, kind)
+        if count and count[0] >= limit:
+            raise DailyLimit(limit=limit, personal=True)
+        await db.execute("INSERT INTO visits VALUES (?,?,?,?)", (day, visitor, kind, reservation))
+
+    async def starts_left(self) -> int:
+        async with self._transaction(write=False) as db:
+            return await self._remaining(db, self._day())
+
+    async def _remaining(self, db: aiosqlite.Connection, day: str) -> int:
         count = await _row(
             db,
             """SELECT (SELECT COUNT(*) FROM runs WHERE started_day=?)
@@ -348,13 +392,25 @@ class RunRepository:
             day,
             day,
         )
-        if count and count[0] >= self.daily_runs:
-            raise DailyLimit(f"All {self.daily_runs} starts for this UTC day are used.")
+        return max(0, self.daily_runs - (count[0] if count else 0))
+
+    async def _available_day(self, db: aiosqlite.Connection, visitor: bytes | None) -> str:
+        if await _row(db, _DREAMING):
+            raise Busy("A run is already dreaming.")
+        day = self._day()
+        if not await self._remaining(db, day):
+            raise DailyLimit(limit=self.daily_runs)
+        await self._visit(db, day, visitor)
         return day
 
-    async def create_run(self, run_id: str, errand: str, letter: str | None = None) -> None:
+    async def create_run(
+        self, run_id: str, errand: str, letter: str | None = None, visitor: bytes | None = None
+    ) -> None:
         async with self._transaction() as db:
-            day = await self._available_day(db)
+            day = await self._available_day(db, visitor)
+            # Runs started on different days may still be chosen on the same UTC day.
+            if await _row(db, "SELECT 1 FROM runs WHERE substr(id,1,6)=?", run_id[:6]):
+                raise ChapterNameTaken
             try:
                 await db.execute(
                     "INSERT INTO runs(id,errand,status,started_day) VALUES(?,?,'dreaming',?)",
@@ -365,12 +421,12 @@ class RunRepository:
             except sqlite3.IntegrityError:
                 raise ValueError("A run already has that id.") from None
 
-    async def reserve_believer(self, run_id: str) -> Run:
+    async def reserve_believer(self, run_id: str, visitor: bytes | None = None) -> Run:
         async with self._transaction() as db:
             run = await self._run(db, run_id)
             if run is None or not run.can_believe():
                 raise FutureClosed("This run cannot send another ghost.")
-            day = await self._available_day(db)
+            day = await self._available_day(db, visitor)
             await db.execute("UPDATE visitors SET believer_day=?,status='working' WHERE run_id=?", (day, run_id))
             return replace(run, believer_status="working")
 
@@ -390,7 +446,7 @@ class RunRepository:
         async with self._transaction() as db:
             await db.execute("UPDATE runs SET status=? WHERE id=? AND status='dreaming'", (status, run_id))
 
-    async def claim_commit(self, run_id: str, ghost: Ghost) -> bool:
+    async def claim_commit(self, run_id: str, ghost: Ghost, visitor: bytes | None = None) -> bool:
         async with self._transaction() as db:
             run = await self._run(db, run_id)
             if run is None:
@@ -405,7 +461,8 @@ class RunRepository:
             day = self._day()
             count = await _row(db, "SELECT COUNT(*) FROM runs WHERE choice_day=?", day)
             if count and count[0] >= self.daily_choices:
-                raise DailyLimit(f"All {self.daily_choices} choices for this UTC day are used.")
+                raise DailyLimit(limit=self.daily_choices)
+            await self._visit(db, day, visitor, run_id)
             commit = Commit(ghost, tuple(Step(e.id) for e in future.executable), started_at=self._clock.now())
             await db.execute(
                 "UPDATE runs SET choice_notice=NULL,choice_day=?,phase='claimed',commit_json=? WHERE id=?",
@@ -427,6 +484,7 @@ class RunRepository:
 
     async def release_claim(self, run_id: str, notice: str = UNREAD_WORLD) -> None:
         async with self._transaction() as db:
+            await db.execute("DELETE FROM visits WHERE reservation=?", (run_id,))
             await db.execute(
                 "UPDATE runs SET choice_notice=?, phase=NULL, choice_day=NULL, commit_json=NULL "
                 "WHERE id=? AND phase='claimed'",
@@ -437,6 +495,7 @@ class RunRepository:
         async with self._transaction() as db:
             commit = await self._claimed(db, run_id)
             if commit.phase == "claimed":
+                await db.execute("UPDATE visits SET reservation=NULL WHERE reservation=?", (run_id,))
                 await db.execute("UPDATE runs SET calendar_source=? WHERE id=?", (calendar_source, run_id))
                 await self._save(db, run_id, replace(commit, baseline=baseline, phase="writing"))
                 run = await self._run(db, run_id)
@@ -464,11 +523,33 @@ class RunRepository:
                 TypeAdapter(Choice).validate_json(row[0], strict=True, extra="forbid") for row in reversed(list(rows))
             )
 
+    async def pending_books(self) -> tuple[str, ...]:
+        async with self._transaction(write=False) as db:
+            rows = await db.execute_fetchall("""SELECT c.run_id FROM chapters c JOIN runs r ON r.id=c.run_id
+                WHERE c.status!='written' AND r.phase IN ('verified','unreadable')""")
+            return tuple(str(row[0]) for row in rows)
+
+    async def finish_book(self, run_id: str, revision: int, *, written: bool) -> None:
+        async with self._transaction() as db:
+            await db.execute(
+                "UPDATE chapters SET status=? WHERE run_id=? AND revision=?",
+                ("written" if written else "failed", run_id, revision),
+            )
+
+    async def _queue_chapter(self, db: aiosqlite.Connection, run_id: str) -> None:
+        # Atomic with releasing the execution slot. Look again revises the same dated chapter.
+        await db.execute(
+            """INSERT INTO chapters VALUES(?,?,1,'pending')
+            ON CONFLICT(run_id) DO UPDATE SET revision=revision+1, status='pending'""",
+            (run_id, self._day()),
+        )
+
     async def mark_unreadable(self, run_id: str) -> None:
         async with self._transaction() as db:
             commit = await self._claimed(db, run_id)
             if commit.phase in {"verifying", "writing"}:
                 await self._save(db, run_id, replace(commit, phase="unreadable"))
+                await self._queue_chapter(db, run_id)
 
     async def reopen_comparison(self, run_id: str) -> None:
         async with self._transaction() as db:
@@ -506,4 +587,6 @@ class RunRepository:
             await self._save(
                 db, run_id, replace(commit, phase="verifying" if outcomes is None else "verified", outcomes=outcomes)
             )
+            if outcomes is not None:
+                await self._queue_chapter(db, run_id)
             return True

@@ -370,11 +370,11 @@ async def test_two_tabs_cannot_replace_the_first_appointment(desk: Desk, monkeyp
     waiting, proceed = asyncio.Event(), asyncio.Event()
     claim = desk.repo.claim_commit
 
-    async def delayed_claim(run_id: str, ghost: Ghost) -> bool:
+    async def delayed_claim(run_id: str, ghost: Ghost, visitor: bytes | None = None) -> bool:
         if run_id == second.id:
             waiting.set()
             await proceed.wait()
-        return await claim(run_id, ghost)
+        return await claim(run_id, ghost, visitor)
 
     monkeypatch.setattr(desk.repo, "claim_commit", delayed_claim)
     stale = asyncio.create_task(desk.commit(second.id, "past"))

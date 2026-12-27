@@ -181,3 +181,39 @@ async def test_scripted_house_serves_its_modules_and_keeps_the_rehearsal_separat
         assert checked["letters_sent"] == 1
         assert checked["commit"]["headline"] == "The prophecy came true: 3 of 3"
         assert letter not in repr(checked["commit"])
+
+
+@pytest.mark.parametrize("scene", ["day-limit", "visitor-limit", "failed", "book-failure"])
+async def test_scripted_public_fallbacks(scene: str) -> None:
+    import httpx
+
+    from scripts.dev import scripted_app
+
+    app = scripted_app(scene, pace=0)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client,
+    ):
+        assert (await client.get("/replay")).status_code == 200
+        response = await client.post("/api/runs", json={"errand": "Dinner"})
+        if scene.endswith("limit"):
+            assert response.status_code == 429
+            expected = (
+                "Today's 40 errands are done."
+                if scene == "day-limit"
+                else "You have sent the ghosts out 8 times today."
+            )
+            assert response.json()["detail"].startswith(expected)
+            return
+        driver = app.state.driver
+        run = await driver.wait(response.json()["run_id"])
+        if scene == "failed":
+            assert len(run.futures) == 3
+            assert all(f.status == "failed" for f in run.futures)
+        else:
+            await driver.choose(run.id, "future")
+            await driver.wait(run.id)
+            await driver.wait_book(run.id)
+            state = (await client.get("/api/runs/" + run.id)).json()
+            assert state["book"] == "failed"
+            assert state["commit"]["headline"] == "The prophecy came true: 7 of 7"

@@ -21,6 +21,12 @@ _DATE = re.compile(
 )
 
 
+def excerpt(text: str, limit: int = 80) -> str:
+    """Keep complete words so the public view can still recognise every mailbox."""
+    line = " ".join(text.split())
+    return line if len(line) <= limit else line[:limit].rpartition(" ")[0] + "…"
+
+
 def readable_text(content: bytes) -> str | None:
     """Decode plain Unicode text regardless of any claimed file format."""
     # The UTF-32 little-endian mark begins with the entire UTF-16 little-endian mark.
@@ -69,6 +75,15 @@ def shares_words(a: str, b: str, run: int = 8) -> bool:
         return _shares_long_run(a, b, run)
     left = word_runs(a, run)
     return bool(left) and not left.isdisjoint(word_runs(b, run))
+
+
+def copies_letter(source: str, output: str, *, whole_only: bool = False) -> bool:
+    """Match eight consecutive words, or a substantial letter in its entirety."""
+    count = len(_WORD.findall(_normalized(source).casefold()))
+    if count >= 5:
+        return shares_words(source, output, count if whole_only else min(count, 8))
+    # A long code or a wall of symbols may have no words to compare.
+    return len("".join(source.split())) >= 40 and source.strip() in output
 
 
 def _shares_long_run(a: str, b: str, run: int) -> bool:

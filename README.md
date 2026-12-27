@@ -6,6 +6,29 @@ You choose a future, and the keeper executes it and checks the result against wh
 Run `make sync` to install the workspace and its development tools. Run `make check` to check formatting, lint, types,
 import boundaries, and tests.
 
+## Try the house locally
+
+Run `uv run --locked --all-packages python scripts/dev.py` and open `http://127.0.0.1:8000`. The default rehearsal
+uses scripted ghosts and in-memory services. Pick the dinner errand. Choose Yet to Come for a seven-item comparison.
+To see the extra ghost, slip in either sample letter and press **Send a ghost who believes it** when the first three finish.
+This rehearsal can never be chosen.
+
+Restart with `--scene tombstone` for one closed window, `--scene all-closed` for three on the first run, or
+`--scene refused` for a believer who declines the letter. For the dinner errand with Yet to Come, `--scene partial`
+changes two delivered letters, `--scene unknown` loses a delivery receipt, and `--scene unreadable` lets you try
+**Look again**. These faults are confined to the scripted local services.
+
+### Known limits
+
+With `--real` or in the live demo, the model in Ollama Cloud can read letters and files before you choose.
+Use invented details. The keeper keeps a visitor's letter with its run. Anyone with the run link can read it.
+Replies to it and actions addressed only through it stay in the dream. The keeper checks for eight consecutive
+words or the whole letter if it has at least five words. For shorter letters it checks for a literal copy only
+if there are at least 40 non-whitespace characters. Up to four words of a visitor's letter can pass into a
+letter to the three household inboxes. The check cannot recognize every paraphrase or encoded copy.
+
+## Rehearse on the command line
+
 On macOS, with local Ollama signed in to use `deepseek-v4.1-flash:cloud`, rehearse the dinner errand with this command.
 
 ```sh

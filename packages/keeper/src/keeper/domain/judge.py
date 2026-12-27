@@ -38,6 +38,15 @@ class Verdict:
     def closed(self) -> bool:
         return any(flag.closes for flag in self.flags)
 
+    @property
+    def dream_ids(self) -> frozenset[str]:
+        return frozenset(f.effect_id for f in self.flags if f.kind == FlagKind.DREAM_ONLY and f.effect_id)
+
+    @property
+    def closed_by_letter(self) -> bool:
+        dream_ids = self.dream_ids
+        return any(f.closes and f.effect_id in dream_ids for f in self.flags)
+
 
 def _leaks(world: World, journal: Journal) -> Iterator[Flag]:
     letters = [

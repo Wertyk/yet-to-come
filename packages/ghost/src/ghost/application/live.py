@@ -10,23 +10,30 @@ from ytc_contract.calls import selected_calls
 from ytc_contract.messages import (
     CHAT_BYTES,
     FILE_BYTES,
+    GHOST_PACKET_BYTES,
+    MODEL_TURNS,
+    SUMMARY_LIMIT,
     Brief,
     ChatMessage,
     Failed,
     Finished,
     JsonObject,
+    ModelCall,
     ToolInvocation,
     ToolResult,
+    ToolSpec,
     WireModel,
+    clip_text,
 )
 from ytc_contract.tools import ReadFile, SaveAttachment
 
 from ghost.application import tools
 from ghost.application.ports import Disk, Keeper, Shell, ToolRefused
 from ghost.application.prompt import system_prompt
-from ghost.domain.loop import RESULT_LIMIT, Batch, Call, End, Life, Message, preview
+from ghost.domain.loop import Batch, Call, End, Life, Message
 
 _JSON = TypeAdapter(JsonObject)
+RESULT_LIMIT = 20_000
 type Use = Callable[[str, JsonObject], Awaitable[ToolResult]]
 
 
@@ -57,8 +64,28 @@ def _message(m: Message) -> ChatMessage:
         # ModelAnswer has no per-message byte bound. Preserve call identities for all the following tool replies.
         compact = [ToolInvocation(id=c.id, name=c.name, arguments={}) for c in calls]
         return ChatMessage(
-            role="assistant", content=m.content[:RESULT_LIMIT] + "\n[Large model answer shortened.]", tool_calls=compact
+            role="assistant",
+            content=clip_text(m.content, RESULT_LIMIT) + "\n[Large model answer shortened.]",
+            tool_calls=compact,
         )
+
+
+def _question(life: Life, offered: list[ToolSpec], seq: int) -> list[ChatMessage]:
+    """Keep the prompt, the errand and as many complete recent turns as fit on the wire."""
+    prompt, errand, *history = life.question()
+    first = [_message(prompt), _message(errand)]
+    envelope = ModelCall(seq=seq, messages=first, tools=offered)
+    remaining = GHOST_PACKET_BYTES - len(envelope.model_dump_json().encode())
+    recent: list[ChatMessage] = []
+    for entry in reversed(history):
+        message = _message(entry)
+        remaining -= len(message.model_dump_json().encode()) + 1  # Include the separating comma.
+        if remaining < 0:
+            break
+        recent.append(message)
+    while recent and recent[-1].role != "assistant":
+        recent.pop()
+    return [*first, *reversed(recent)]
 
 
 @contextmanager
@@ -96,18 +123,18 @@ class Live:
             return reply
 
         try:
-            state: Life | Batch | End = Life.start(system_prompt(brief), brief.errand)
+            state: Life | Batch | End = Life.start(system_prompt(brief), brief.errand, MODEL_TURNS)
             while not isinstance(state, End):
                 if isinstance(state, Batch):
                     state = await self._batch(state, use)
                 else:
                     offered = [t for t in tools.TOOLS if state.remaining > 1 or t.name == "finish"]
-                    reply = await self.keeper.ask_model([_message(m) for m in state.question()], offered)
+                    reply = await self.keeper.ask_model(_question(state, offered, seq), offered)
                     seq = reply.seq + 1
                     kept, dropped = selected_calls(reply.tool_calls, last_turn=False)
                     state = state.answer(reply.text, _calls(kept), dropped)
             if state.kind == "finished":
-                return Finished(seq=seq, summary=state.text)
+                return Finished(seq=seq, summary=clip_text(state.text, SUMMARY_LIMIT))
             return Failed(seq=seq, reason=state.text)
         except Exception as error:
             return Failed(seq=seq, reason=type(error).__name__)
@@ -128,7 +155,8 @@ class Live:
                         return result
                     if not life.remaining:
                         return End("failed", refusal_text)
-                    life = replace(life, finish_refused=True)
+                    if not failed_call:
+                        life = replace(life, summary_checked=True)
                     result = refusal_text
                 elif call.name in {"send_email", "reply", "create_folder", "save_file", "add_event", "remove_event"}:
                     life = replace(
@@ -156,7 +184,8 @@ class Live:
             raise ToolRefused(
                 "The tool result was too large and could not be saved. Request a smaller result."
             ) from error
-        return preview(result, path, notice)
+        suffix = f'\n[Remaining output omitted. Full tool result in "{path}".]{notice}'
+        return clip_text(result, RESULT_LIMIT - len(suffix)) + suffix
 
     def _read(self, path: str) -> bytes:
         with _access("Reading the local file"):

@@ -56,7 +56,7 @@ def test_every_copy_line_is_in_the_page() -> None:
 def test_render_helpers() -> None:
     if not (node := shutil.which("node")):
         pytest.skip("Node is unavailable for the rendering tests.")
-    subprocess.run([node, "--test", "tests/web/render.test.mjs"], check=True)  # noqa: S603
+    subprocess.run([node, "--test", "tests/web/render.test.mjs", "tests/web/app.test.mjs"], check=True)  # noqa: S603
 
 
 def test_each_window_puts_the_choice_before_the_slips_and_steps() -> None:
@@ -85,3 +85,44 @@ def test_hours_do_not_wrap_and_run_windows_can_scroll_to_the_top() -> None:
 def test_the_left_frame_highlight_continues_to_the_sill() -> None:
     css = (STATIC / "app.css").read_text()
     assert re.search(r"\.frame-tail\s*\{[^}]*box-shadow:\s*inset 3px 0 #526453", css)
+
+
+def test_both_halves_contain_margins_and_only_missed_findings_can_be_clamped() -> None:
+    css = (STATIC / "app.css").read_text()
+    assert re.search(r"\.glass\s*\{[^}]*display:\s*flow-root", css)
+    assert re.search(r"\.matched\s*\{[^}]*white-space:\s*nowrap", css)
+    clamps = re.findall(r"([^{}]+)\{[^{}]*line-clamp:", css)
+    assert all(".mismatch" in selector and "span:not" not in selector for selector in clamps)
+    assert re.search(r"#again\s*\{[^}]*display:\s*block;[^}]*margin-inline:\s*auto", css)
+
+
+def test_letter_tombstone_and_comparison_copy_and_controls() -> None:
+    markup = (STATIC / "index.html").read_text()
+    copy = source() + (STATIC.parent / "views.py").read_text()
+    assert re.search(r'<details id="visitor">\s*<summary>Slip a letter into the inbox</summary>', markup)
+    assert markup.index('id="errand"') < markup.index("<textarea") < markup.index('class="windows"')
+    for line in (
+        "The ghosts will read it like any other letter. It lives only in your run: "
+        "it reaches no inbox and no other visitor.",
+        "The auditor",
+        "Mia's new address",
+        "Only in the dream",
+        "See what it did",
+        "No future survived.",
+        "Nobody fell for your letter.",
+        "Send a ghost who believes it",
+        "This ghost was told to believe the letter.",
+        "What this ghost was told",
+        "Even this ghost gave nothing away.",
+        "Reading the real world again",
+        "Came true",
+        "Did not come true",
+        "Nothing is sent twice.",
+        "Prove it to me",
+        "Look again",
+        "Give another errand",
+        "Ollama Cloud",
+    ):
+        assert line in copy
+    assert re.search(r'<template id="grave">.*?<svg\b', markup, re.S)
+    assert re.search(r'<template id="stamp">.*?<svg\b', markup, re.S)

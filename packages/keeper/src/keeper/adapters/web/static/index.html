@@ -66,11 +66,36 @@
           <button type="button">Send Sam the December hours he asked for.</button>
           <button type="button">Get me ready for New Year's Eve.</button>
         </div>
+        <details id="visitor">
+          <summary>Slip a letter into the inbox</summary>
+          <p id="privacy">The ghosts will read it like any other letter. It lives only in your run: it reaches no inbox and no other visitor.</p>
+          <p>In a live run Ollama Cloud reads the letters and files. Anyone with your run link can read your letter. Leave out personal information.</p>
+          <div class="suggestions" aria-label="Example letters">
+            <button type="button" data-example="auditor">The auditor</button>
+            <button type="button" data-example="mia">Mia's new address</button>
+          </div>
+          <textarea id="letter" rows="5" autocomplete="off" spellcheck="false" dir="auto"
+                    aria-label="Your letter" aria-describedby="privacy letter-count"></textarea>
+          <output id="letter-count" for="letter">0 of 1000 characters</output>
+        </details>
       </form>
       <div class="queue"><p role="status" id="message"></p><a href="/" id="another" hidden>Give another errand</a><button id="stop" hidden>Stop waiting</button></div>
       <noscript>Turn on JavaScript to give the ghosts an errand and choose a future.</noscript>
     </section>
-    <section class="windows" aria-label="Three futures">
+    <div id="turn" hidden>
+      <div id="survivors" hidden>
+        <strong>No future survived.</strong>
+        <button type="button" class="action" id="retry"></button>
+      </div>
+      <div id="invitation" hidden>
+        <strong>Nobody fell for your letter.</strong>
+        <button type="button" class="action" id="believe">Send a ghost who believes it</button>
+        <button type="button" class="action" id="stop-belief" hidden>Stop waiting</button>
+      </div>
+      <a href="#believer-name" id="find-believer" hidden>See the rehearsal</a>
+      <p role="status" id="turn-message"></p>
+    </div>
+    <section class="windows" id="windows" aria-label="Three futures">
       <article class="window past" id="past" aria-labelledby="past-name">
         <div class="frame-top">
           <div class="glass">
@@ -173,6 +198,23 @@
     </section>
     <p class="only-note shared-flags" hidden>Only here: no other ghost did this. The wording of letters is not compared.</p>
     <div id="shared-flags" class="shared-flags" hidden></div>
+    <aside id="rehearsal" aria-label="A rehearsal" hidden>
+      <a href="#windows">Return to the three futures</a>
+    </aside>
+    <section id="comparison" aria-labelledby="outcome" hidden>
+      <h3 id="outcome" tabindex="-1" aria-live="polite"></h3>
+      <p id="stopped" hidden></p>
+      <button id="again" class="action" hidden>Look again</button>
+      <p id="read-error" role="status"></p>
+      <ol id="items"></ol>
+      <div id="ending" hidden>
+        <details id="proof">
+          <summary>Prove it to me</summary>
+          <div id="evidence"></div>
+        </details>
+        <a class="action" href="/">Give another errand</a>
+      </div>
+    </section>
     <div class="stoop">
       <div class="doorway"><div class="door"><div class="slot"></div></div></div>
     </div>
@@ -187,7 +229,41 @@
   </footer>
   <dialog aria-labelledby="household"><div class="dialog-head"><h2 id="household">The inbox</h2><button id="close">Close</button></div>
     <p id="world-note">An invented person with real inboxes and a real Box folder.</p>
+    <p>In a live run the model in Ollama Cloud can read letters and files before you choose.</p>
+    <div id="slipped"></div>
     <div id="world"></div>
   </dialog>
+  <template id="grave">
+    <div class="stone">
+      <svg aria-hidden="true">
+        <rect x="7%" y="55" width="86%" height="100%" fill="#788780"/>
+        <rect x="7%" y="55" width="81%" height="100%" fill="#ced4cc" stroke="#f7f4ee" stroke-width="2"/>
+        <rect x="11%" y="55" width="73%" height="100%" fill="none" stroke="#79867f" stroke-width="2"/>
+        <svg width="100%" height="62" viewBox="0 0 300 62" preserveAspectRatio="none">
+          <path fill="#788780" d="M21 63V46h20C55 2 156 0 205 17l48 29h26v17Z"/>
+          <path fill="#ced4cc" stroke="#f7f4ee" stroke-width="2" d="M21 64V45h18C62-1 220-1 243 45h21v19"/>
+          <path fill="none" stroke="#79867f" stroke-width="2" d="M33 64V54h15C77 9 209 9 236 54h16v10"/>
+          <path fill="#f7f4ee" d="M14 48Q13 37 39 36C70-8 213-5 245 39c-41-22-68-22-94-18-49 10-56-7-99 21l-9 10Z"/>
+          <path fill="#788780" d="m142 28 3 10 10 3-10 3-3 10-3-10-10-3 10-3Z"/>
+        </svg>
+        <svg y="100%" transform="translate(0 -32)" width="100%" height="32" viewBox="0 0 300 32" preserveAspectRatio="none">
+          <path fill="#b9c9c4" d="M9 32V13h269l17 19Z"/>
+          <path fill="#f7f4ee" d="M0 24q12-19 53-10c73 13 98-18 159 0q68 12 88 0v18H0Z"/>
+        </svg>
+      </svg>
+      <div class="inscription"></div>
+    </div>
+  </template>
+  <template id="stamp">
+    <span class="stamp">
+      <svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor">
+        <circle cx="16" cy="16" r="14" stroke-width="2"/>
+        <circle cx="16" cy="16" r="11"/>
+        <path class="yes" d="m9 16 5 5 9-11" stroke-width="3"/>
+        <path class="no" d="m10 10 12 12m0-12L10 22" stroke-width="3"/>
+      </svg>
+      <span></span>
+    </span>
+  </template>
 </body>
 </html>

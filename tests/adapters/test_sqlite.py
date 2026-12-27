@@ -377,3 +377,62 @@ async def test_old_choice_without_a_baseline_is_released_with_a_notice(
         assert run.commit is None
         assert await repo.recent_choices() == ()
         assert await repo.claim_commit("run", "past")
+
+
+async def test_rehearsal_uses_the_same_slot_and_daily_budget_and_stays_out_of_choices(
+    tmp_path: Path, clock: ManualClock, future: Future, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    path = tmp_path / "house.sqlite"
+    letter = "Once upon a private winter morning."
+    caplog.set_level(logging.DEBUG, logger="aiosqlite")
+    async with RunRepository(path, clock, daily_runs=2) as repo:
+        await repo.create_run("one", "Read.", letter)
+        await repo.save_future("one", replace(future, summary=letter))
+        await repo.finish_run("one", "ready")
+        replies = await asyncio.gather(
+            repo.reserve_believer("one"), repo.reserve_believer("one"), return_exceptions=True
+        )
+        assert sum(isinstance(r, FutureClosed) for r in replies) == 1
+        assert await repo.dreaming_runs() == ("one",)
+        with pytest.raises(Busy):
+            await repo.create_run("two", "Read.")
+        ghost = replace(future, ghost="present", executable=(), predictions=(), summary=letter)
+        await repo.finish_believer("one", ghost)
+        await repo.finish_believer("one", replace(ghost, summary="Late replacement."))
+        await repo.finish_believer("one", None)
+        assert not await repo.dreaming_runs()
+    async with RunRepository(path, clock, daily_runs=2) as repo:
+        run = await repo.get_run("one")
+        assert run
+        assert run.letter == letter
+        assert run.believer == ghost
+        assert run.believer_status == "finished"
+        with pytest.raises(FutureClosed):
+            await repo.claim_commit("one", "present")
+        with pytest.raises(DailyLimit):
+            await repo.create_run("two", "Read.")
+        clock.moment += timedelta(days=1)
+        with pytest.raises(FutureClosed):
+            await repo.reserve_believer("one")
+        await repo.create_run("two", "Read.")
+        other = await repo.get_run("two")
+        assert other
+        assert other.letter is None
+        assert other.believer is None
+    assert letter not in caplog.text
+
+
+async def test_late_rehearsal_cannot_reopen_a_failure(tmp_path: Path, clock: ManualClock, future: Future) -> None:
+    async with RunRepository(tmp_path / "runs.db", clock) as repo:
+        await repo.create_run("one", "Read.", "Please answer.")
+        await repo.save_future("one", future)
+        await repo.finish_run("one", "ready")
+        await repo.reserve_believer("one")
+        await repo.finish_believer("one", None)
+        await repo.finish_believer("one", replace(future, ghost="present", executable=(), predictions=()))
+        run = await repo.get_run("one")
+        assert run
+        assert run.believer_status == "failed"
+        assert run.believer is None

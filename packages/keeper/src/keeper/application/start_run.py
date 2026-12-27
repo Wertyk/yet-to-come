@@ -23,7 +23,7 @@ class StartRun:
             run_id = TypeAdapter(RunId).validate_python(self.new_id())
         except ValidationError as error:
             raise ValueError("A run id must contain only lowercase ASCII letters and digits.") from error
-        await self.repository.create_run(run_id, errand)
+        await self.repository.create_run(run_id, errand, letter)
         try:
             with current_run.set(run_id):
                 world = await self.load(letter)

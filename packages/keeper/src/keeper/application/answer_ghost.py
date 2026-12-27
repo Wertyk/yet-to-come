@@ -4,7 +4,7 @@ from datetime import datetime
 
 from pydantic import ValidationError
 from ytc_contract import tools
-from ytc_contract.messages import FILE_BYTES, Ghost, ToolCall, ToolResult, WireModel
+from ytc_contract.messages import FILE_BYTES, Ghost, ToolCall, ToolResult, WireModel, clip_text
 
 from keeper.application.errors import ToolRefused, warn_attempt
 from keeper.application.load_world import CALENDAR
@@ -23,17 +23,12 @@ from keeper.domain.effects import (
     reply_subject,
 )
 from keeper.domain.overlay import overlay
-from keeper.domain.text import readable_text
+from keeper.domain.text import excerpt, readable_text
 from keeper.domain.world import CalendarEvent, Message, World, check_path, path_key
 
 
 def _json(value: object) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
-
-
-def _line(text: str) -> str:
-    line = " ".join(text.split())
-    return line if len(line) <= 160 else line[:159] + "…"
 
 
 def _message(view: World, alias: str) -> tuple[int, Message]:
@@ -74,7 +69,7 @@ def _size(size: int) -> None:
 def _download(seq: int, name: str, content: bytes, line: str) -> tuple[ToolResult, str]:
     _size(len(content))
     decoded = readable_text(content)
-    preview = line if decoded is None else line + "\n" + decoded[:4000]
+    preview = line if decoded is None else line + "\n" + clip_text(decoded, 4000)
     if decoded and len(decoded) > 4000:
         preview += "\n[More text in the saved file.]"
     return ToolResult(
@@ -164,7 +159,7 @@ class AnswerGhost:
             result = await self._read(args, view, journal, len(world.messages), call.seq)
             if result is not None:
                 reply, line = result
-                return journal, reply, None, _line(line)
+                return journal, reply, None, excerpt(line, 160)
             history = choices[-10:]
             limit = min(CHANGE_LIMIT, max(c.effects for c in history)) if ghost == "past" and history else CHANGE_LIMIT
             if len(journal.effects) >= limit:
@@ -183,7 +178,7 @@ class AnswerGhost:
             effect, line = _change(args, view, len(world.messages), effect_id)
             updated = journal.add(effect)
             overlay(world, updated)  # Check the same path and identity rules the next read will use.
-            line = _line(line)
+            line = excerpt(line, 160)
             count = len(updated.effects)
             receipt = f"{line}\nChange {count} of {limit}."
             if count == limit:
@@ -206,7 +201,7 @@ class AnswerGhost:
             warn_attempt(run_id, "read for ghost", error)
             # Reader errors can contain private service ids or signed URLs.
             guidance = "Refresh the list and try reading the item again."
-        line = _line(guidance)
+        line = excerpt(guidance, 160)
         return journal, ToolResult(seq=call.seq, ok=False, text=line), None, line
 
     async def _read(

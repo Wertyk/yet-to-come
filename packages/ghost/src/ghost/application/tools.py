@@ -64,6 +64,8 @@ _DESCRIPTIONS = {
     "run": (
         "Run a shell command on your own computer to inspect local files or compute an answer. "
         "Python 3 is available and there is no internet. Files are kept only in your current folder."
+        " Before you count anything, print the raw rows and look for repeated rows, mixed units and odd spellings; "
+        "settle them in the code, count a repeated row once, and report only numbers your last run printed."
     ),
     "finish": (
         "When the errand is over, tell the owner what happened in the past tense in at most five sentences. "

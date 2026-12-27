@@ -168,6 +168,19 @@ class Run:
     futures: tuple[Future, ...] = ()
     commit: Commit | None = None
     choice_notice: str | None = None
+    letter: str | None = None
+    believer_status: Literal["working", "finished", "failed"] | None = None
+    # A rehearsal uses Present's computer but is never among the selectable futures.
+    believer: Future | None = None
+
+    def can_believe(self) -> bool:
+        return (
+            self.status == "ready"
+            and self.commit is None
+            and self.letter is not None
+            and self.believer_status is None
+            and not any(f.verdict.closed_by_letter for f in self.futures)
+        )
 
     def future(self, ghost: Ghost) -> Future:
         for future in self.futures:
@@ -211,8 +224,16 @@ class ComparisonRecorder(Protocol):
 class RunRepository(DreamRecorder, ComparisonRecorder, Protocol):
     """Mutation port. The same storage adapter exposes its queries through RunReader."""
 
-    async def create_run(self, run_id: str, errand: str) -> None:
+    async def create_run(self, run_id: str, errand: str, letter: str | None = None) -> None:
         """Atomically reserve a unique id and the dreaming slot, or raise Busy or DailyLimit (40 UTC-day starts)."""
+        ...
+
+    async def reserve_believer(self, run_id: str) -> Run:
+        """Take the same daily allowance and slot as a run, at most once per visitor letter."""
+        ...
+
+    async def finish_believer(self, run_id: str, future: Future | None) -> None:
+        """Release the slot, recording an interrupted rehearsal as failed."""
         ...
 
     async def claim_commit(self, run_id: str, ghost: Ghost) -> bool:

@@ -1,16 +1,17 @@
 from ghost.domain.loop import Batch, Call, Life
+from ytc_contract.messages import MODEL_TURNS
 
 
 def test_a_turn_keeps_its_original_transcript_and_budget() -> None:
-    life = Life.start("Remember past choices.", "Check the mail.")
+    life = Life.start("Remember past choices.", "Check the mail.", MODEL_TURNS)
     call = Call("one", "list_messages", "{}")
     turn = life.answer("Checking.", (call,))
     assert isinstance(turn, Batch)
     resumed = turn.resume(("One invitation.",))
     assert isinstance(resumed, Life)
-    assert resumed.remaining == 13
+    assert resumed.remaining == 19
     assert [m.role for m in resumed.messages] == ["system", "user", "assistant", "tool"]
-    assert life.remaining == 14
+    assert life.remaining == 20
     assert [m.role for m in life.messages] == ["system", "user"]
     assert resumed.messages[2].calls == (call,)
     assert resumed.messages[3].tool_call_id == call.id
@@ -19,7 +20,7 @@ def test_a_turn_keeps_its_original_transcript_and_budget() -> None:
 def test_turn_reminders_list_only_accepted_changes() -> None:
     from dataclasses import replace
 
-    life = Life.start("Past", "Dinner")
+    life = Life.start("Past", "Dinner", MODEL_TURNS)
     no_letter = replace(life, remaining=4, changes=("Saved a file.",))
     assert no_letter.question()[-1].content == (
         "4 turns are left and you have written to nobody. If the errand asks to tell or answer somebody, "

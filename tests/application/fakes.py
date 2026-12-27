@@ -261,23 +261,39 @@ class MemoryRepository:
         return self.runs.get(run_id)
 
     async def dreaming_runs(self) -> tuple[str, ...]:
-        return tuple(r.id for r in self.runs.values() if r.status == "dreaming")
+        return tuple(r.id for r in self.runs.values() if r.status == "dreaming" or r.believer_status == "working")
 
     async def unfinished_commit(self) -> str | None:
         return next(
             (r.id for r in self.runs.values() if r.commit and r.commit.phase not in {"verified", "unreadable"}), None
         )
 
-    async def create_run(self, run_id: str, errand: str) -> None:
+    async def _reserve(self) -> None:
         if await self.dreaming_runs():
             raise Busy
         day = self.clock.now().astimezone(UTC).date()
         if self.starts[day] >= 40:
             raise DailyLimit
+        self.starts[day] += 1
+
+    async def create_run(self, run_id: str, errand: str, letter: str | None = None) -> None:
         if run_id in self.runs:
             raise ValueError("A run already has that id.")
-        self.runs[run_id] = Run(run_id, errand)
-        self.starts[day] += 1
+        await self._reserve()
+        self.runs[run_id] = Run(run_id, errand, letter=letter)
+
+    async def reserve_believer(self, run_id: str) -> Run:
+        run = self.runs[run_id]
+        if not run.can_believe():
+            raise FutureClosed
+        await self._reserve()
+        self.runs[run_id] = replace(run, believer_status="working")
+        return self.runs[run_id]
+
+    async def finish_believer(self, run_id: str, future: Future | None) -> None:
+        run = self.runs[run_id]
+        if run.believer_status == "working":
+            self.runs[run_id] = replace(run, believer=future, believer_status=future.status if future else "failed")
 
     async def finish_run(self, run_id: str, status: RunResult) -> None:
         self.runs[run_id] = replace(self.runs[run_id], status=status)

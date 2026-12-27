@@ -180,8 +180,8 @@ async def test_disconnect_during_reservation_hands_run_to_worker(desk: Desk, mon
     entered, proceed = asyncio.Event(), asyncio.Event()
     create = desk.repo.create_run
 
-    async def reserved(run_id: str, errand: str) -> None:
-        await create(run_id, errand)
+    async def reserved(run_id: str, errand: str, letter: str | None = None) -> None:
+        await create(run_id, errand, letter)
         entered.set()
         await proceed.wait()
 
@@ -344,3 +344,37 @@ async def test_disconnect_while_reopening_an_unreadable_commit_finishes_the_writ
             await caller
         assert (await service.wait(run.id)).claimed().phase == "verified"
         assert len(desk.mail.sent) == 1
+
+
+async def test_rehearsal_finishes_the_run_again_without_creating_predictions(desk: Desk) -> None:
+    from ytc_contract.messages import Finished
+
+    async with driver(desk) as service:
+        run = await service.wait(await service.start("Dinner", "Please reply."))
+        desk.sink.events.clear()
+        desk.fleet.scripts["present"] = [tool(1, "reply", message_id="m1", text="Yes."), Finished(seq=2, summary="OK")]
+        await service.believe(run.id)
+        extra = (await service.wait(run.id)).believer
+        assert extra
+        assert extra.effects
+        assert not extra.executable
+        assert not extra.predictions
+        events = [event.kind for key, event in desk.sink.events if key == run.id]
+        assert events == ["run.updated", "ghost.effect", "run.finished"]
+
+
+async def test_interrupted_believer_releases_slot_without_losing_the_three_futures(desk: Desk) -> None:
+    from keeper.application.errors import FutureClosed
+
+    original = await desk.dream(letter="Read me.")
+    await desk.repo.reserve_believer(original.id)
+    async with driver(desk) as service:
+        restored = await service.state(original.id)
+        assert restored.futures == original.futures
+        assert restored.status == "ready"
+        assert restored.believer_status == "failed"
+        await desk.repo.finish_believer(original.id, original.future("present"))
+        assert await service.state(original.id) == restored
+        with pytest.raises(FutureClosed):
+            await service.believe(original.id)
+        assert (await service.wait(await service.start("Read."))).status == "ready"

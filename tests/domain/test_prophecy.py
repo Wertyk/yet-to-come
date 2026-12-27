@@ -38,6 +38,31 @@ def test_empty_journal_has_one_true_outcome() -> None:
     assert "0" in last.seen
 
 
+def test_different_reply_excerpts_only_the_authors_words_but_keeps_full_proof() -> None:
+    body = f"Sorry, I cannot come.\r\n\r\n{FOOTER}\r\n\r\nOn Dec 23, {SAM} wrote:\r\n> Shall we meet?"
+    sent = SentMessage("sent", REPLY.to, REPLY.subject, body, label_of(REPLY.id), in_reply_to=REPLY.message_id)
+    outcome, _ = compare((REPLY,), replace(EMPTY, sent=(sent,)))
+    assert not outcome.came_true
+    assert outcome.seen == "Its text differed and began “Sorry, I cannot come.”."
+    assert outcome.observed_letter == body
+
+
+@pytest.mark.parametrize("prefix", ["x" * 72 + " ", "x" * 77 + " ", ""])
+def test_excerpts_never_split_a_word_in_a_subject_body_or_event_title(world: World, prefix: str) -> None:
+    title = prefix + (SAM if prefix else "x" * 90)
+    clipped = prefix.rstrip() + "…"
+    letter = replace(LETTER, subject=title, text=title)
+    event = replace(world.events[0], title=title)
+    saved = replace(SENT, subject=title.upper(), text=title.upper() + "\n" + FOOTER)
+    mail, calendar, _ = compare(
+        (letter, UpdateCalendar("add", added=(event,))), replace(EMPTY, sent=(saved,), events=(event,))
+    )
+    assert mail.prediction.says.count(f"“{clipped}”") == 2
+    assert mail.seen.count(f"“{clipped.upper()}”") == 2
+    assert f"“{clipped}”" in calendar.prediction.says
+    assert f"“{clipped}”" in calendar.seen
+
+
 def test_mail_matches_by_label_despite_footer_quoted_reply_and_reordered_metadata() -> None:
     assert label_of("case-Ab") == "ytc-case-Ab"
     reply = ReplyEmail("reply", "original", (MIA,), "Re: Coffee", "Sounds good!", quote="Coffee?")

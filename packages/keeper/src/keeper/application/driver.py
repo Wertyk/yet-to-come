@@ -9,7 +9,7 @@ from keeper.application.commit_future import CommitFuture
 from keeper.application.errors import UNREAD_WORLD, FutureClosed, WorldChanged, current_run, warn_attempt
 from keeper.application.live_futures import LiveFutures
 from keeper.application.personas import persona
-from keeper.application.ports import Commit, Event, Run, RunReader, RunRepository
+from keeper.application.ports import Commit, Event, Run, RunReader, RunRepository, StartedRun
 from keeper.application.start_run import StartRun
 from keeper.domain.choices import Choice
 
@@ -46,7 +46,10 @@ class Driver:
         if not self.recover:
             return self
         for run_id in await self.runs.dreaming_runs():
-            await self.repository.finish_run(run_id, "failed")
+            if (await self.state(run_id)).believer_status == "working":
+                await self.repository.finish_believer(run_id, None)
+            else:
+                await self.repository.finish_run(run_id, "failed")
         if run_id := await self.runs.unfinished_commit():
             self._spawn(run_id, self._execute(run_id))
         return self
@@ -60,14 +63,16 @@ class Driver:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _spawn(self, run_id: str, work: Coroutine[object, object, None]) -> None:
+    def _spawn(self, run_id: str, work: Coroutine[object, object, None], *, rehearsal: bool = False) -> None:
+        # Choosing one of the original three is independent of the rehearsal.
+        key = run_id + ":believer" if rehearsal else run_id
         with current_run.set(run_id):
             task = asyncio.create_task(work)
-        self.tasks[run_id] = task
+        self.tasks[key] = task
 
         def ended(done: asyncio.Task[None]) -> None:
-            if self.tasks.get(run_id) is done:
-                del self.tasks[run_id]
+            if self.tasks.get(key) is done:
+                del self.tasks[key]
             if not done.cancelled() and (error := done.exception()) is not None:
                 warn_attempt(run_id, "finish run", error)
 
@@ -100,6 +105,24 @@ class Driver:
         self._spawn(run.id, dream())
         return run.id
 
+    async def believe(self, run_id: str) -> None:
+        await self._handover(self._begin_rehearsal(run_id))
+
+    async def _begin_rehearsal(self, run_id: str) -> None:
+        run = await self.repository.reserve_believer(run_id)
+
+        async def rehearse() -> None:
+            future = None
+            try:
+                await self.live.events.publish(run_id, Event("run.updated"))
+                world = await self.start_run.load(run.letter)
+                future = await self.live.rehearse(StartedRun(run.id, run.errand, world), self.owner_name)
+            finally:
+                await self.repository.finish_believer(run_id, future)
+                await self.live.events.publish(run_id, Event("run.finished"))
+
+        self._spawn(run_id, rehearse(), rehearsal=True)
+
     async def state(self, run_id: str) -> Run:
         run = await self.runs.get_run(run_id)
         if run is None:
@@ -107,8 +130,9 @@ class Driver:
         return run
 
     async def wait(self, run_id: str) -> Run:
-        if task := self.tasks.get(run_id):
-            await asyncio.shield(task)
+        for key in (run_id, run_id + ":believer"):
+            if task := self.tasks.get(key):
+                await asyncio.shield(task)
         return await self.state(run_id)
 
     async def choose(self, run_id: str, ghost: Ghost) -> Commit:
@@ -142,6 +166,7 @@ class Driver:
             state = (await self.state(run_id)).claimed()
             if state.phase == "unreadable":
                 await self.repository.reopen_comparison(run_id)
+                await self.commit.events.publish(run_id, Event("run.updated"))
             elif state.phase not in {"claimed", "writing", "verifying"} or run_id in self.tasks:
                 return state
             self._spawn(run_id, self._execute(run_id))

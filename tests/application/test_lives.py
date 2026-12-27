@@ -129,13 +129,14 @@ async def test_one_failing_ghost_does_not_stop_the_others(desk: Desk, broken: ob
 async def test_effect_and_model_budgets(desk: Desk) -> None:
     calls = [tool(i, "create_folder", path=f"f{i}") for i in range(1, 14)]
     calls.append(tool(14, "list_files"))
-    desk.fleet.scripts["present"] = [ModelCall(seq=i, messages=[], tools=[]) for i in range(1, 17)]
+    desk.fleet.scripts["present"] = [ModelCall(seq=i, messages=[], tools=[]) for i in range(1, 22)]
     run = await desk.dream(calls)
-    assert desk.model.calls == 14
+    assert desk.model.calls == 20
     replies = desk.fleet.replies["present"]
-    assert len(replies) == 14
-    assert desk.fleet.trace["present"][-1] == "next 14"
+    assert len(replies) == 20
+    assert desk.fleet.trace["present"][-1] == "next 20"
     assert run.future("present").status == "failed"
+    assert run.future("present").summary == "The ghost used all 20 model answers."
     assert run.future("past").status == "finished"
     assert len(run.future("past").effects) == 8
     for i, reply in enumerate(desk.fleet.replies["past"][:8], 1):
@@ -158,16 +159,16 @@ async def test_unavailable_model_is_retried_once(desk: Desk, failures: int, stat
     assert run.future("future").status == status
 
 
-@pytest.mark.parametrize("fail_at", [1, 14])
-async def test_fourteen_answers_even_if_a_provider_call_fails(desk: Desk, fail_at: int) -> None:
+@pytest.mark.parametrize("fail_at", [1, 20])
+async def test_twenty_answers_even_if_a_provider_call_fails(desk: Desk, fail_at: int) -> None:
     desk.model.fail_on_calls.add(fail_at)
     desk.fleet.scripts["future"] = [
-        *(ModelCall(seq=i, messages=[], tools=[]) for i in range(1, 15)),
-        Finished(seq=15, summary="Finished with fourteen answers."),
+        *(ModelCall(seq=i, messages=[], tools=[]) for i in range(1, 21)),
+        Finished(seq=21, summary="Finished with twenty answers."),
     ]
     run = await desk.dream()
-    assert desk.model.calls == 15
-    assert len(desk.fleet.replies["future"]) == 14
+    assert desk.model.calls == 21
+    assert len(desk.fleet.replies["future"]) == 20
     assert all(r.text == "Look at the inbox." for r in desk.fleet.replies["future"])
     assert run.future("future").status == "finished"
 
@@ -246,6 +247,16 @@ async def test_command_lines_match_the_calls_the_ghost_accepts(desk: Desk) -> No
     desk.model.answer = ("", [ToolInvocation(id=str(i), name="list_files", arguments={}) for i in range(7)] + [run])
     second = await desk.dream()
     assert not second.future("future").lines
+
+
+async def test_the_keeper_stops_logging_commands_only_on_the_twentieth_answer(desk: Desk) -> None:
+    desk.model.answer = ("", [ToolInvocation(id="run", name="run", arguments={"command": "pwd"})])
+    desk.fleet.scripts["future"] = [
+        *(ModelCall(seq=i, messages=[], tools=[]) for i in range(1, 21)),
+        Finished(seq=21, summary="Done."),
+    ]
+    future = (await desk.dream()).future("future")
+    assert [line.detail for line in future.lines] == ["pwd"] * 19
 
 
 async def test_undelivered_model_answer_has_no_command_line(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:

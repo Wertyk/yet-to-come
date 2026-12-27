@@ -44,7 +44,7 @@ def test_discriminators_and_round_trip() -> None:
         {"kind": "failed", "seq": 1, "reason": "x" * 501},
         {"kind": "finished", "seq": 1, "summary": "x" * 2001},
         {"kind": "failed", "seq": 1, "reason": "", "extra": 0},
-        {"kind": "model", "seq": 1, "messages": [{"role": "user", "content": ""}] * 121, "tools": []},
+        {"kind": "model", "seq": 1, "messages": [{"role": "user", "content": ""}] * 156, "tools": []},
         {"kind": "model", "seq": 1, "messages": [], "tools": [{"name": "n", "description": "", "parameters": {}}] * 21},
     ],
 )
@@ -131,3 +131,13 @@ def test_file_limit_counts_decoded_bytes(size: int) -> None:
 def test_binary_tool_replies_obey_the_same_file_limit(content: str) -> None:
     with pytest.raises(ValidationError):
         REPLY.validate_python({"kind": "tool", "seq": 1, "ok": True, "text": "File.", "content_b64": content})
+
+
+def test_only_the_rehearsal_prefix_can_extend_a_full_errand() -> None:
+    from ytc_contract.messages import REHEARSAL_PREFIX, Errand
+
+    validate = TypeAdapter(Errand).validate_python
+    assert validate(REHEARSAL_PREFIX + "e" * 300) == REHEARSAL_PREFIX + "e" * 300
+    for invalid in ("e" * 301, REHEARSAL_PREFIX + "e" * 301):
+        with pytest.raises(ValidationError):
+            validate(invalid)

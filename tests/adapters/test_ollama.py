@@ -36,6 +36,7 @@ async def test_chat_preserves_the_tool_conversation_and_drops_thinking(connect: 
     )
     assert await model.chat(messages, tools) == (body("ollama/chat_after_tool")["message"]["content"], [])
     payload = requests[-1]
+    assert all(request["think"] is False for request in requests)
     assert payload["stream"] is False
     assert payload["model"] == "deepseek-v4.1-flash"
     assert payload["options"] == {"temperature": 0.3}

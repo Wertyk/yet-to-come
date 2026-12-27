@@ -32,7 +32,7 @@ main { width: min(calc(100% - 48px), 1200px); margin: auto }
 .desk { max-width: 1040px; margin: 0 auto; padding: 12px clamp(16px, 2.5vw, 42px) 10px; background: var(--snow); border: 3px solid var(--wood); box-shadow: 5px 5px #572420 }
 .premise { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; column-gap: 12px; border-bottom: 1px solid #bec6ba; margin-bottom: 8px }
 .premise p { margin: 0 }
-button,input,summary,a { font: inherit; color: inherit }
+button,input,textarea,summary,a { font: inherit; color: inherit }
 button, summary, footer a { min-height: 44px; cursor: pointer }
 button { padding: 6px 12px; border: 1px solid var(--wood); background: transparent; border-radius: 2px }
 button:hover:not(:disabled),footer a:hover { text-decoration: underline; text-underline-offset: .15em }
@@ -42,7 +42,20 @@ button:disabled { cursor: wait }
 .link { padding-inline: 0 }
 label { display: block; font-size: 1.35rem; font-weight: bold; margin-bottom: 5px }
 .entry { display: flex; gap: 8px }
-input { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--wood); background: #fffdfa }
+input,textarea { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--wood); background: #fffdfa }
+textarea { display: block; width: 100%; resize: vertical; white-space: pre-wrap; overflow-wrap: anywhere }
+#visitor { border-top: 1px solid #bec6ba }
+#visitor summary { width: fit-content }
+#visitor p { margin: 0 0 4px }
+#letter-count { display: block; text-align: end; font-size: .94rem }
+#turn { margin: 28px auto 0; width: fit-content; max-width: 100%; color: var(--snow); text-align: center }
+#turn > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 16px; margin-bottom: 6px }
+#turn button { border-color: var(--snow) }
+#find-believer { display: inline-block; padding-block: 9px; min-height: 44px }
+#turn-message:empty,#read-error:empty,.step-state:empty { display: none }
+#rehearsal { max-width: 530px; margin: 26px auto 0 }
+#rehearsal > a { display: block; min-height: 44px; margin-top: 10px; padding: 9px; color: var(--snow); text-align: center }
+#believer .character,.reassurance { font-weight: bold; text-align: center; font-style: normal }
 .action { background: var(--wood); color: var(--snow); border: 2px solid var(--wood); font-weight: bold }
 .action:disabled { background: #41554b }
 .suggestions { display: flex; gap: 0 18px; flex-wrap: wrap }
@@ -54,10 +67,11 @@ input { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--wood);
 .frame-top { border-bottom: 0; padding-top: 7px; border-radius: 48% 48% 0 0 / 68px 68px 0 0; box-shadow: inset 3px 1px #526453, 5px 5px #572420 }
 .hours { white-space: nowrap }
 .run-shown .windows { min-height: 100vh; align-content: start }
+.run-shown { overflow-anchor: none }
 .frame-tail { box-shadow: inset 3px 0 #526453, 5px 5px #572420; position: relative; border-top: 0; padding-bottom: 10px }
 .present { --light: #e4f1da } .future { --light: #dde7f2 }
 .frame-tail::after { content: ""; display: block; position: absolute; bottom: -7px; left: -6px; right: -6px; height: 10px; background: var(--snow); border-bottom: 4px solid #bcc4bd; border-radius: 60% 10px 0 0 / 4px 4px 0 0 }
-.glass { position: relative; background: var(--light); border-radius: inherit; overflow: clip }
+.glass { display: flow-root; position: relative; background: var(--light); border-radius: inherit; overflow: clip }
 .fanlight { background: var(--wood); border-bottom: 5px solid var(--wood); height: 72px }
 .fanlight svg { background: var(--light); width: 100%; height: 100%; display: block; opacity: .8 }
 .lit .fanlight svg { opacity: 1; transition: opacity .65s }
@@ -106,6 +120,40 @@ h3 { font-size: 1.16rem; margin: 16px 0 4px }
 #stop { white-space: nowrap }
 .shut .pane { min-height: 250px; position: relative; z-index: 2; color: var(--snow) }
 .shut :is(.result,.flags,.choose,.tail) { display: none }
+.shut :is(.room,.character,.stone),.shut .fanlight use,.buried .fanlight use { display: none }
+.buried { --light: #122a29; color: var(--snow) }
+.buried .result { border-color: #b7c1bd }
+.buried .flags > * { border-color: var(--snow) }
+.buried .dream { border-color: #cad3cd }
+.stone { position: relative; margin: 10px auto 0; max-width: 368px; min-height: 200px; color: var(--ink); display: grid; align-items: center }
+.stone > svg { width: 100%; height: 100%; position: absolute; inset: 0; overflow: hidden }
+.inscription { position: relative; padding: 66px 19% 34px 14%; text-align: center; line-height: 1.24; font-weight: bold }
+.inscription p { margin: 0 }
+.inscription p + p { padding-top: 10px; margin-top: 10px; border-top: 1px solid #79867f }
+.review > summary { width: fit-content; margin: 0 auto; font-weight: bold }
+.buried .activity { text-align: center }
+.chosen .character { display: none }
+.step-state { font-weight: bold; border-bottom: 1px solid #849286; padding-bottom: 3px }
+#comparison { padding: 8px 0 12px }
+#again { display: block; margin-inline: auto }
+#outcome { font: 400 clamp(1.2rem,2.1vw,1.8rem)/1.2 Ultra, Georgia, serif; text-align: center; margin: 4px 0 12px; text-wrap: balance }
+#stopped { margin: 8px 0; border-left: 3px solid var(--brick); padding-left: 10px }
+#items { padding: 0; list-style: none; margin: 0; line-height: 1.25 }
+#items li { display: grid; grid-template-columns: minmax(0,.85fr) minmax(0,1fr) 8rem; gap: 5px 10px; align-items: center; padding: 5px 0; border-top: 1px solid #94a49c; animation: arrive .25s ease-out }
+#items li > strong,#items li > .mismatch { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+.stamp { display: inline-flex; gap: 6px; justify-content: start; align-items: center; font-weight: bold; font-size: .94rem; line-height: 1.15; color: var(--wood) }
+.matched { white-space: nowrap }
+.stamp svg { width: 30px; height: 30px; flex-shrink: 0 }
+.missed { color: #72211e }
+.matched .no,.missed .yes { display: none }
+#ending { padding-top: 8px; border-top: 1px solid #94a49c; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px }
+#ending a { text-decoration: none; padding: 7px 12px; min-height: 44px }
+#ending a:hover { text-decoration: underline }
+#proof[open] { width: 100% }
+#proof summary { width: fit-content; font-weight: bold }
+#evidence section { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; padding: 12px 0; border-top: 1px solid #94a49c }
+#evidence h4 { margin: 0; grid-column: 1/-1 }
+#evidence p { margin: 5px 0 }
 .glass::after,.glass::before { content: ""; pointer-events: none; position: absolute; z-index: 1; top: 0; width: 50%; height: 100%; background: var(--wood); border: 5px double #496050; transition: transform .45s }
 .glass::before { left: 0; transform: translateX(-101%) } .glass::after { right: 0; transform: translateX(101%) }
 .shut .glass::before,.shut .glass::after { transform: translateX(0) }
@@ -128,14 +176,23 @@ dialog::backdrop { background: rgb(19 36 29 / 74%) }
 @keyframes arrive { from { opacity: 0; transform: translateY(5px) } to { opacity: 1; transform: translateY(0) } }
 /* Share the rows through the choice. Each sill sits on its own content-sized tail. */
 @media (min-width: 801px) {
+  .windows { --shutter: clamp(124px, 12vw, 150px) }
+  .windows:has(.past.chosen) { grid-template-columns: minmax(0, 1fr) var(--shutter) var(--shutter) }
+  .windows:has(.present.chosen) { grid-template-columns: var(--shutter) minmax(0, 1fr) var(--shutter) }
+  .windows:has(.future.chosen) { grid-template-columns: var(--shutter) var(--shutter) minmax(0, 1fr) }
+  .shut .pane { padding-inline: 5px; padding-top: 32px }
+  .shut h2 { font-size: clamp(.95rem, 1.28vw, 1.2rem); overflow-wrap: normal }
+  .chosen .slips { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; align-items: start; margin-block: 12px }
+  .chosen .slip { margin: 0 }
   @supports (grid-template-rows: subgrid) {
     .windows { row-gap: 0 }
     .window { grid-row: 1 / span 6 }
     .past { grid-column: 1 } .present { grid-column: 2 } .future { grid-column: 3 }
-    .finished:not(.shut),.finished:not(.shut) :is(.frame-top,.frame-top > .glass,.pane) {
+    .windows .finished:not(.shut,.chosen,.buried),
+    .windows .finished:not(.shut,.chosen,.buried) :is(.frame-top,.frame-top > .glass,.pane) {
       display: grid; grid-template-rows: subgrid; row-gap: 0
     }
-    .finished:not(.shut) { align-self: stretch }
+    .windows .finished:not(.shut,.chosen,.buried) { align-self: stretch }
     .finished .frame-top,.finished .frame-top > .glass { grid-row: 1 / span 5 }
     .finished .pane { grid-row: 2 / span 4 }
     .finished .result { grid-row: 2 }
@@ -156,7 +213,10 @@ dialog::backdrop { background: rgb(19 36 29 / 74%) }
   .entry { flex-direction: column }
   .suggestions { display: grid }
   .sign { margin-top: 22px }
+  h1 { font-size: min(2.4rem,10.5vw) }
   .intro { font-size: 1rem }
+  #items li { grid-template-columns: minmax(0,1fr); gap: 4px; padding: 10px 0 }
+  #evidence section { gap: 4px 8px; font-size: .94rem }
 }
 @media (prefers-reduced-motion: reduce) {
   *,*::before,*::after { animation: none !important; transition: none !important }

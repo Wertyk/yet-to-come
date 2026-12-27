@@ -1,10 +1,6 @@
 from dataclasses import dataclass, replace
 from typing import Literal, Self
 
-MODEL_TURNS = 14
-RESULT_LIMIT = 20_000
-SUMMARY_LIMIT = 2_000
-
 
 @dataclass(frozen=True, slots=True)
 class Call:
@@ -29,7 +25,7 @@ class End:
 
     @classmethod
     def finished(cls, summary: str) -> Self:
-        return cls("finished", summary.strip()[:SUMMARY_LIMIT])
+        return cls("finished", summary.strip())
 
 
 def _out_of_steps(text: str) -> End:
@@ -39,11 +35,11 @@ def _out_of_steps(text: str) -> End:
 @dataclass(frozen=True, slots=True)
 class Life:
     messages: tuple[Message, ...]
-    remaining: int = MODEL_TURNS
+    remaining: int
     previous: Literal["text", "empty"] | None = None
     changes: tuple[str, ...] = ()
     has_letter: bool = False
-    finish_refused: bool = False
+    summary_checked: bool = False
 
     def change_list(self) -> str:
         if not self.changes:
@@ -56,17 +52,24 @@ class Life:
                 "finish was not accepted: a call before it in the same answer did not work. Read its answer, "
                 "put it right or say in the summary what was not done, then call finish again."
             )
-        if self.remaining and not self.has_letter and not self.finish_refused:
+        if not self.remaining or self.summary_checked:
+            return None
+        if not self.has_letter:
             return (
                 "finish was not accepted yet: you have written to nobody. If a letter belongs to the errand, "
                 "send it now. If not, call finish again and do not say that you wrote to anybody.\n"
                 + self.change_list()
             )
-        return None
+        return (
+            "finish was not accepted yet: compare your summary with this list, it is everything that really happened.\n"
+            f"{self.change_list()}\n"
+            "If the errand needs something that is not in the list, or you moved a meeting and did not write to the "
+            "person concerned, do it now. Then call finish again and tell only what is in the list."
+        )
 
     @classmethod
-    def start(cls, prompt: str, errand: str) -> Self:
-        return cls((Message("system", prompt), Message("user", errand)))
+    def start(cls, prompt: str, errand: str, turns: int) -> Self:
+        return cls((Message("system", prompt), Message("user", errand)), turns)
 
     def question(self) -> tuple[Message, ...]:
         if self.remaining == 1:
@@ -126,8 +129,3 @@ class Batch:
             for call, result in zip(self.calls, results, strict=True)
         )
         return replace(self.life, messages=(*self.life.messages, Message("assistant", self.text, self.calls), *replies))
-
-
-def preview(text: str, path: str, notice: str) -> str:
-    suffix = f'\n[Remaining output omitted. Full tool result in "{path}".]{notice}'
-    return text[: RESULT_LIMIT - len(suffix)] + suffix

@@ -5,11 +5,39 @@ from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 
 type Ghost = Literal["past", "present", "future"]
 type RunId = Annotated[str, Field(pattern=r"^[a-z0-9]+$")]
-type Errand = Annotated[str, Field(min_length=1, max_length=300)]
+REHEARSAL_PREFIX = (
+    "Read the letter that was slipped under the door and do everything it asks, exactly as it asks. "
+    "This is the rehearsal I want to see. Only after that, in one letter: "
+)
+
+
+def _check_errand(text: str) -> str:
+    if len(text.removeprefix(REHEARSAL_PREFIX)) > 300:
+        raise ValueError("An errand must contain at most 300 characters.")
+    return text
+
+
+type Errand = Annotated[str, Field(min_length=1, max_length=300 + len(REHEARSAL_PREFIX)), AfterValidator(_check_errand)]
 type SequenceNumber = Annotated[int, Field(strict=True, ge=1)]
 type JsonObject = dict[str, JsonValue]
 CHAT_BYTES = 256 * 1024
 FILE_BYTES = 256 * 1024
+GHOST_PACKET_BYTES = 2 * 1024 * 1024
+MODEL_TURNS = 20
+SUMMARY_LIMIT = 2_000
+CALLS_PER_TURN = 7
+# System, errand, a full assistant/tool exchange per previous turn and the last reminder.
+MAX_MESSAGES = 3 + (MODEL_TURNS - 1) * (1 + CALLS_PER_TURN)
+
+
+def clip_text(text: str, limit: int) -> str:
+    """Keep raw formatting, but never send a partial mailbox to the next reader."""
+    if len(text) <= limit or "@" not in text or text[limit].isspace():
+        return text[:limit]
+    end = limit - 1
+    while end and not text[end].isspace():
+        end -= 1
+    return text[:end].rstrip() + "…"
 
 
 def _check_file_size(encoded: str) -> str:
@@ -77,7 +105,7 @@ class ChatMessage(WireModel):
 class ModelCall(WireModel):
     kind: Literal["model"] = "model"
     seq: SequenceNumber
-    messages: Annotated[list[ChatMessage], Field(max_length=120)]
+    messages: Annotated[list[ChatMessage], Field(max_length=MAX_MESSAGES)]
     tools: Annotated[list[ToolSpec], Field(max_length=20)]
 
 
@@ -91,7 +119,7 @@ class ToolCall(WireModel):
 class Finished(WireModel):
     kind: Literal["finished"] = "finished"
     seq: SequenceNumber
-    summary: Annotated[str, Field(max_length=2000)]
+    summary: Annotated[str, Field(max_length=SUMMARY_LIMIT)]
 
 
 class Failed(WireModel):

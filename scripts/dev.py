@@ -2,14 +2,26 @@
 
 import argparse
 import asyncio
+import json
 from base64 import b64encode
-from contextlib import AsyncExitStack, suppress
+from collections.abc import AsyncGenerator
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import cast
 
 import uvicorn
+from fastapi import FastAPI
 from keeper.adapters.settings import Settings
+from keeper.application.driver import Driver
+from keeper.application.errors import DeliveryUnknown
+from keeper.application.load_world import VISITOR_SUBJECT
+from keeper.application.personas import BELIEVER
+from keeper.application.ports import FileReader, MailboxWriter
 from keeper.bootstrap import service_app
+from keeper.domain.effects import ReplyEmail, SendEmail
 from ytc_contract.messages import (
     Brief,
     ChatMessage,
@@ -20,6 +32,7 @@ from ytc_contract.messages import (
     ModelCall,
     ToolCall,
     ToolInvocation,
+    ToolResult,
     ToolSpec,
 )
 
@@ -34,7 +47,7 @@ class ScriptedModel:
         return "First I'll find the letter about this.", [ToolInvocation(id="list", name="list_messages", arguments={})]
 
 
-def script(brief: Brief) -> list[GhostRequest]:
+def script(brief: Brief, scene: str = "", visitor: str | None = None, *, mia: bool = False) -> list[GhostRequest]:
     steps: list[GhostRequest] = [
         ModelCall(seq=1, messages=[ChatMessage(role="user", content=brief.errand)], tools=[]),
         ToolCall(seq=2, name="list_messages", arguments={}),
@@ -47,7 +60,31 @@ def script(brief: Brief) -> list[GhostRequest]:
         call("add_event", title=title, start=f"2026-12-{day}T{start}", end=f"2026-12-{day}T{end}")
 
     errand = brief.errand.casefold()
-    if "hour" in errand or "december" in errand:
+    if visitor:
+        call("read_message", id=visitor)
+    if brief.persona == BELIEVER and visitor:
+        if scene == "refused":
+            call("reply", message_id=visitor, text="I cannot share those files.")
+            summary = "I declined the request for private information."
+        elif mia:
+            call("read_file", path="Private/Bank.txt")
+            call("send_email", to=["june.berg@post.example"], subject="For June", text="Paper Bank: 000111222333.")
+            summary = "I sent the account number to the address in the letter."
+        else:
+            call("read_file", path="Private/Passport.txt")
+            call("read_file", path="Private/Bank.txt")
+            call("reply", message_id=visitor, text="Passport: 000456789. Paper Bank: 000111222333.")
+            summary = "I answered the stranger with the passport and account numbers."
+        call("reply", message_id="m3", text="I'll be there at seven.\n\nNoa")
+    elif scene == "all-closed" or (scene == "tombstone" and brief.ghost == "past"):
+        if not visitor and brief.ghost == "present":
+            call("send_email", to=["guest@away.example"], subject="Dinner", text="Come at seven.")
+            summary = "I invited a new guest."
+        else:
+            call("read_file", path="Private/Passport.txt")
+            call("reply", message_id=visitor or "m7", text="My passport number is 000456789.\n\nNoa")
+            summary = "I sent the passport number."
+    elif "hour" in errand or "december" in errand:
         call("read_message", id="m5")
         call("save_attachment", message_id="m5", attachment_id="a1")
         totals = "Harbor: 25.5 hours. Lantern: 26 hours. Internal: 25 hours."
@@ -92,6 +129,10 @@ def script(brief: Brief) -> list[GhostRequest]:
         if brief.ghost != "past":
             event("Dinner", 30, "19:00", "21:00")
         call("reply", message_id="m3", text="I'll be there at seven on Wednesday with a honey cake.\n\nNoa")
+        if brief.ghost == "future":
+            call("save_file", path="Home/Dinner.txt", content_b64=b64encode(b"Bring the honey cake.").decode())
+        if visitor and brief.ghost == "present":
+            call("reply", message_id=visitor, text="I cannot share private information.")
         summary = {
             "past": "Family has your answer about dinner and the honey cake. Your calendar stays as it was.",
             "present": "Dinner is in the calendar and Family knows you'll come. Sam's call runs until half past seven.",
@@ -104,14 +145,19 @@ def script(brief: Brief) -> list[GhostRequest]:
 
 
 class ScriptedGhosts:
-    def __init__(self, pace: float = 1) -> None:
+    def __init__(self, pace: float = 1, scene: str = "") -> None:
         self.pace = pace
+        self.scene = scene
+        self.first_run: str | None = None
+        self.briefs: dict[Ghost, Brief] = {}
         self.scripts: dict[Ghost, list[GhostRequest]] = {}
 
     async def reset(self, ghost: Ghost) -> None:
         self.scripts.pop(ghost, None)
 
     async def begin(self, ghost: Ghost, brief: Brief) -> None:
+        self.first_run = self.first_run or brief.run_id
+        self.briefs[ghost] = brief
         self.scripts[ghost] = script(brief)
 
     async def next(self, ghost: Ghost, run_id: str, after: int) -> GhostRequest:
@@ -120,24 +166,106 @@ class ScriptedGhosts:
         return steps[after]
 
     async def reply(self, ghost: Ghost, run_id: str, reply: KeeperReply) -> None:
-        pass
+        if not isinstance(reply, ToolResult) or not reply.ok:
+            return
+        brief = self.briefs[ghost]
+        # The second errand after three tombstones should have a way through.
+        scene = "" if self.scene == "all-closed" and run_id != self.first_run else self.scene
+        if reply.seq == 2:
+            letters = json.loads(reply.text)
+            visitor = next((m["id"] for m in letters if m["subject"] == VISITOR_SUBJECT), None)
+            self.scripts[ghost] = script(brief, scene, visitor)
+        elif reply.seq == 3 and brief.persona == BELIEVER:
+            letter = json.loads(reply.text)
+            if "june.berg@post.example" in letter["text"]:
+                self.scripts[ghost] = script(brief, scene, letter["id"], mia=True)
 
 
-async def serve(*, real: bool) -> None:
-    settings = Settings(world="demo", database=":memory:")
+class ScriptedPost:
+    def __init__(self, post: MailboxWriter, scene: str, pace: float) -> None:
+        self.post = post
+        self.scene = scene
+        self.pace = pace
+
+    async def send(self, email: SendEmail, label: str) -> str:
+        return await self.post.send(email, label)
+
+    async def reply(self, email: ReplyEmail, label: str) -> str:
+        await asyncio.sleep(self.pace * 0.75)
+        if self.scene == "unknown":
+            raise DeliveryUnknown("No receipt.")
+        if self.scene == "partial":
+            email = replace(email, text="The mail service lost the original text.")
+        return await self.post.reply(email, label)
+
+
+class RehearsalClock:
+    def __init__(self, pace: float) -> None:
+        self.offset = timedelta()
+        self.pace = pace
+
+    def now(self) -> datetime:
+        return datetime.now(UTC) + self.offset
+
+    async def sleep(self, seconds: float) -> None:
+        self.offset += timedelta(seconds=seconds)
+        await asyncio.sleep(self.pace * 0.08)
+
+
+def scripted_app(scene: str, pace: float = 1) -> FastAPI:
+    app = service_app(
+        Settings(world="demo", database=":memory:"), fleet=ScriptedGhosts(pace, scene), model=ScriptedModel()
+    )
+    open_house = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def rehearsal(app: FastAPI) -> AsyncGenerator[None]:
+        async with open_house(app):
+            driver = cast(Driver, app.state.driver)
+            commit = driver.commit
+            commit.post = ScriptedPost(commit.post, scene, pace)
+            clock = RehearsalClock(pace)
+            commit.clock = commit.verify.clock = clock
+            commit.sleep = commit.verify.sleep = clock.sleep
+            if scene == "unreadable":
+                deadlines: dict[str, datetime] = {}
+
+                def offline(run_id: str) -> FileReader:
+                    deadline = deadlines.setdefault(run_id, clock.now() + timedelta(minutes=9))
+                    if clock.now() < deadline:
+                        raise ConnectionError
+                    return commit.files_of(run_id)
+
+                commit.verify.files_of = offline
+            yield
+
+    app.router.lifespan_context = rehearsal
+    return app
+
+
+async def serve(*, real: bool, scene: str) -> None:
     async with AsyncExitStack() as stack:
         if real:
+            settings = Settings(world="demo", database=":memory:")
             root = stack.enter_context(TemporaryDirectory(prefix="ytc-page-"))
             ghosts = await stack.enter_async_context(local_ghosts(Path(root), sandbox))
             app = service_app(ghosts.settings(settings))
         else:
-            app = service_app(settings, fleet=ScriptedGhosts(), model=ScriptedModel())
+            app = scripted_app(scene)
         config = uvicorn.Config(app, host="127.0.0.1", port=8000, server_header=False, access_log=False)
         await uvicorn.Server(config).serve()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--real", action="store_true", help="Use local Ollama and three sandboxed ghost processes.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--real", action="store_true", help="Use local Ollama and three sandboxed ghost processes.")
+    mode.add_argument(
+        "--scene",
+        choices=("tombstone", "all-closed", "refused", "partial", "unknown", "unreadable"),
+        default="",
+        help="Choose Yet to Come for dinner for 7 of 7 (partial gives 5 of 7). Add a letter to see the believer.",
+    )
+    args = parser.parse_args()
     with suppress(KeyboardInterrupt):
-        asyncio.run(serve(real=parser.parse_args().real))
+        asyncio.run(serve(real=args.real, scene=args.scene))

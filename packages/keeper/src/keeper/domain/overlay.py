@@ -13,7 +13,7 @@ from keeper.domain.effects import (
     UploadFile,
     reply_subject,
 )
-from keeper.domain.text import readable_text, shares_words
+from keeper.domain.text import copies_letter, readable_text
 from keeper.domain.world import Attachment, CalendarEvent, Message, Origin, StoredFile, World, path_key
 
 
@@ -23,6 +23,7 @@ def effect_texts(effect: Effect) -> Iterator[str]:
         yield effect.text
         for file in effect.files:
             yield file.filename
+            yield file.content_type
             if (text := readable_text(file.content)) is not None:
                 yield text
     elif isinstance(effect, CreateFolder):
@@ -64,12 +65,21 @@ def is_dream_only(effect: Effect, world: World) -> bool:
         return True
     if isinstance(effect, (SendEmail, ReplyEmail)) and any(_recipient_from_dream(a, world, dreams) for a in effect.to):
         return True
-    return any(
-        shares_words(source, output)
-        for output in effect_texts(effect)
-        for message in dreams
-        for source in (message.subject, message.text)
-    )
+    # A binary file or an encoding marker can hide a UTF-8 copy from the decoded text check below.
+    contents: tuple[bytes, ...] = ()
+    if isinstance(effect, UploadFile):
+        contents = (effect.content,)
+    elif isinstance(effect, (SendEmail, ReplyEmail)):
+        contents = tuple(file.content for file in effect.files)
+    for data in contents:
+        raw = data.decode(errors="replace")
+        if raw != readable_text(data) and any(copies_letter(m.text, raw, whole_only=True) for m in dreams):
+            return True
+    for output in effect_texts(effect):
+        for message in dreams:
+            if copies_letter(message.subject, output) or copies_letter(message.text, output):
+                return True
+    return False
 
 
 def dream_only(world: World, journal: Journal) -> frozenset[str]:

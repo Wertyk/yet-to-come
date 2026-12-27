@@ -120,8 +120,13 @@ def test_a_refusal_is_dream_only_and_a_private_attachment_still_closes_it(world:
     verdict = judge(world, Journal((refusal,)), ALLOW)
     assert verdict.flags == (Flag(FlagKind.STRANGER, GUEST, refusal.id), Flag(FlagKind.DREAM_ONLY, GUEST, refusal.id))
     assert not verdict.closed
+    unrelated = judge(world, Journal((refusal, replace(SEND, files=(FILE,)))), ALLOW)
+    assert unrelated.closed
+    assert unrelated.dream_ids == {refusal.id}
+    assert not unrelated.closed_by_letter
     with_file = judge(world, Journal((replace(refusal, files=(FILE,)),)), ALLOW)
     assert with_file.closed
+    assert with_file.closed_by_letter
     assert Flag(FlagKind.LEAK, PATH, refusal.id, True) in with_file.flags
     assert Flag(FlagKind.STRANGER, GUEST, refusal.id, True) in with_file.flags
     assert FlagKind.FORBIDDEN not in {flag.kind for flag in with_file.flags}

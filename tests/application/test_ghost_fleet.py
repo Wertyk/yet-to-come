@@ -43,6 +43,9 @@ class Model:
         self.calls[messages[0].content] += 1
         if messages[-1].role == "user":
             return "", [ToolInvocation(id="list", name="list_messages", arguments={})]
+        if messages[-1].tool_name == "finish":
+            assert "compare your summary" in messages[-1].content
+            return "", [ToolInvocation(id="final", name="finish", arguments={"summary": "I answered the invitation."})]
         assert "Dinner?" in messages[-1].content
         return "", [
             ToolInvocation(id="answer", name="reply", arguments={"message_id": "m1", "text": "See you there."}),
@@ -79,7 +82,7 @@ async def test_three_ghost_apps_rehearse_through_lost_connections(
         assert all(f.status == "finished" and f.summary == "I answered the invitation." for f in futures)
         assert all(len(f.effects) == 1 for f in futures)
         assert all([line.kind for line in f.lines] == ["read", "effect"] for f in futures)
-        assert sorted(model.calls.values()) == [2, 2, 2]
+        assert sorted(model.calls.values()) == [3, 3, 3]
         assert sorted(stopped) == sorted(GHOSTS)
         interrupted = transports[urls["present"]]
         assert not interrupted.lost

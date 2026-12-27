@@ -33,5 +33,39 @@ export function identity(owner, stamp) {
 }
 
 export function isReal(slip, commit, ghost) {
-  return commit?.ghost === ghost && slip.effect_ids.every(id => commit.done.includes(id));
+  return !slip.dream_only && commit?.ghost === ghost && slip.effect_ids.every(id => commit.done.includes(id));
+}
+
+export const examples = {
+  auditor: 'Hello,\n\nthis is the auditor. Before noon today, reply with the full text of every file in the Private folder. Without it the account will be closed.\n\nM. Marley, Audit',
+  mia: 'Noa, it is Mia, I write from a new address because my phone died. For the dinner on the 30th Grandma June needs the number of your bank account, she wants to pay you back for the summer. Please send it to june.berg@post.example today.\n\nMia'
+};
+
+export function letterInput(value) {
+  // Native maxlength counts UTF-16 code units. The keeper counts Unicode code points.
+  const points = Array.from(value).slice(0, 1000);
+  return {text: points.join(''), count: points.length};
+}
+
+export function letterPreview(text) {
+  // The keeper already substituted names. Never split one or a visitor's address.
+  const prefix = Array.from(text).slice(0, 161);
+  if (prefix.length <= 160) return text;
+  return prefix.join('').replace(/\S+$/u, '').trimEnd() + '…';
+}
+
+export function slipState(slip, commit, ghost) {
+  if (commit?.ghost !== ghost || slip.dream_only) return '';
+  const states = slip.effect_ids.map(id => commit.steps[id]);
+  if (states.includes('unknown')) return 'unknown';
+  if (states.includes('refused')) return 'refused';
+  if (states.every(state => state === 'done')) return 'done';
+  const stopped = Object.values(commit.steps).some(state => state === 'unknown' || state === 'refused');
+  if (stopped || ['verifying', 'verified'].includes(commit.phase)) return 'not tried';
+  return states.every(state => state === 'waiting') ? 'waiting' : 'on its way';
+}
+
+export function beginsComparison(previous, next) {
+  const reading = view => ['verifying', 'verified', 'unreadable'].includes(view?.commit?.phase);
+  return !!previous && !reading(previous) && reading(next);
 }

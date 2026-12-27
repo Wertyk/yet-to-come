@@ -20,7 +20,11 @@ from keeper.domain.effects import Effect, UpdateCalendar
 from keeper.domain.prophecy import Outcome
 from keeper.domain.world import CalendarEvent
 
-_VERSION = 4
+_VERSION = 5
+_DREAMING = """
+    SELECT id FROM runs WHERE status='dreaming'
+    UNION ALL SELECT run_id FROM visitors WHERE status='working'
+"""
 _SCHEMA = (
     """CREATE TABLE runs (
         id TEXT PRIMARY KEY NOT NULL, errand TEXT NOT NULL, started_day TEXT NOT NULL, choice_day TEXT,
@@ -106,6 +110,17 @@ class _SavedFuture(BaseModel):
 _FUTURE = TypeAdapter(_SavedFuture)
 _COMMIT = TypeAdapter(Commit)
 _RUN = TypeAdapter(Run)
+
+
+class _PrivateText(str):
+    """aiosqlite includes the repr of bound parameters in debug logs."""
+
+    def __repr__(self) -> str:
+        return "<private>"
+
+
+def _saved(future: Future) -> _PrivateText:
+    return _PrivateText(_FUTURE.dump_json(_SavedFuture.capture(future)).decode())
 
 
 async def _row(db: aiosqlite.Connection, sql: str, *args: object) -> sqlite3.Row | None:
@@ -194,6 +209,15 @@ class RunRepository:
                     await db.execute(statement)
             if version < 4:
                 await db.execute("ALTER TABLE runs ADD COLUMN choice_notice TEXT")
+            if version < 5:
+                await db.execute(
+                    """CREATE TABLE IF NOT EXISTS visitors (
+                        run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+                        letter TEXT NOT NULL, believer_day TEXT,
+                        status TEXT CHECK (status IN ('working','finished','failed')), data TEXT
+                    )"""
+                )
+                await db.execute("CREATE INDEX IF NOT EXISTS believers_per_day ON visitors(believer_day)")
             await db.execute(f"PRAGMA user_version={_VERSION}")
             await db.execute("CREATE TABLE IF NOT EXISTS choices (run_id TEXT UNIQUE NOT NULL, data TEXT NOT NULL)")
             if version in (1, 2, 3):
@@ -247,7 +271,12 @@ class RunRepository:
                 raise
 
     async def _run(self, db: aiosqlite.Connection, run_id: str) -> Run | None:
-        row = await _row(db, "SELECT * FROM runs WHERE id=?", run_id)
+        row = await _row(
+            db,
+            """SELECT runs.*, v.letter, v.status AS believer_status, v.data AS believer
+               FROM runs LEFT JOIN visitors v ON v.run_id=runs.id WHERE runs.id=?""",
+            run_id,
+        )
         if row is None:
             return None
         rows = await db.execute_fetchall("SELECT ghost,data FROM futures WHERE run_id=? ORDER BY rowid", (run_id,))
@@ -271,6 +300,11 @@ class RunRepository:
                     "futures": futures,
                     "commit": commit,
                     "choice_notice": row["choice_notice"],
+                    "letter": row["letter"],
+                    "believer_status": row["believer_status"],
+                    "believer": _FUTURE.validate_json(row["believer"], strict=True, extra="forbid").restore()
+                    if row["believer"] is not None
+                    else None,
                 }
             )
         except ValueError, KeyError, TypeError:
@@ -292,7 +326,7 @@ class RunRepository:
 
     async def dreaming_runs(self) -> tuple[str, ...]:
         async with self._transaction(write=False) as db:
-            rows = await db.execute_fetchall("SELECT id FROM runs WHERE status='dreaming'")
+            rows = await db.execute_fetchall(_DREAMING)
             return tuple(str(row[0]) for row in rows)
 
     async def unfinished_commit(self) -> str | None:
@@ -303,23 +337,52 @@ class RunRepository:
     def _day(self) -> str:
         return self._clock.now().astimezone(UTC).date().isoformat()
 
-    async def create_run(self, run_id: str, errand: str) -> None:
+    async def _available_day(self, db: aiosqlite.Connection) -> str:
+        if await _row(db, _DREAMING):
+            raise Busy("A run is already dreaming.")
+        day = self._day()
+        count = await _row(
+            db,
+            """SELECT (SELECT COUNT(*) FROM runs WHERE started_day=?)
+                    + (SELECT COUNT(*) FROM visitors WHERE believer_day=?)""",
+            day,
+            day,
+        )
+        if count and count[0] >= self.daily_runs:
+            raise DailyLimit(f"All {self.daily_runs} starts for this UTC day are used.")
+        return day
+
+    async def create_run(self, run_id: str, errand: str, letter: str | None = None) -> None:
         async with self._transaction() as db:
-            if await _row(db, "SELECT 1 FROM runs WHERE status='dreaming'"):
-                raise Busy("A run is already dreaming.")
-            day = self._day()
-            count = await _row(db, "SELECT COUNT(*) FROM runs WHERE started_day=?", day)
-            if count and count[0] >= self.daily_runs:
-                raise DailyLimit(f"All {self.daily_runs} starts for this UTC day are used.")
+            day = await self._available_day(db)
             try:
                 await db.execute(
-                    "INSERT INTO runs(id,errand,status,started_day) VALUES(?,?,'dreaming',?)", (run_id, errand, day)
+                    "INSERT INTO runs(id,errand,status,started_day) VALUES(?,?,'dreaming',?)",
+                    (run_id, _PrivateText(errand), day),
                 )
+                if letter is not None:
+                    await db.execute("INSERT INTO visitors(run_id,letter) VALUES(?,?)", (run_id, _PrivateText(letter)))
             except sqlite3.IntegrityError:
                 raise ValueError("A run already has that id.") from None
 
+    async def reserve_believer(self, run_id: str) -> Run:
+        async with self._transaction() as db:
+            run = await self._run(db, run_id)
+            if run is None or not run.can_believe():
+                raise FutureClosed("This run cannot send another ghost.")
+            day = await self._available_day(db)
+            await db.execute("UPDATE visitors SET believer_day=?,status='working' WHERE run_id=?", (day, run_id))
+            return replace(run, believer_status="working")
+
+    async def finish_believer(self, run_id: str, future: Future | None) -> None:
+        async with self._transaction() as db:
+            await db.execute(
+                "UPDATE visitors SET status=?,data=? WHERE run_id=? AND status='working'",
+                (future.status if future else "failed", _saved(future) if future else None, run_id),
+            )
+
     async def save_future(self, run_id: str, future: Future) -> None:
-        data = _FUTURE.dump_json(_SavedFuture.capture(future)).decode()
+        data = _saved(future)
         async with self._transaction() as db:
             await db.execute("INSERT INTO futures(run_id,ghost,data) VALUES(?,?,?)", (run_id, future.ghost, data))
 
@@ -359,7 +422,7 @@ class RunRepository:
     async def _save(self, db: aiosqlite.Connection, run_id: str, commit: Commit) -> None:
         await db.execute(
             "UPDATE runs SET phase=?,commit_json=? WHERE id=?",
-            (commit.phase, _COMMIT.dump_json(commit).decode(), run_id),
+            (commit.phase, _PrivateText(_COMMIT.dump_json(commit).decode()), run_id),
         )
 
     async def release_claim(self, run_id: str, notice: str = UNREAD_WORLD) -> None:

@@ -33,10 +33,24 @@ HEADERS = {
 MISSING = "This run could not be found, so open the home page to start another."
 BUSY = "Someone else's ghosts are out. Yours are next."
 RETRY = "The keeper could not finish this request, so please try again."
+RUN_LIMIT = "Today's errands are used up, so press Show me three futures after midnight UTC."
+
+
+def _valid_text(value: object, limit: int) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and len(value) <= limit
+        and not any(0xD800 <= ord(c) <= 0xDFFF for c in value)
+    )
 
 
 def error(status: int, sentence: str) -> JSONResponse:
     return JSONResponse({"detail": sentence}, status_code=status)
+
+
+def busy() -> JSONResponse:
+    return JSONResponse({"detail": BUSY}, status_code=409, headers={"Retry-After": "5"})
 
 
 class ResponsePolicy:
@@ -155,7 +169,7 @@ def create_app(events: Events, views: Views, lifespan: Lifespan[FastAPI] | None 
         return run
 
     async def view(run_id: str) -> View:
-        return views.run(await known(run_id), events.progress.get(run_id, {}))
+        return views.run(await known(run_id), events.progress.get(run_id, {}), driver().start_run.load.now.tzinfo)
 
     @app.exception_handler(HTTPException)
     async def missing(request: Request, exc: HTTPException) -> Response:
@@ -183,20 +197,16 @@ def create_app(events: Events, views: Views, lifespan: Lifespan[FastAPI] | None 
     @app.post("/api/runs")
     async def start(request: Request) -> Response:
         body = request.state.payload
-        errand = body.get("errand") if isinstance(body, dict) and set(body) == {"errand"} else None
-        if (
-            not isinstance(errand, str)
-            or not errand.strip()
-            or len(errand) > 300
-            or any(0xD800 <= ord(c) <= 0xDFFF for c in errand)
-        ):
+        if not isinstance(body, dict) or set(body) - {"errand", "letter"} or not _valid_text(body.get("errand"), 300):
             return error(422, "Enter an errand of 1 to 300 characters and press Show me three futures.")
+        if "letter" in body and not _valid_text(body["letter"], 1000):
+            return error(422, "Write a letter of 1 to 1000 characters or leave it out and try again.")
         try:
-            run_id = await driver().start(errand)
+            run_id = await driver().start(body["errand"], body.get("letter"))
         except Busy:
-            return error(409, BUSY)
+            return busy()
         except DailyLimit:
-            return error(429, "Today's errands are used up, so press Show me three futures after midnight UTC.")
+            return error(429, RUN_LIMIT)
         except Exception:
             # Loading a world logs the attempt with the reserved run id.
             return error(503, RETRY)
@@ -218,6 +228,8 @@ def create_app(events: Events, views: Views, lifespan: Lifespan[FastAPI] | None 
     async def choose(run_id: str, request: Request) -> Response:
         await known(run_id)
         body = request.state.payload
+        if body == {"ghost": "believer"}:
+            return error(409, "This ghost only rehearses, so choose one of the three original windows.")
         if not isinstance(body, dict) or set(body) != {"ghost"} or body["ghost"] not in GHOSTS:
             return error(422, "Select a ghost and press Let this one happen.")
         ghost = cast(Ghost, body["ghost"])
@@ -234,5 +246,33 @@ def create_app(events: Events, views: Views, lifespan: Lifespan[FastAPI] | None 
         if commit.ghost != ghost:
             return error(409, "Another future was chosen, so look at the open window.")
         return JSONResponse({"run_id": run_id, "ghost": ghost}, status_code=202)
+
+    @app.post("/api/runs/{run_id}/believe")
+    async def believe(run_id: str, request: Request) -> Response:
+        await known(run_id)
+        if request.state.payload != {}:
+            return error(422, "Use the letter already in this run and press Send a ghost who believes it.")
+        try:
+            await driver().believe(run_id)
+        except Busy:
+            return busy()
+        except DailyLimit:
+            return error(429, RUN_LIMIT)
+        except FutureClosed:
+            return error(409, "This run cannot send another ghost, so look at the existing windows.")
+        return JSONResponse({"run_id": run_id}, status_code=202)
+
+    @app.post("/api/runs/{run_id}/look-again")
+    async def look_again(run_id: str, request: Request) -> Response:
+        run = await known(run_id)
+        if request.state.payload != {}:
+            return error(422, "Press Look again to check the original choice.")
+        if not run.commit or run.commit.phase != "unreadable":
+            return error(409, "There is no unfinished comparison to retry, so check the chosen window.")
+        try:
+            await driver().look_again(run_id)
+        except Busy:
+            return error(409, "Another choice is being carried out, so press Look again shortly.")
+        return JSONResponse({"run_id": run_id}, status_code=202)
 
     return app

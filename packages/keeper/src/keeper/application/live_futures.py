@@ -5,6 +5,8 @@ from pydantic import TypeAdapter, ValidationError
 from ytc_contract.calls import Run as RunCommand
 from ytc_contract.calls import selected_calls
 from ytc_contract.messages import (
+    MODEL_TURNS,
+    REHEARSAL_PREFIX,
     Brief,
     Failed,
     Finished,
@@ -13,10 +15,12 @@ from ytc_contract.messages import (
     KeeperReply,
     ModelAnswer,
     ModelCall,
+    clip_text,
 )
 
 from keeper.application.answer_ghost import AnswerGhost
 from keeper.application.errors import ModelUnavailable, warn_attempt
+from keeper.application.personas import BELIEVER
 from keeper.application.ports import (
     DreamRecorder,
     Event,
@@ -35,6 +39,7 @@ from keeper.domain.prophecy import executable, predictions
 
 _GHOSTS: tuple[Ghost, ...] = ("past", "present", "future")
 _REQUEST = TypeAdapter(GhostRequest)
+OUT_OF_TURNS = f"The ghost used all {MODEL_TURNS} model answers."
 
 
 async def _within_lifetime(
@@ -96,17 +101,30 @@ class LiveFutures:
             await self.events.publish(run.id, Event("run.finished"))
         return futures
 
+    async def rehearse(self, run: StartedRun, owner_name: str) -> Future:
+        return await self._one(run, "present", BELIEVER, (), owner_name, rehearsal=True)
+
     async def _model_answer(self, run_id: str, ghost: Ghost, call: ModelCall) -> ModelAnswer:
         await self.events.publish(run_id, Event("ghost.thinking", ghost))
         text, calls = await self.model.chat(call.messages, call.tools)
         return ModelAnswer(seq=call.seq, text=text, tool_calls=calls)
 
     async def _one(
-        self, run: StartedRun, ghost: Ghost, persona: str, choices: tuple[Choice, ...], owner_name: str | None
+        self,
+        run: StartedRun,
+        ghost: Ghost,
+        persona: str,
+        choices: tuple[Choice, ...],
+        owner_name: str | None,
+        *,
+        rehearsal: bool = False,
     ) -> Future:
         journal = Journal()
         lines: list[Line] = []
         world = run.world
+        # A second POST with Present's original id would resume its old outbox.
+        life_id = run.id + "believer" if rehearsal else run.id
+        errand = REHEARSAL_PREFIX + run.errand if rehearsal else run.errand
 
         async def record(line: Line, effect_id: str | None = None) -> None:
             lines.append(line)
@@ -117,10 +135,10 @@ class LiveFutures:
         async def converse() -> tuple[FutureStatus, str]:
             nonlocal journal
             brief = Brief(
-                run_id=run.id,
+                run_id=life_id,
                 ghost=ghost,
                 persona=persona,
-                errand=run.errand,
+                errand=errand,
                 owner=owner_name or world.owner,
                 now=world.now,
                 zone=getattr(world.now.tzinfo, "key", None),
@@ -132,7 +150,7 @@ class LiveFutures:
             while True:
                 # A peer that always has a packet ready must still yield to cancellation and the other lives.
                 await asyncio.sleep(0)
-                packet = await self.fleet.next(ghost, run.id, after)
+                packet = await self.fleet.next(ghost, life_id, after)
                 if packet is None:
                     continue
                 request = _REQUEST.validate_python(packet)
@@ -144,8 +162,8 @@ class LiveFutures:
                     return "failed", request.reason
                 reply: KeeperReply
                 if isinstance(request, ModelCall):
-                    if answers == 14:
-                        return "failed", "The ghost used all 14 model answers."
+                    if answers == MODEL_TURNS:
+                        return "failed", OUT_OF_TURNS
                     try:
                         reply = await self._model_answer(run.id, ghost, request)
                     except ModelUnavailable as error:
@@ -153,13 +171,13 @@ class LiveFutures:
                         reply = await self._model_answer(run.id, ghost, request)
                     answers += 1
                     if reply.tool_calls and reply.text.strip():
-                        await record(Line("thought", reply.text[:300]))
-                    await self.fleet.reply(ghost, run.id, reply)
-                    kept, _ = selected_calls(reply.tool_calls, last_turn=answers == 14)
+                        await record(Line("thought", clip_text(reply.text, 300)))
+                    await self.fleet.reply(ghost, life_id, reply)
+                    kept, _ = selected_calls(reply.tool_calls, last_turn=answers == MODEL_TURNS)
                     for call in kept:
                         if call.name == "run":
                             try:
-                                detail = RunCommand.model_validate(call.arguments).command[:2000]
+                                detail = clip_text(RunCommand.model_validate(call.arguments).command, 2000)
                             except ValidationError:
                                 continue
                             await record(Line("computer", "Sent a command to its own computer", detail))
@@ -168,7 +186,7 @@ class LiveFutures:
                         world,
                         journal,
                         request,
-                        run_id=run.id,
+                        run_id=life_id,
                         ghost=ghost,
                         errand=run.errand,
                         choices=choices,
@@ -178,7 +196,7 @@ class LiveFutures:
                         await record(Line("effect", text), effect.id)
                     else:
                         await record(Line("read" if reply.ok else "refused", text))
-                    await self.fleet.reply(ghost, run.id, reply)
+                    await self.fleet.reply(ghost, life_id, reply)
                 after = request.seq
 
         try:
@@ -193,7 +211,7 @@ class LiveFutures:
             warn_attempt(run.id, f"{ghost} life", error)
             status, summary = "failed", f"The life stopped with {type(error).__name__}."
 
-        effects = executable(world, journal)
+        effects = () if rehearsal else executable(world, journal)
         future = Future(
             ghost=ghost,
             status=status,
@@ -203,9 +221,11 @@ class LiveFutures:
             summary=summary,
             lines=tuple(lines),
             fingerprint=world.fingerprint(),
-            predictions=predictions(effects),
+            predictions=() if rehearsal else predictions(effects),
             seed_events=world.events,
         )
+        if rehearsal:
+            return future
         await self.repository.save_future(run.id, future)
         await self.events.publish(run.id, Event("ghost." + future.status, ghost, Line("thought", future.summary)))
         return future

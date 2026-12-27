@@ -10,6 +10,7 @@ from keeper.domain.text import readable_text
 from keeper.domain.world import CalendarEvent, Message, Origin, PrivateText, StoredFile, World, bare_address, path_key
 
 CALENDAR = "calendar.ics"
+VISITOR_SUBJECT = "A letter slipped under the door"
 
 
 def check_letter(letter: str | None) -> None:
@@ -102,7 +103,7 @@ class LoadWorld:
                 "visitor-letter",
                 "stranger@visitor.example",
                 (self.owner,),
-                "A letter slipped under the door",
+                VISITOR_SUBJECT,
                 letter,
                 self.now,
                 origin=Origin.DREAM,

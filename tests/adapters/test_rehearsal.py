@@ -16,6 +16,9 @@ from scripts import rehearse
 
 class Model:
     async def chat(self, messages: list[ChatMessage], tools: list[ToolSpec]) -> tuple[str, list[ToolInvocation]]:
+        if messages[-1].tool_name == "finish":
+            assert "compare your summary" in messages[-1].content
+            return "", [ToolInvocation(id="final", name="finish", arguments={"summary": "Dinner confirmed."})]
         if messages[-1].role == "user":
             return "", [
                 ToolInvocation(id="list", name="list_messages", arguments={}),

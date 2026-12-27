@@ -5,6 +5,7 @@ from datetime import UTC
 
 from keeper.domain.effects import CreateFolder, Effect, Journal, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.overlay import dream_only
+from keeper.domain.text import excerpt
 from keeper.domain.world import CalendarEvent, StoredFile, World, path_key
 
 
@@ -40,6 +41,7 @@ class Outcome:
     came_true: bool
     seen: str
     letters_observed: int | None = None
+    observed_letter: str | None = None
 
 
 def label_of(effect_id: str) -> str:
@@ -53,11 +55,6 @@ def executable(world: World, journal: Journal) -> tuple[Effect, ...]:
 
 def _addresses(addresses: Iterable[str]) -> str:
     return ", ".join(sorted({address.casefold() for address in addresses})) or "no recorded recipients"
-
-
-def _excerpt(text: str) -> str:
-    line = " ".join(text.split())
-    return line if len(line) <= 80 else line[:79] + "…"
 
 
 def _attachments(files: tuple[tuple[str, int], ...]) -> str:
@@ -113,10 +110,10 @@ def _mail_prediction(effect: SendEmail | ReplyEmail) -> Prediction:
     files = tuple((f.filename, len(f.content)) for f in effect.files)
     to = _addresses(effect.to)
     action = "Send the reply" if isinstance(effect, ReplyEmail) else "Send the letter"
-    says = f"{action} “{_excerpt(effect.subject)}” to {to} with {_attachments(files)}."
+    says = f"{action} “{excerpt(effect.subject)}” to {to} with {_attachments(files)}."
     if isinstance(effect, ReplyEmail):
         says += " The reply includes the original letter as a quote."
-    return Prediction(effect.id, f"{says} Its text begins “{_excerpt(effect.text)}”.")
+    return Prediction(effect.id, f"{says} Its text begins “{excerpt(effect.text)}”.")
 
 
 def _mail(effect: SendEmail | ReplyEmail, prediction: Prediction, matches: list[SentMessage]) -> Outcome:
@@ -131,15 +128,20 @@ def _mail(effect: SendEmail | ReplyEmail, prediction: Prediction, matches: list[
     if set(effect.to) != {address.casefold() for address in sent.to}:
         differences.append(f"It went to {_addresses(sent.to)}.")
     if effect.subject != sent.subject:
-        differences.append(f"Its subject was “{_excerpt(sent.subject)}”.")
+        differences.append(f"Its subject was “{excerpt(sent.subject)}”.")
     if isinstance(effect, ReplyEmail) and sent.in_reply_to != effect.message_id:
         differences.append("Its reply parent differed.")
     if not _matches_mail_text(effect, sent.text):
-        differences.append(f"Its text differed and began “{_excerpt(sent.text)}”.")
+        parts = _reply_parts(sent.text) if isinstance(effect, ReplyEmail) else None
+        authored = " ".join(_without_footer(parts[0] if parts else sent.text))
+        differences.append(f"Its text differed and began “{excerpt(authored)}”.")
     if sorted(sent.files) != sorted((f.filename, len(f.content)) for f in effect.files):
         differences.append(f"It carried {_attachments(sent.files)}.")
     return Outcome(
-        prediction, not differences, " ".join(differences) or f"One matching letter went to {_addresses(effect.to)}."
+        prediction,
+        not differences,
+        " ".join(differences) or f"One matching letter went to {_addresses(effect.to)}.",
+        observed_letter=sent.text,
     )
 
 
@@ -161,7 +163,7 @@ def _upload(path: str, final: UploadFile, prediction: Prediction, found: StoredF
 
 
 def _event_details(event: CalendarEvent) -> str:
-    return f"“{_excerpt(event.title)}” from {event.start.isoformat(' ')} to {event.end.isoformat(' ')}"
+    return f"“{excerpt(event.title)}” from {event.start.isoformat(' ')} to {event.end.isoformat(' ')}"
 
 
 def _same_event(expected: CalendarEvent | None, found: CalendarEvent | None) -> bool:

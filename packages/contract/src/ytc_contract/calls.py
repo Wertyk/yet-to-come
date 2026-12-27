@@ -2,7 +2,7 @@ from typing import Annotated
 
 from pydantic import AfterValidator, Field, ValidationError
 
-from ytc_contract.messages import ToolInvocation, WireModel
+from ytc_contract.messages import CALLS_PER_TURN, ToolInvocation, WireModel
 
 
 class Run(WireModel):
@@ -15,7 +15,7 @@ class Finish(WireModel):
 
 def selected_calls(calls: list[ToolInvocation], *, last_turn: bool) -> tuple[list[ToolInvocation], int]:
     selected = []
-    for call in calls[:7]:
+    for call in calls[:CALLS_PER_TURN]:
         if not last_turn or call.name == "finish":
             selected.append(call)
         if call.name == "finish":
@@ -24,4 +24,4 @@ def selected_calls(calls: list[ToolInvocation], *, last_turn: bool) -> tuple[lis
             except ValidationError:
                 continue
             break
-    return selected, max(0, len(calls) - 7)
+    return selected, max(0, len(calls) - CALLS_PER_TURN)

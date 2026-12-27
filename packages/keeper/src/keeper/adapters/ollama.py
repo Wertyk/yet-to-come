@@ -72,6 +72,7 @@ class LanguageModel:
         payload = {
             "model": self._model,
             "stream": False,
+            "think": False,
             "options": self._options,
             "messages": [_message(m) for m in messages],
             "tools": [{"type": "function", "function": tool.model_dump()} for tool in tools],

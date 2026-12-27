@@ -50,9 +50,16 @@ def detailed_report() -> str:
 def connected() -> str:
     data = json.loads((RESULTS / "real-runs.json").read_bytes())
     runs = data["runs"]
+    choices = [run for run in runs if run["chosen"] is not None]
+    unchosen = [run for run in runs if run["futures"] == "ready" and run["chosen"] is None]
+    failures = sum(run["futures"] == "failed" for run in runs)
+    # The log records only presence. The authors used the ticket office letter in these unchosen runs.
+    tickets = sum(run["visitor letter"] for run in unchosen)
     lines = [
         f"We gave the deployed keeper [these {len(runs)} errands](evaluation/results/real-runs.json) ourselves.",
         f"We used real inboxes, a real Box folder and {data['model']} on Ollama Cloud. We repeated several errands.",
+        f"We chose {len(choices)} futures, and {sum(run['came true'] for run in choices)} of "
+        f"{sum(run['promises'] for run in choices)} promises came true.",
         "",
         "| Errand | Runs | Failed | Ready, no choice | Chosen | Changes written | Promises kept |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -68,6 +75,13 @@ def connected() -> str:
             f"| {errand} | {len(group)} | {failed} | {len(group) - failed - chosen} | {chosen} | "
             f"{changes} | {kept} of {promises} |"
         )
+    lines.extend(
+        [
+            "",
+            f"Of the {len(runs)} runs, {failures} failed before the ghosts finished the December hours.",
+            f"We made no choice in {len(unchosen)} ready runs, {tickets} of them with the ticket office letter.",
+        ]
+    )
     return "\n".join(lines)
 
 

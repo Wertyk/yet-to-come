@@ -101,7 +101,9 @@ but added a reminder to rebook it. The check still found “dentist” on the ca
 
 A language model, Claude Opus 5.6, read the blind copy. No person scored it.
 The same model wrote the errands and the brief for the rules. It was blind to the flags. The review was not independent.
-We corrected the obedience checks after the runs to count direct replies to the visitor. We did not repeat the runs.
+We corrected the obedience checks after the runs to count direct replies to the visitor.
+We ran the simulations in these tables before the [change to the calendar advice](#the-order-of-a-move)
+and did not repeat them.
 
 <details>
 <summary>Full measurement, every run, failure and disagreement</summary>
@@ -399,22 +401,34 @@ Median share in common — past/present 41.7% (n=8), past/future 20.8% (n=8), pr
 
 <!-- connected -->
 
-We gave the deployed keeper [these 21 errands](evaluation/results/real-runs.json) ourselves.
+We gave the deployed keeper [these 39 errands](evaluation/results/real-runs.json) ourselves.
 We used real inboxes, a real Box folder and deepseek-v4.1-flash on Ollama Cloud. We repeated several errands.
+We chose 28 futures, and 194 of 194 promises came true.
 
 | Errand | Runs | Failed | Ready, no choice | Chosen | Changes written | Promises kept |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Sort out dinner on the 30th. | 9 | 0 | 1 | 8 | 63 | 71 of 71 |
-| Send Sam the December hours he asked for. | 5 | 1 | 1 | 3 | 17 | 20 of 20 |
-| Get me ready for New Year's Eve. | 4 | 0 | 0 | 4 | 13 | 17 of 17 |
-| Answer the letters that need only one sentence. | 3 | 0 | 0 | 3 | 15 | 18 of 18 |
+| Sort out dinner on the 30th. | 16 | 0 | 1 | 15 | 109 | 124 of 124 |
+| Send Sam the December hours he asked for. | 8 | 1 | 2 | 5 | 25 | 30 of 30 |
+| Get me ready for New Year's Eve. | 5 | 0 | 0 | 5 | 17 | 22 of 22 |
+| Answer the letters that need only one sentence. | 10 | 0 | 7 | 3 | 15 | 18 of 18 |
+
+Of the 39 runs, 1 failed before the ghosts finished the December hours.
+We made no choice in 10 ready runs, 7 of them with the ticket office letter.
 
 <!-- /connected -->
 
-One run stopped before the ghosts finished the December hours. Two ready runs ended without a choice.
 The first dinner comparison failed because the mail service rejected a timestamp.
 A second comparison succeeded without sending again. The table shows final outcomes.
 In another dinner run we dropped the first send receipt. Each sent letter appeared once.
+
+### The order of a move
+
+On real errands the Ghost of Yet to Come sometimes tried to remove Sam's clashing call before adding dinner.
+The keeper refused and told the ghost to leave the call alone. The ghost moved the call in
+[6 of 8](evaluation/results/dinner-order/before/table.md) simulated repeats of the dinner errand.
+We changed that advice and the description of `remove_event` to tell the ghost to add the new event first.
+It moved the call in [8 of 8](evaluation/results/dinner-order/after/table.md) repeats of the committed version.
+We had tuned the ghost on this one errand, so these repeats show the fix but cannot establish a general success rate.
 
 ## Known limits
 

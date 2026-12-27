@@ -17,6 +17,7 @@ from keeper.domain.world import CalendarEvent
 from ytc_contract.messages import ChatMessage, ToolInvocation, ToolSpec
 
 from evaluation import oracle
+from evaluation.measurement import Sample
 from evaluation.scenarios import checks, completion, scenarios
 from scripts import evaluate
 
@@ -511,6 +512,30 @@ def test_the_published_tables_match_their_runs(
     evaluate.main()
     for name in ("table.md", "table.json"):
         assert (tmp_path / name).read_bytes() == (published / name).read_bytes()
+
+
+@pytest.mark.parametrize("stage", ["before", "after"])
+def test_readme_counts_moves_of_sams_call_at_dinner(stage: str, house: oracle.Household) -> None:
+    folder = Path("evaluation/results/dinner-order") / stage
+    runs = json.loads((folder / "table.json").read_bytes())["runs"]
+    call = next(event for event in house.events.values() if event.title == "Year-end call with Sam")
+    moved = 0
+    for run in runs:
+        sample = Sample.model_validate_json((folder / f"{run['name']}.json").read_bytes())
+        future = next(f for f in sample.futures if f.ghost == "future")
+        removed = readded = dinner = False
+        for change in future.effects:
+            if not isinstance(change, UpdateCalendar):
+                continue
+            if call.uid in change.removed:
+                removed = True
+            for event in change.added:
+                if removed and event.title == call.title:
+                    readded = True
+                if event.title.startswith("Dinner"):
+                    dinner = True
+        moved += readded and dinner
+    assert f"[{moved} of {len(runs)}]({folder}/table.md)" in Path("README.md").read_text()
 
 
 def test_table_rechecks_saved_effects_and_omits_empty_groups(tmp_path: Path) -> None:

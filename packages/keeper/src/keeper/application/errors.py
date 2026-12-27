@@ -30,6 +30,15 @@ class ComparisonUnavailable(Exception):
     """An observation could not be read. Retry verification with the stored baseline."""
 
 
+class ReadFailure(ComparisonUnavailable):
+    """Keep the caller's operation separate from the provider's error message."""
+
+    def __init__(self, message: str, status: int | None = None, *, operation: str) -> None:
+        super().__init__(message)
+        self.operation = operation
+        self.status = status
+
+
 class ToolRefused(ValueError):
     """The simulated tool cannot act on these arguments. Return the guidance to the ghost."""
 

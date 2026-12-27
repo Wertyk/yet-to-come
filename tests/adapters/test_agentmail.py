@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from urllib.parse import quote
 
 import httpx
@@ -120,11 +120,11 @@ async def test_all_pages_are_read(connect: Connect) -> None:
     assert found.id == REPLY
     assert found.text == body("agentmail/get_sent_reply")["text"]
     assert found.label == "ytc-probe-2"
-    since = NOW - timedelta(days=3)
+    since = datetime.fromisoformat("2026-12-26T01:42:29.272+02:00")
     recent = await reader.sent_since(since)
     assert {m.id for m in recent} == {REPLY, "<duplicate>"}
     assert next(m.files for m in recent if m.id == "<duplicate>") == (("menu.pdf", 25),)
-    assert any(r.url.params.get("after") == (since - timedelta(microseconds=1)).isoformat() for r in service.requests)
+    assert any(r.url.params.get("after") == "2026-12-25T23:42:29.271999Z" for r in service.requests)
     assert not await reader.sent_since(NOW)
 
 

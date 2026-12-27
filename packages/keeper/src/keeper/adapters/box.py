@@ -97,7 +97,9 @@ class _Tree:
                 params={"fields": "id,type,name,sha1,size", "limit": "1000", "offset": str(offset)},
             )
             if page.offset != offset or (not page.entries and offset < page.total_count):
-                raise ReadFailure("Could not list a Box folder. The page did not advance.")
+                raise ReadFailure(
+                    "Could not list a Box folder. The page did not advance.", operation="list a Box folder"
+                )
             yield page
             offset += page.limit
             if offset >= page.total_count:
@@ -114,7 +116,7 @@ class _Tree:
                 async for page in self._pages(parent):
                     count += len(page.entries)
                     if count > 2000 or page.total_count > 2000:
-                        raise ReadFailure("Cannot list more than 2000 Box entries.")
+                        raise ReadFailure("Cannot list more than 2000 Box entries.", operation="list a Box folder")
                     entries.extend(page.entries)
             return entries
 
@@ -125,7 +127,10 @@ class _Tree:
                     for item in page.entries:
                         count += 1
                         if count > 2000:
-                            raise ReadFailure("Cannot search more than 2000 Box entries for the configured root.")
+                            raise ReadFailure(
+                                "Cannot search more than 2000 Box entries for the configured root.",
+                                operation="find the Box root",
+                            )
                         if item.type == "folder" and path_key(item.name) == path_key(name):
                             return item
             return None
@@ -163,7 +168,9 @@ class _Tree:
                                 file = item.file(self._relative(_join(parent.path, item.name)))
                                 index.files[path_key(file.path)] = file
                         except ValueError:
-                            raise ReadFailure("Could not list a Box folder. Invalid item metadata.") from None
+                            raise ReadFailure(
+                                "Could not list a Box folder. Invalid item metadata.", operation="list a Box folder"
+                            ) from None
             level = following
         return index
 
@@ -198,7 +205,7 @@ class FileReader(_Tree):
         for attempt in range(2):
             file = self._index.files.get(key)
             if file is None:
-                raise ReadFailure("Could not read a file. It is missing from the Box listing.")
+                raise ReadFailure("Could not read a file. It is missing from the Box listing.", operation="read a file")
             try:
                 content = await self._gateway.download(
                     "read a file", f"/2.0/files/{quote(file.id, safe='')}/content", FILE_BYTES
@@ -209,7 +216,9 @@ class FileReader(_Tree):
                 await self._refresh()
             else:
                 if sha1(content, usedforsecurity=False).hexdigest() != file.sha1.casefold():
-                    raise ReadFailure("Could not read a file. Its SHA-1 differs from the Box listing.")
+                    raise ReadFailure(
+                        "Could not read a file. Its SHA-1 differs from the Box listing.", operation="read a file"
+                    )
                 return content
         raise AssertionError("Unreachable file read")
 

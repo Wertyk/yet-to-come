@@ -111,7 +111,7 @@ def _text(letter: _Letter, *, full: bool) -> str:
             parser.feed(letter.html or "")
             parser.close()
         except ValueError, AssertionError:
-            raise ReadFailure("Could not read the HTML of a letter.") from None
+            raise ReadFailure("Could not read the HTML of a letter.", operation="read a letter") from None
         text = "".join(parser.parts).strip()
         if not full:
             text = re.sub(r"(?:^|\n)Sent via AgentMail\s*\Z", "", text).rstrip()
@@ -203,7 +203,9 @@ class MailboxReader:
             if first_page or not page.next_page_token:
                 return
             if page.next_page_token in tokens:
-                raise ReadFailure("Could not list letters. The service repeated a page token.")
+                raise ReadFailure(
+                    "Could not list letters. The service repeated a page token.", operation="list letters"
+                )
             tokens.add(page.next_page_token)
             params["page_token"] = page.next_page_token
 
@@ -215,7 +217,7 @@ class MailboxReader:
                         "read a letter", f"{self._base}/{quote(mid, safe='')}", _Letter.model_validate_json
                     )
                 if letter.message_id != mid:
-                    raise ReadFailure("Could not read the requested letter. Its id changed.")
+                    raise ReadFailure("Could not read the requested letter. Its id changed.", operation="read a letter")
                 if sent:
                     self._letters[mid] = letter
                     if len(self._letters) > 200:
@@ -249,7 +251,7 @@ class MailboxReader:
                 self._part_bytes -= len(self._parts.pop(key))
         self._oversize = {key for key in self._oversize if key[0] in ids}
         if story is not None and story.keys() - ids.keys():
-            raise ReadFailure("Could not load the story. A seed letter is missing.")
+            raise ReadFailure("Could not load the story. A seed letter is missing.", operation="list letters")
         letters = await asyncio.gather(*(self._message(mid) for mid in ids))
         self._world = dict(zip(ids, letters, strict=True))
         return tuple(sorted((m for m in letters if m is not None), key=lambda m: m.received_at.astimezone(UTC)))
@@ -277,7 +279,9 @@ class MailboxReader:
                 digest = "oversize-" + sha1(identity, usedforsecurity=False).hexdigest()
             else:
                 if len(content) != item.size:
-                    raise ReadFailure("Could not read an attachment. The listed size differs.")
+                    raise ReadFailure(
+                        "Could not read an attachment. The listed size differs.", operation="read an attachment"
+                    )
                 content = self._book.attachment(content)
                 size = len(content)
                 digest = sha1(content, usedforsecurity=False).hexdigest()
@@ -305,7 +309,7 @@ class MailboxReader:
         key = (message_id, attachment_id)
         async with self._locks.setdefault(key, asyncio.Lock()):
             if key in self._oversize:
-                raise ContentTooLarge("Cannot read an attachment over 256 KiB.")
+                raise ContentTooLarge("Cannot read an attachment over 256 KiB.", operation="read an attachment")
             if key in self._parts:
                 self._parts.move_to_end(key)
                 return self._parts[key]
@@ -314,7 +318,7 @@ class MailboxReader:
                 meta = await self._gateway.read_json("locate an attachment", path, _Download.model_validate_json)
                 try:
                     if meta.size > FILE_BYTES:
-                        raise ContentTooLarge("Cannot read an attachment over 256 KiB.")
+                        raise ContentTooLarge("Cannot read an attachment over 256 KiB.", operation="read an attachment")
                     content = await self._gateway.download(
                         "read an attachment", meta.download_url, FILE_BYTES, host="agentmail.to"
                     )
@@ -368,7 +372,10 @@ class MailboxReader:
     ) -> tuple[SentMessage, ...]:
         sent = []
         # The provider's after filter is exclusive. Include the boundary and compare its exact timestamp locally.
-        params = {} if moment is None else {"after": (moment - timedelta(microseconds=1)).isoformat()}
+        params = {}
+        if moment is not None:
+            after = moment.astimezone(UTC) - timedelta(microseconds=1)
+            params["after"] = after.isoformat().replace("+00:00", "Z")
         async for header in self._headers(labels="sent", ascending="true", include_spam="true", **params):
             if header.message_id in exclude or (moment is not None and header.timestamp < moment):
                 continue

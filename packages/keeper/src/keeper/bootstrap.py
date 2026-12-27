@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import secrets
 import subprocess
 from collections.abc import AsyncGenerator, Callable, Mapping
@@ -47,7 +48,11 @@ class SilentSink:
 
 @asynccontextmanager
 async def keeper(
-    settings: Settings, *, events: ports.EventSink | None = None, model: ports.LanguageModel | None = None
+    settings: Settings,
+    *,
+    events: ports.EventSink | None = None,
+    model: ports.LanguageModel | None = None,
+    recover: bool = True,
 ) -> AsyncGenerator[Driver]:
     async with AsyncExitStack() as stack:
 
@@ -168,7 +173,17 @@ async def keeper(
             allowed,
         )
         yield await stack.enter_async_context(
-            Driver(start, live, commit, repository, repository, owner, history, learn=settings.learn_from_choices)
+            Driver(
+                start,
+                live,
+                commit,
+                repository,
+                repository,
+                owner,
+                history,
+                learn=settings.learn_from_choices,
+                recover=recover,
+            )
         )
 
 
@@ -248,6 +263,7 @@ def service_app(settings: Settings) -> FastAPI:
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.WARNING)
     settings_path = STATE / "settings.json"
     settings = connected_settings(settings_path) if settings_path.is_file() else Settings()
     uvicorn.run(service_app(settings), host="0.0.0.0", port=8080, workers=1)  # noqa: S104

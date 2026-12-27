@@ -23,11 +23,11 @@ if [[ ! -x $uv || $("$uv" --version) != "uv 0.14.0"* ]]; then
 else echo "Skip uv installer (0.14.0 installed)"; fi
 echo "Sync locked $component dependencies"
 "$uv" sync --locked --no-dev --python 3.15.3 --package "ytc-$component" --quiet
-if [[ $component == ghost ]] && ! command -v pdftotext >/dev/null; then
-    echo "Install poppler-utils"
+if [[ $component == ghost ]] && ! { command -v pdftotext && command -v bwrap; } >/dev/null; then
+    echo "Install poppler-utils bubblewrap"
     sudo -n apt-get update -qq
-    sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends poppler-utils >/dev/null
-elif [[ $component == ghost ]]; then echo "Skip poppler-utils (installed)"; fi
+    sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends poppler-utils bubblewrap >/dev/null
+elif [[ $component == ghost ]]; then echo "Skip poppler-utils bubblewrap (installed)"; fi
 .venv/bin/python -c "import $component.bootstrap"
 printf '%s\n' "$revision" > .release
 if [[ $component == keeper ]]; then world; fi

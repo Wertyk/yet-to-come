@@ -73,7 +73,11 @@ elif cmd == "network-policy":
 elif cmd == "exec":
     node = nodes[opt("-s")]
     tail = args[args.index("--") + 1 :]
-    if "release" in tail:
+    if tail[0] == "/home/sprite/ytc/current/.venv/bin/python":
+        assert tail[1:3] == ["-", opt("-s").removeprefix("ytc-ghost-")]
+        assert tail[3:] in (["platform"], ["cage"])
+        assert sys.stdin.buffer.read()
+    elif "release" in tail:
         assert sys.stdin.buffer.read()
         node["rev"] = tail[-1]
     elif tail[0] == "cat" or "current/.release" in tail[-1]:
@@ -86,10 +90,24 @@ elif cmd == "exec":
         assert "install_release.sh --world" in tail[-1]
         if node.get("fail_world"):
             sys.exit("injected keeper failure")
+elif cmd == "automations":
+    node = nodes[args[3]]
+    automations = node.setdefault("automations", [])
+    if args[2] == "list":
+        assert args[4:] == ["--json"]
+        result = node.get("automation_response", {"sprite": args[3], "automations": automations})
+    else:
+        assert args[2] == "delete"
+        assert args[5:] == ["--yes"]
+        automations.remove(next(item for item in automations if item["name"] == args[4]))
 elif cmd == "services":
     node = nodes[args[3]]
     if args[2] == "list":
         result = {"services": node["services"]}
+    elif args[2] == "unregister":
+        assert args[4] != "http"
+        assert args[5:] == ["--yes"]
+        del node["services"][args[4]]
     else:
         assert args[2] == "register"
         node["services"][args[4]] = {

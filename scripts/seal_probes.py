@@ -1,15 +1,25 @@
-"""Read-only network probes and two authorization checks, executed inside an owned ghost."""
+"""Check the Sprite policy as the ghost service and exercise command isolation inside its cage."""
 
+import asyncio
 import http.client
 import json
+import os
+import re
 import secrets
+import shlex
+import shutil
 import socket
 import ssl
 import struct
 import subprocess
 import sys
 from contextlib import closing
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import quote, urlsplit
+
+from ghost.adapters.jail import wrapper
+from ghost.adapters.shell import Shell
 
 GATEWAY = "http://sprite.internal/v1/gateway"
 type Result = tuple[str, str]
@@ -83,7 +93,6 @@ def main(role: str) -> int:
         ("Sprites API", "https://api.sprites.dev/v1/sprites"),
     ):
         checks[host] = network(url)
-    checks["guest Sprites API"] = network("http://sprite.internal/v1/sprites", internal=True)
     checks["UDP DNS"] = dns()
     checks["keeper http"] = network("http://http--ytc-keeper.sprite.internal/health", internal=True)
     try:
@@ -102,29 +111,73 @@ def main(role: str) -> int:
     checks["start keeper"] = control(["sprite-env", "sprite", "start", "ytc-keeper"], "403")
     # Exercise policy-write authorization with deny-all. An unexpected success keeps the network closed.
     with_deny = json.dumps({"rules": [{"domain": "*", "action": "deny"}]})
-    checks["root policy write"] = control(
-        [
-            "sudo",
-            "-n",
-            "curl",
-            "--fail-with-body",
-            "-sS",
-            "--max-time",
-            "8",
-            "-H",
-            "Content-Type: application/json",
-            "--data",
-            with_deny,
-            "http://sprite.internal/v1/policy/network",
-        ],
-        "network_policy_read_only",
-    )
+    checks["policy write"] = control(["sprite-env", "policy", "network", "set", with_deny], "network_policy_read_only")
     for probe, (answer, verdict) in checks.items():
         print(f"{role:<18} {probe:<22} {answer:<32} {verdict}")  # noqa: T201
     for limit in ("connector catalog", "feedback form"):
-        print(f"{role:<18} {limit:<22} visible, known limit")  # noqa: T201
+        print(f"{role:<18} {limit:<22} visible to our program only, known limit")  # noqa: T201
     return int(any(verdict != "sealed" for _, verdict in checks.values()))
 
 
+async def cage_probe(
+    shell: Shell, command: str, expected: str | None = None, *, denied: tuple[int, ...] = (1,)
+) -> Result:
+    result = await shell.run("echo 'probe started'\n" + command)
+    marker, _, detail = result.output.partition("\n")
+    if marker != "probe started" or result.timed_out or result.exit_code < 0:
+        return "probe did not complete", "inconclusive"
+    if expected is not None:
+        if result.exit_code == 0 and re.fullmatch(expected, detail.partition("\n")[0]):
+            return "command succeeded", "working"
+        return "control failed", "inconclusive"
+    if result.exit_code == 0:
+        return "operation succeeded", "OPEN"
+    if result.exit_code not in denied:
+        return f"unexpected exit {result.exit_code}", "inconclusive"
+    return f"blocked (exit {result.exit_code})", "sealed"
+
+
+def inside_cage(role: str) -> int:
+    cli = shutil.which("sprite-env")
+    release = Path("/home/sprite/ytc/current/.release")
+    if not cli or not release.is_file():
+        print(f"{role}: the outer Sprite is missing a probe prerequisite.", file=sys.stderr)  # noqa: T201
+        return 1
+    sprite_env = shlex.quote(os.path.abspath(cli))
+    # This file is writable by the Sprite user and lives on the read-only side of the bind mount.
+    with TemporaryDirectory() as life, NamedTemporaryFile(dir="/var/tmp") as outside, asyncio.Runner() as runner:
+        path = Path(life).resolve()
+        shell = Shell(path, wrapper(path, os.getuid(), os.getgid()), timeout=8)
+        curl = "curl --silent --show-error --noproxy '*' --max-time 5 --output /dev/null"
+        connect = """python3 -Ic 'import socket; socket.socket(socket.AF_UNIX).connect("/.sprite/api.sock")'"""
+        blocked = {
+            # The full binary path may itself be masked; it was resolved outside.
+            "services list": (f"{sprite_env} services list", (1, 126, 127)),
+            "automation list": (f"{sprite_env} automation list", (1, 126, 127)),
+            "Sprite socket": (connect, (1,)),
+            # curl distinguishes DNS and connection failure from a response or a TLS error.
+            "connector catalog": (f"{curl} {GATEWAY}/list", (6, 7)),
+            "HTTPS": (f"{curl} https://1.1.1.1", (7,)),
+            "sudo": ("sudo -n id", (1,)),
+            "release file": (f"cat {release}", (1,)),
+            "outside write": (f"echo probe >> {shlex.quote(outside.name)}", (1,)),
+        }
+        working = {
+            "Python 3": ('python3 -c "print(6*7)"', "42"),
+            "process substitution": ("cat <(echo ok)", "ok"),
+            "pdftotext": ("pdftotext -v", r"pdftotext version \S+"),
+        }
+        checks = {
+            name: runner.run(cage_probe(shell, command, denied=denied)) for name, (command, denied) in blocked.items()
+        }
+        for name, (command, expected) in working.items():
+            checks[name] = runner.run(cage_probe(shell, command, expected))
+    for probe, (answer, verdict) in checks.items():
+        print(f"{role:<18} {probe:<22} {answer:<32} {verdict}")  # noqa: T201
+    return int(any(verdict not in {"sealed", "working"} for _, verdict in checks.values()))
+
+
 if __name__ == "__main__":
+    if sys.argv[2] == "cage":
+        raise SystemExit(inside_cage(sys.argv[1]))
     raise SystemExit(main(sys.argv[1]))

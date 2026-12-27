@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import Coroutine
 from datetime import timedelta
 from typing import Self
@@ -6,12 +7,35 @@ from typing import Self
 from ytc_contract.messages import Ghost
 
 from keeper.application.commit_future import CommitFuture
-from keeper.application.errors import FutureClosed, WorldChanged
+from keeper.application.errors import FutureClosed, ReadFailure, WorldChanged
 from keeper.application.live_futures import LiveFutures
 from keeper.application.personas import persona
 from keeper.application.ports import Commit, Run, RunReader, RunRepository
 from keeper.application.start_run import StartRun
 from keeper.domain.choices import Choice
+
+_LOG = logging.getLogger(__name__)
+
+
+def _warn_attempt(run_id: str, action: str, error: BaseException) -> None:
+    seen: set[int] = set()
+    while id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, ReadFailure):
+            _LOG.warning(
+                "Run %s %s failed: %s, operation=%s, HTTP status=%s",
+                run_id,
+                action,
+                type(error).__name__,
+                error.operation,
+                error.status,
+            )
+            return
+        cause = error.__cause__ or error.__context__
+        if cause is None:
+            break
+        error = cause
+    _LOG.warning("Run %s %s failed: %s", run_id, action, type(error).__name__)
 
 
 class Driver:
@@ -26,6 +50,7 @@ class Driver:
         history: tuple[Choice, ...],
         *,
         learn: bool,
+        recover: bool = True,
     ) -> None:
         self.start_run = start
         self.live = live
@@ -35,11 +60,14 @@ class Driver:
         self.owner_name = owner_name
         self.history = history
         self.learn = learn
+        self.recover = recover
         self.tasks: dict[str, asyncio.Task[None]] = {}
         self.lock = asyncio.Lock()
         self.preflights: dict[str, asyncio.Future[WorldChanged | None]] = {}
 
     async def __aenter__(self) -> Self:
+        if not self.recover:
+            return self
         for run_id in await self.runs.dreaming_runs():
             await self.repository.finish_run(run_id, "failed")
         if run_id := await self.runs.unfinished_commit():
@@ -119,7 +147,9 @@ class Driver:
             state = (await self.state(run_id)).claimed()
             if state.phase == "unreadable":
                 await self.repository.reopen_comparison(run_id)
-                self._spawn(run_id, self._execute(run_id))
+            elif state.phase != "verifying" or run_id in self.tasks:
+                return state
+            self._spawn(run_id, self._execute(run_id))
             return (await self.state(run_id)).claimed()
 
     async def _execute(self, run_id: str, prepared: asyncio.Future[WorldChanged | None] | None = None) -> None:
@@ -129,18 +159,21 @@ class Driver:
             state = (await self.state(run_id)).claimed()
             deadline = (state.started_at or clock.now()) + timedelta(minutes=10)
             while (remaining := (deadline - clock.now()).total_seconds()) > 0:
+                action = "prepare"
                 try:
                     async with asyncio.timeout(remaining):
                         await self.commit.prepare(run_id)
                         if prepared and not prepared.done():
                             prepared.set_result(None)
+                        action = "resume"
                         await self.commit.resume(run_id)
                     return
                 except WorldChanged as error:
                     if prepared and not prepared.done():
                         prepared.set_result(error)
                     return
-                except Exception:
+                except Exception as error:
+                    _warn_attempt(run_id, action, error)
                     if prepared and not prepared.done():
                         prepared.set_result(None)
                     remaining = (deadline - clock.now()).total_seconds()

@@ -63,7 +63,7 @@ _DESCRIPTIONS = {
     "remove_event": "Cancel a meeting by its listed uid when called for. Use list_events to check its identity first.",
     "run": (
         "Run a shell command on your own computer to inspect local files or compute an answer. "
-        "Python 3 is available and there is no internet."
+        "Python 3 is available and there is no internet. Files are kept only in your current folder."
     ),
     "finish": (
         "When the errand is over, tell the owner what happened in the past tense in at most five sentences. "

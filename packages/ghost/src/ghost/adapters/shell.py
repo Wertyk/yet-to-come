@@ -2,7 +2,6 @@ import asyncio
 import os
 import signal
 import subprocess
-from contextlib import suppress
 from pathlib import Path
 
 from ghost.application.ports import ShellResult
@@ -41,6 +40,22 @@ class _Output:
         return text
 
 
+async def _kill_group(pid: int) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 1
+    while True:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+            return True
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            # In the first milliseconds only root's sudo may exist; a caged child can survive until cold stop.
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(0.02)
+
+
 class Shell:
     def __init__(self, folder: Path, wrapper: tuple[str, ...] = (), *, timeout: float = 30) -> None:
         self.folder = folder.resolve(strict=True)
@@ -56,7 +71,7 @@ class Shell:
         }
         loop = asyncio.get_running_loop()
         # Spawn synchronously so cancellation can never separate a new group from its cleanup.
-        with subprocess.Popen(  # noqa: ASYNC220, S603
+        process = subprocess.Popen(  # noqa: ASYNC220, S603
             [*self.wrapper, "bash", "-c", command],
             cwd=self.folder,
             env=env,
@@ -65,13 +80,14 @@ class Shell:
             stderr=subprocess.STDOUT,
             start_new_session=True,
             bufsize=0,
-        ) as process:
+        )
+        if process.stdout is None:
+            raise RuntimeError("The shell needs an output pipe.")
+        with process.stdout:
             # wait() observes the leader independently of descendants that inherited stdout.
             exited = asyncio.create_task(asyncio.to_thread(process.wait))
             timed_out = False
             try:
-                if process.stdout is None:
-                    raise RuntimeError("The shell needs an output pipe.")
                 fd = process.stdout.fileno()
                 os.set_blocking(fd, False)
                 output = _Output(fd, loop)
@@ -81,9 +97,8 @@ class Shell:
             except TimeoutError:
                 timed_out = True
             finally:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                if process.stdout is not None:
-                    loop.remove_reader(process.stdout.fileno())
-                code = await exited
+                loop.remove_reader(fd)
+                killed = await asyncio.shield(_kill_group(process.pid))
+                # The waiter will reap sudo when it exits even if we could not signal the group.
+                code = await exited if killed or exited.done() else 124
             return ShellResult(code, output.finish(), timed_out)

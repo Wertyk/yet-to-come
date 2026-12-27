@@ -12,6 +12,7 @@ import pytest
 from keeper.adapters import agentmail, box, gateway, ics, ollama, sqlite
 from keeper.application.answer_ghost import AnswerGhost
 from keeper.application.commit_future import CommitFuture
+from keeper.application.driver import Driver
 from keeper.application.live_futures import LiveFutures
 from keeper.application.load_world import LoadWorld
 from keeper.application.ports import Future
@@ -48,7 +49,6 @@ async def test_commit_and_verify_after_losing_the_first_send_answer(
     connect: Connect, clock: ManualClock, tmp_path: Path
 ) -> None:
     inbox = MailService()
-    inbox.letters = inbox.letters[:1]
     drive = BoxService()
     cal = ics.CalendarCodec("Asia/Jerusalem")
     world_id = drive.add("0", "folder", "World")
@@ -129,7 +129,8 @@ async def test_commit_and_verify_after_losing_the_first_send_answer(
         assert [o.came_true for o in result.outcomes] == [True] * 5
         assert await verify("r1") == result.outcomes
         assert await choose("r1", "past") == result
-        assert len([m for m in inbox.letters if "sent" in m["labels"]]) == 1
+        assert len([m for m in inbox.letters if "sent" in m["labels"]]) == 2
+        assert any("after" in r.url.params for r in inbox.requests)
         assert (await load()).fingerprint() == world.fingerprint()
 
 
@@ -267,3 +268,30 @@ async def test_calendar_recovery_preserves_the_original_document_in_place(tmp_pa
     assert b"X-KEEP:original details" in written
     assert written == desk.seed.contents["calendar.ics"]
     assert desk.faults.calls == ["put calendar.ics"]
+
+
+async def test_failed_comparison_logs_only_safe_read_diagnostics(
+    connect: Connect, caplog: pytest.LogCaptureFixture
+) -> None:
+    desk = Desk()
+    run = await desk.dream()
+    inbox = MailService()
+    attempts = 0
+
+    def mail(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 2:
+            return httpx.Response(400, json={"message": "Private provider detail for visitor@inbox.example"})
+        return inbox(request)
+
+    desk.verify.mail = agentmail.MailboxReader(connect(mail), OWNER)
+    async with Driver(desk.start, desk.live, desk.commit, desk.repo, desk.repo, "Noa", (), learn=False) as service:
+        await service.choose(run.id, "past")
+        assert (await service.wait(run.id)).claimed().phase == "verified"
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2
+    for warning in warnings:
+        assert all(field in warning for field in (run.id, "resume", "ReadFailure", "list letters", "400"))
+    assert "Private provider detail" not in caplog.text
+    assert "visitor@inbox.example" not in caplog.text

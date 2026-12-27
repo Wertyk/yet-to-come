@@ -80,6 +80,7 @@ class VerifyProphecy:
             seen = await self._observe(run_id, effects, commit.baseline, commit.observation_end)
         except Exception:
             if await self.repository.save_comparison(run_id, None):
+                # The driver can inspect __context__. Keep provider and calendar text out of public tracebacks.
                 raise ComparisonUnavailable("The observation is unfinished. Retry the comparison.") from None
         else:
             outcomes = compare(effects, seen)

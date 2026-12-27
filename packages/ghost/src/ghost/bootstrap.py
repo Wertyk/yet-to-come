@@ -1,5 +1,6 @@
 import asyncio
 import os
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
 
@@ -8,6 +9,7 @@ from fastapi import FastAPI
 from pydantic import TypeAdapter, ValidationError
 from ytc_contract.messages import Brief
 
+from ghost.adapters import jail
 from ghost.adapters.disk import Disk
 from ghost.adapters.outbox import Outbox
 from ghost.adapters.server import RunningLife, server
@@ -20,11 +22,15 @@ _STARTUP = (
 )
 
 
-def _wrapper() -> tuple[str, ...]:
+def _wrapper(root: Path) -> Callable[[Path], tuple[str, ...]]:
     value = os.environ.get("GHOST_SHELL_WRAPPER")
+    if os.environ.get("GHOST_SEALED") == "1":
+        if value is not None:
+            raise SystemExit("A sealed ghost cannot use GHOST_SHELL_WRAPPER to run a command outside its cage.")
+        with TemporaryDirectory(prefix="cage-check-", dir=root) as folder:
+            jail.check(Path(folder))
+        return lambda path: jail.wrapper(path, os.getuid(), os.getgid())
     if value is None:
-        if os.environ.get("GHOST_SEALED") == "1":
-            return ()
         raise SystemExit(_STARTUP)
     try:
         args = TypeAdapter(list[str]).validate_json(value, strict=True)
@@ -32,19 +38,20 @@ def _wrapper() -> tuple[str, ...]:
         raise SystemExit(_STARTUP) from None
     if not args or not args[0].strip() or any("\x00" in arg for arg in args):
         raise SystemExit(_STARTUP)
-    return tuple(args)
+    return lambda _: tuple(args)
 
 
 def create_app(root: Path, *, poll_timeout: float = 20, command_timeout: float = 30) -> FastAPI:
-    wrapper = _wrapper()
+    root = root.resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    wrapper = _wrapper(root)
 
     def start(brief: Brief) -> RunningLife:
         folder = TemporaryDirectory(prefix="life-", dir=root)
         try:
             path = Path(folder.name)
             outbox = Outbox()
-            live = Live(outbox, Shell(path, wrapper, timeout=command_timeout), Disk(path))
+            live = Live(outbox, Shell(path, wrapper(path), timeout=command_timeout), Disk(path))
 
             async def run() -> None:
                 outbox.finish(await live(brief))

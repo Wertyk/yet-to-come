@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck disable=SC1091
+source scripts/ghost_inventory.sh
 keeper=ytc-keeper
 template=ytc-ghost-template
 ghosts=(ytc-ghost-past ytc-ghost-present ytc-ghost-future)
@@ -57,6 +59,21 @@ private_ghost_config() {
         die "Disk on $1 is durable. Use --rebuild-ghosts."
     fi
 }
+clean_ghost_inventory() {
+    local node=$1 automations services name
+    automations=$(sp automations list "$node" --json | foreign_names automations "$node")
+    services=$(sp services list "$node" --json | foreign_names services "$node")
+    while IFS= read -r name; do
+        [[ -n $name ]] || continue
+        log "Delete automation $name on $node"
+        sp automations delete "$node" "$name" --yes >/dev/null
+    done <<<"$automations"
+    while IFS= read -r name; do
+        [[ -n $name ]] || continue
+        log "Unregister service $name on $node"
+        sp services unregister "$node" "$name" --yes >/dev/null
+    done <<<"$services"
+}
 cap() {
     local limit
     limit=$(sp spend-limit "$1" --json)
@@ -104,9 +121,13 @@ for node in "${ghosts[@]}"; do
     if exists "$node"; then seal "$node"; fi
 done
 for node in "${ghosts[@]}"; do
-    if exists "$node"; then private_ghost_config "$node" fork; label "$node" ytc-ghost; fi
+    if exists "$node"; then
+        private_ghost_config "$node" fork
+        clean_ghost_inventory "$node"
+        label "$node" ytc-ghost
+    fi
 done
-if exists "$template"; then private_ghost_config "$template"; fi
+if exists "$template"; then private_ghost_config "$template"; clean_ghost_inventory "$template"; fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # git archive from this directory limits HEAD to this subtree in the parent repository as well.
@@ -173,7 +194,7 @@ install_release "$keeper" keeper "$revision"
 service "$keeper" http keeper "$revision"
 health "$keeper" http
 create "$template" ytc-ghost
-if ! exists "$template"; then private_ghost_config "$template"; fi
+if ! exists "$template"; then private_ghost_config "$template"; clean_ghost_inventory "$template"; fi
 cap "$template" "$template_limit"
 install_release "$template" ghost "$ghost_rev"
 service "$template" ghost ghost "$ghost_rev"
@@ -186,6 +207,7 @@ for node in "${ghosts[@]}"; do
         log "Fork $node"
         sp fork "$template" --name "$node" --ephemeral-disk >/dev/null
         private_ghost_config "$node" fork
+        clean_ghost_inventory "$node"
     fi
     cap "$node" "$ghost_limit"
     seal "$node"

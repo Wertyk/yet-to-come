@@ -95,3 +95,43 @@ async def test_operator_fault_loses_only_the_first_successful_delivery() -> None
     mid = await writer.send(SendEmail("s", (parent.sender,), "Plan", "Yes"), "send")
     assert mid == demo.mail.sent[-1][1].id
     assert len(demo.mail.sent) == 2
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_operator_look_again_compares_without_replaying_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], *, interrupted: bool
+) -> None:
+    from keeper.adapters.sqlite import RunRepository
+    from keeper.application.ports import Baseline
+    from keeper.bootstrap import Clock
+
+    from scripts import run_once
+    from tests.application.fakes import Desk, tool
+
+    desk = Desk()
+    run = await desk.dream([tool(1, "create_folder", path="Menu")])
+    settings = Settings(database=str(tmp_path / "demo.sqlite"))
+    async with RunRepository(settings.database, Clock()) as repo:
+        await repo.create_run(run.id, run.errand)
+        await repo.save_future(run.id, run.future("past"))
+        await repo.finish_run(run.id, "ready")
+        await repo.claim_commit(run.id, "past")
+        await repo.save_baseline(run.id, Baseline(None, frozenset()), None)
+        await repo.mark_unreadable(run.id)
+        if interrupted:
+            await repo.reopen_comparison(run.id)
+        await repo.create_run("other", "Read.")
+
+    monkeypatch.setattr(run_once, "connected_settings", lambda: settings)
+    await run_once.run(run_once.parse_args(["--look-again", run.id]))
+    output = capsys.readouterr().out
+    assert "Comparison for past (verified)" in output
+    assert "Menu" in output
+    async with RunRepository(settings.database, Clock()) as repo:
+        assert await repo.dreaming_runs() == ("other",)
+        stored = await repo.get_run(run.id)
+        assert stored is not None
+        commit = stored.claimed()
+        assert commit.steps[0].attempts == 0
+        assert commit.outcomes
+        assert not commit.outcomes[0].came_true

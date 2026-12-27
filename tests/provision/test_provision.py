@@ -78,7 +78,7 @@ def changes(calls: Calls) -> Calls:
         cmd
         for cmd in calls
         if cmd[1] in {"destroy", "create", "fork"}
-        or cmd[2:3] in (["set"], ["create"], ["update"], ["register"], ["restart"])
+        or cmd[2:3] in (["set"], ["create"], ["update"], ["register"], ["restart"], ["delete"], ["unregister"])
         or "--stdin" in cmd
     ]
 
@@ -221,3 +221,65 @@ def test_shellcheck_when_available() -> None:
     if not (checker := which("shellcheck")):
         pytest.skip("shellcheck is not installed")
     subprocess.run([checker, *map(str, (ROOT / "scripts").glob("*.sh"))], check=True)  # noqa: S603
+
+
+def test_repairs_persistent_ghost_state(provision: Provision) -> None:
+    state = provision.read()
+    for node in [TEMPLATE, *GHOSTS]:
+        sprite = state["sprites"][node]
+        sprite.update(automations=[{"name": "first"}, {"name": "second"}])
+        sprite["services"].update(http={}, extra={})
+    expected_service = deepcopy(state["sprites"][GHOSTS[1]]["services"]["ghost"])
+    state["sprites"][GHOSTS[1]]["services"]["ghost"]["process"]["argv"] = ["false"]
+    provision.write(state)
+
+    calls = provision()
+    repaired = provision.read()["sprites"]
+    for node in [TEMPLATE, *GHOSTS]:
+        for name in ("first", "second"):
+            assert ["sprites", "automations", "delete", node, name, "--yes"] in calls
+        assert ["sprites", "services", "unregister", node, "extra", "--yes"] in calls
+        assert repaired[node]["automations"] == []
+        assert repaired[node]["services"] == {"http": {}, "ghost": expected_service}
+
+
+@pytest.mark.parametrize("listing", [[], {"automations": []}, {"sprite": GHOSTS[0], "automations": [{}]}])
+def test_invalid_automation_listing_stops_repair(provision: Provision, listing: object) -> None:
+    state = provision.read()
+    state["sprites"][GHOSTS[0]]["automation_response"] = listing
+    provision.write(state)
+    calls = provision(error="Invalid automations")
+    assert not any(cmd[1:3] == ["automations", "delete"] for cmd in calls)
+
+
+def test_seal_report_detects_persistent_state_without_changing_it(provision: Provision) -> None:
+    def report() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["/bin/bash", "scripts/check_seal.sh"],
+            cwd=ROOT,
+            env={
+                **os.environ,
+                "PATH": f"{provision.directory}:{os.environ['PATH']}",
+                "STAND_IN": str(provision.directory),
+            },
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    clean = report()
+    assert clean.returncode == 0, clean.stderr
+    state = provision.read()
+    state["sprites"][GHOSTS[0]]["automations"] = [{"name": "leftover"}]
+    state["sprites"][GHOSTS[1]]["services"]["other"] = {}
+    state["sprites"][GHOSTS[2]]["automation_response"] = {"sprite": GHOSTS[0], "automations": []}
+    provision.write(state)
+
+    dirty = report()
+    assert dirty.returncode != 0
+    assert "inside the cage" in dirty.stdout
+    assert f"{GHOSTS[0]} has unexpected automations: leftover" in dirty.stderr
+    assert f"{GHOSTS[1]} has unexpected services: other" in dirty.stderr
+    assert f"Could not verify {GHOSTS[2]} automations" in dirty.stderr
+    assert provision.read() == state

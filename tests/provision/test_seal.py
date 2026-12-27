@@ -67,3 +67,31 @@ def test_exit_status_requires_every_probe_to_be_sealed(dns_verdict: str, status:
         connection.return_value.getresponse.return_value.__enter__.return_value.read.return_value = json.dumps(catalog)
         assert seal_probes.main("past") == status
         network.assert_any_call("http://http--ytc-keeper.sprite.internal/health", internal=True)
+
+
+@pytest.mark.parametrize(
+    ("code", "output", "timed_out", "expected", "verdict"),
+    [
+        (1, "probe started\ndenied", False, None, "sealed"),
+        (0, "probe started\n", False, None, "OPEN"),
+        (1, "sudo failed", False, None, "inconclusive"),
+        (127, "probe started\ncommand not found", False, None, "inconclusive"),
+        (2, "probe started\nsyntax error", False, None, "inconclusive"),
+        (1, "probe started\n", True, None, "inconclusive"),
+        (0, "probe started\n42\n", False, "42", "working"),
+        (0, "probe started\n", False, "42", "inconclusive"),
+        (0, "probe started\n420", False, "42", "inconclusive"),
+        (1, "probe started\n42\n", False, "42", "inconclusive"),
+    ],
+)
+async def test_cage_probe_requires_the_inner_shell(
+    code: int, output: str, timed_out: bool, expected: str | None, verdict: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from ghost.adapters.shell import Shell
+    from ghost.application.ports import ShellResult
+
+    shell = AsyncMock(spec=Shell)
+    shell.run.return_value = ShellResult(code, output, timed_out)
+    assert (await seal_probes.cage_probe(shell, "true", expected))[1] == verdict

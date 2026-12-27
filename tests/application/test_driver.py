@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from datetime import timedelta
 
 import pytest
@@ -75,7 +76,7 @@ async def test_two_choices_at_once(desk: Desk) -> None:
         await service.wait(first.id)
 
 
-async def test_driver_retries_interrupted_preflight(desk: Desk) -> None:
+async def test_driver_retries_interrupted_preflight(desk: Desk, caplog: pytest.LogCaptureFixture) -> None:
     run = await desk.dream([tool(1, "reply", message_id="m1", text="Yes.")])
     desk.seed.offline = True
 
@@ -92,6 +93,9 @@ async def test_driver_retries_interrupted_preflight(desk: Desk) -> None:
         assert desk.clock.sleeps == [5, 15, 30, 60, 300]
         assert len(desk.mail.sent) == 1
         assert desk.repo.choices.total() == 1
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == len(desk.clock.sleeps)
+        assert all(all(field in warning for field in (run.id, "prepare", "ConnectionError")) for warning in warnings)
 
 
 @pytest.mark.parametrize("learn", [False, True])

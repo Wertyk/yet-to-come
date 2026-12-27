@@ -170,12 +170,16 @@ async def run_errand(service: Driver, args: argparse.Namespace) -> None:
     if args.choose:
         await service.choose(run_id, args.choose)
         run = await service.wait(run_id)
-        commit = run.claimed()
+    show_result(run, args.json)
+
+
+def show_result(run: Run, target: Path | None) -> None:
+    if commit := run.commit:
         print(f"\nComparison for {commit.ghost} ({commit.phase})")
         for item in commit.outcomes or ():
             print(item.prediction.says, item.came_true, item.seen)
-    if args.json:
-        args.json.write_text(json.dumps(report(run), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if target:
+        target.write_text(json.dumps(report(run), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def main() -> None:

@@ -13,10 +13,10 @@ from typing import Literal
 import httpx
 
 from keeper.application.errors import (
-    ComparisonUnavailable,
     DeliveryRejected,
     DeliveryUnknown,
     ModelUnavailable,
+    ReadFailure,
     ToolRefused,
 )
 
@@ -41,12 +41,6 @@ for _logger in (
 
 type Multipart = list[tuple[str, tuple[None, str] | tuple[str, bytes, str]]]
 type _Mode = Literal["read", "write", "model"]
-
-
-class ReadFailure(ComparisonUnavailable):
-    def __init__(self, message: str, status: int | None = None) -> None:
-        super().__init__(message)
-        self.status = status
 
 
 class ContentTooLarge(ReadFailure, ToolRefused):
@@ -122,11 +116,13 @@ def _check_download(url: httpx.URL, host: str | None) -> None:
 async def _limited(response: httpx.Response, limit: int) -> bytes:
     length = response.headers.get("Content-Length", "")
     if length.isdecimal() and int(length) > limit:
-        raise ContentTooLarge(f"Content exceeds {limit // 1024} KiB ({limit} bytes).")
+        raise ContentTooLarge(f"Content exceeds {limit // 1024} KiB ({limit} bytes).", operation="read response body")
     result = bytearray()
     async for chunk in response.aiter_bytes(chunk_size=65536):
         if len(result) + len(chunk) > limit:
-            raise ContentTooLarge(f"Content exceeds {limit // 1024} KiB ({limit} bytes).")
+            raise ContentTooLarge(
+                f"Content exceeds {limit // 1024} KiB ({limit} bytes).", operation="read response body"
+            )
         result.extend(chunk)
     return bytes(result)
 
@@ -209,7 +205,9 @@ class Gateway:
                             return decode(await _limited(response, limit))
                         except ContentTooLarge as error:
                             if download_limit is not None:
-                                raise ContentTooLarge(f"{operation} (HTTP {status}): {error}", status) from None
+                                raise ContentTooLarge(
+                                    f"{operation} (HTTP {status}): {error}", status, operation=operation
+                                ) from None
                             raise _Failure(str(error), status, retry=mode == "read") from None
                         except (
                             httpx.RequestError,
@@ -264,7 +262,7 @@ class Gateway:
             if mode == "model":
                 raise ModelUnavailable(message)
             if mode == "read":
-                raise ReadFailure(message, failure.status)
+                raise ReadFailure(message, failure.status, operation=operation)
             if failure.rejected:
                 raise WriteRejected(message, failure.status)
             raise DeliveryUnknown(message)

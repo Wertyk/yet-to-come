@@ -1,5 +1,7 @@
 """Owner inbox built from get_received/get_sent_reply. The probe did not record CDN bytes or a second owner page."""
 
+import re
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -52,6 +54,11 @@ class MailService:
     def page(self, request: httpx.Request) -> httpx.Response:
         params = request.url.params
         rows = sorted(self.letters, key=lambda m: m["timestamp"], reverse=params.get("ascending") != "true")
+        if (after := params.get("after")) is not None:
+            if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z", after):
+                return httpx.Response(400, json={"code": "validation_error", "message": "Invalid after timestamp"})
+            cutoff = datetime.fromisoformat(after)
+            rows = [m for m in rows if datetime.fromisoformat(m["timestamp"]) > cutoff]
         if params.get("include_spam") != "true":
             rows = [m for m in rows if "spam" not in m["labels"]]
         labels = params.get_list("labels")

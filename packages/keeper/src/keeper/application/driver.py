@@ -248,11 +248,8 @@ class Driver:
         while run_id in self._book_updates:
             self._book_updates.discard(run_id)
             run = await self.state(run_id)
-            if (
-                not run.chapter
-                or run.chapter.status == "written"
-                or run.claimed().phase not in {"verified", "unreadable"}
-            ):
+            chapter = book.chapter_for(run)
+            if not chapter or chapter.status == "written":
                 continue
             written = False
             for pause in (0, 2, 5):
@@ -270,5 +267,5 @@ class Driver:
                 logging.getLogger(__name__).warning(
                     "Could not write a chapter of the Book of Futures after three attempts."
                 )
-            await self.repository.finish_book(run_id, run.chapter.revision, written=written)
+            await self.repository.finish_book(run_id, chapter.revision, written=written)
             await self.commit.events.publish(run_id, Event("run.updated"))

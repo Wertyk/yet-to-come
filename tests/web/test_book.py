@@ -1,4 +1,6 @@
 import asyncio
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -14,6 +16,50 @@ from keeper.domain.world import StoredFile
 from scripts.dev import ScriptedGhosts, ScriptedModel, scripted_app
 
 
+@pytest.mark.parametrize(("scene", "phases"), [("", ("verified",)), ("unreadable", ("unreadable", "verified"))])
+async def test_the_page_says_why_there_is_no_chapter(scene: str, phases: tuple[str, ...]) -> None:
+    app = scripted_app(scene, pace=0)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client,
+    ):
+        driver = cast(Driver, app.state.driver)
+        run = await driver.wait(await driver.start("Dinner", "Please do not share my bank details."))
+        url = f"/api/runs/{run.id}"
+        assert (await client.get(url)).json()["book"] is None
+        await driver.choose(run.id, "future")
+        for phase in phases:
+            await driver.wait(run.id)
+            await driver.wait_book(run.id)
+            assert (await driver.state(run.id)).chapter is None
+            state = (await client.get(url)).json()
+            assert state["commit"]["phase"] == phase
+            assert state["book"] == "private"
+            assert (await client.get(url + "/book")).status_code == 404
+            if phase == "unreadable":
+                await driver.look_again(run.id)
+
+
+@pytest.mark.parametrize("status", ["pending", "failed", "written"])
+async def test_a_queued_chapter_with_a_letter_is_dropped_after_a_restart(tmp_path: Path, status: str) -> None:
+    settings = Settings(database=str(tmp_path / "house.sqlite"))
+    async with keeper(settings, fleet=ScriptedGhosts(0), model=ScriptedModel()) as driver:
+        run = await driver.wait(await driver.start("Dinner", "A note from Edmund Quill."))
+        await driver.commit(run.id, "past")
+    with closing(sqlite3.connect(settings.database, autocommit=True)) as db:
+        db.execute("INSERT INTO chapters VALUES(?, '2026-12-30', 1, ?)", (run.id, status))
+
+    async with keeper(settings) as restarted:
+        await restarted.wait_book(run.id)
+        restored = await restarted.state(run.id)
+        assert restored.letter == run.letter
+        assert restored.claimed().phase == "verified"
+        assert restored.chapter is None
+    with closing(sqlite3.connect(settings.database)) as db:
+        assert db.execute("SELECT run_id FROM chapters").fetchall() == []
+        assert db.execute("SELECT path FROM demo_items WHERE run_id LIKE 'Book of Futures/%'").fetchall() == []
+
+
 async def test_book_is_read_back_from_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     app = scripted_app("", pace=0)
     async with (
@@ -21,11 +67,7 @@ async def test_book_is_read_back_from_storage(monkeypatch: pytest.MonkeyPatch) -
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client,
     ):
         driver = cast(Driver, app.state.driver)
-        run = await driver.wait(
-            await driver.start("Sort out dinner on the 30th.", "Please do not share my bank details.")
-        )
-        await driver.believe(run.id)
-        await driver.wait(run.id)
+        run = await driver.wait(await driver.start("Sort out dinner on the 30th."))
         url = f"/api/runs/{run.id}/book"
         assert (await client.get(url)).status_code == 404
         await driver.choose(run.id, "future")
@@ -49,9 +91,8 @@ async def test_book_is_read_back_from_storage(monkeypatch: pytest.MonkeyPatch) -
         assert "Bring the honey cake." in result["yet-to-come.md"]
         assert "Sam has the new Tuesday time" in result["yet-to-come.md"]
         assert "Year-end call with Sam" in result["prophecy.md"]
-        for unwanted in (run.id, "demo-call", "passport number", "stranger@visitor", "Please do not", "@home", "@work"):
+        for unwanted in (run.id, "demo-call", "@home", "@work"):
             assert unwanted not in repr(result)
-        assert "[a letter from a visitor]" in result["present.md"]
         assert (await client.get(url)).json() == result
         assert len(reads) == 4
 

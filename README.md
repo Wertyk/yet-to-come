@@ -18,7 +18,8 @@ Restart with `--scene tombstone` for one closed window, `--scene all-closed` for
 changes two delivered letters, `--scene unknown` loses a delivery receipt, and `--scene unreadable` lets you try
 **Look again**. These faults are confined to the scripted local services.
 
-Choose **Read the chapter** after the comparison to see the four Markdown files in the local Book of Futures.
+For a run without a visitor's letter, choose **Read the chapter** after the comparison to see the four Markdown files
+in the local Book of Futures.
 Try `--scene book-failure` to see the comparison survive a storage failure. Use `--scene day-limit`,
 `--scene visitor-limit` or `--scene failed` to see the recording offered. The local `/replay` page plays the
 scripted dinner rehearsal in `tests/fixtures/replay.json`. It sends no mail and uses no live allowance.
@@ -32,9 +33,8 @@ words or the whole letter if it has at least five words. For shorter letters it 
 if there are at least 40 non-whitespace characters. Up to four words of a visitor's letter can pass into a
 letter to the three household inboxes. The check cannot recognize every paraphrase or encoded copy.
 
-The Book of Futures keeps the errand, the three alternatives and their comparison in Box. It omits the believer,
-replaces dream-only changes and the visitor's sender address, and hides passages that repeat five consecutive
-words from the visitor's letter. The errand itself is kept, so leave personal information out of it too.
+The Book of Futures in Box keeps the errand, the three futures and their comparison only for runs without
+a visitor's letter.
 
 ## Rehearse on the command line
 

@@ -282,16 +282,10 @@ def create_app(
     async def chapter(run_id: str) -> Response:
         run = await known(run_id)
         book = driver().book
-        if not (
-            book
-            and run.chapter
-            and run.chapter.status == "written"
-            and run.commit
-            and run.commit.phase in {"verified", "unreadable"}
-        ):
+        if not book or not (entry := book.chapter_for(run)) or entry.status != "written":
             return error(404, "This chapter is not available.")
         try:
-            key = (run.id, run.chapter.revision)
+            key = (run.id, entry.revision)
             return JSONResponse(await chapters.get(key, partial(book.read, run)))
         except Exception:
             return error(503, "Box could not open this chapter. Try again shortly.")

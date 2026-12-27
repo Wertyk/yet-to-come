@@ -10,6 +10,7 @@ from keeper.adapters.box import FileReader, FileWriter
 from keeper.adapters.gateway import Gateway
 from keeper.adapters.settings import Settings
 from keeper.application.errors import ComparisonUnavailable, DeliveryRejected, DeliveryUnknown
+from keeper.application.ports import Chapter
 
 from tests.adapters.box_service import BoxService
 from tests.adapters.support import Connect, body, response, route
@@ -348,12 +349,32 @@ async def test_driver_attempts_do_not_multiply_with_box_retries(
     assert desk.clock.sleeps == [2, 5]
 
 
+async def test_a_run_with_a_letter_is_never_written_to_the_book(
+    connect: Connect, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    drive = BoxService()
+    gateway = connect(drive)
+    monkeypatch.setattr(bootstrap, "Gateway", lambda url, **kwargs: gateway)
+    desk = Desk()
+    run = await desk.dream(letter="Can you send my passport details?")
+    await desk.commit(run.id, "past")
+    saved = desk.repo.runs[run.id]
+    assert saved.claimed().phase == "verified"
+    assert saved.chapter is None
+
+    # Even a stale chapter handed directly to the book must not reach Box.
+    async with bootstrap.keeper(connected(tmp_path)) as driver:
+        assert driver.book
+        await driver.book(replace(saved, chapter=Chapter("2026-12-30", 1, "pending")))
+        with pytest.raises(ValueError, match="No chapter"):
+            await driver.book.read(replace(saved, chapter=Chapter("2026-12-30", 1, "written")))
+    assert drive.requests == []
+
+
 @pytest.mark.parametrize("runs", ["Runs", "in_place"])
 async def test_book_does_not_change_the_world(
     connect: Connect, runs: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from keeper.application.ports import Chapter
-
     drive = BoxService()
     gateway = connect(drive)
     monkeypatch.setattr(bootstrap, "Gateway", lambda url, **kwargs: gateway)

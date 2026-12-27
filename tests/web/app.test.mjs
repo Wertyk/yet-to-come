@@ -7,7 +7,7 @@ test('example letters, retry, busy slots, replay offers and a chapter of four do
     const children = new Map();
     return {
       tag, value: '', textContent: '', children: [], childElementCount: 0,
-      classList: {toggle() {}, contains() { return false; }},
+      classList: {add() {}, toggle() {}, contains() { return false; }},
       querySelector(selector) {
         if (!children.has(selector)) children.set(selector, element());
         return children.get(selector);
@@ -18,7 +18,7 @@ test('example letters, retry, busy slots, replay offers and a chapter of four do
       cloneNode: element,
       append(...items) { this.children.push(...items); }, prepend() {}, replaceChildren(...items) { this.children = items; },
       showModal() { this.open = true; }, close() { this.open = false; },
-      remove() {}, contains() { return false; },
+      remove() {}, after() {}, scrollIntoView() {}, contains() { return false; },
       setAttribute() {}, toggleAttribute() {}, addEventListener() {}
     };
   }
@@ -33,16 +33,18 @@ test('example letters, retry, busy slots, replay offers and a chapter of four do
   const posted = [];
   const handlers = {};
   const scheduled = new Map();
+  page.addEventListener = (kind, fn) => { handlers[kind] = fn; };
+  get('#stamp').content = {firstElementChild: {cloneNode: element}};
   get('#watch').href = '/replay';
   let status = 409;
-  const run = {
+  let run = {
     run_id: 'old', errand: 'Original errand', letter: {subject: 'Old', text: 'Original letter'},
     ghosts: {}, retry: 'Run it again without the letter'
   };
   const globals = {
     document: {...page, createElement: element, getElementById: id => get('#' + id)},
     location: {pathname: '/r/old'}, window: page,
-    EventSource: class { addEventListener(kind, fn) { handlers[kind] = fn; } },
+    EventSource: class { addEventListener(kind, fn) { handlers[kind] = fn; } close() {} },
     matchMedia: () => ({matches: false})
   };
   Object.assign(globalThis, globals);
@@ -96,9 +98,25 @@ test('example letters, retry, busy slots, replay offers and a chapter of four do
   handlers.snapshot({lastEventId: '1', data: JSON.stringify({...run, status: 'failed'})});
   assert.equal(get('#turn-offer').children[0].textContent,
     'The ghosts did not come back. Watch how it looks when they do.');
-  handlers.run({lastEventId: '2', data: JSON.stringify({status: 'ready', book: 'failed'})});
+  function checkNotice() {
+    assert.equal(get('#comparison').hidden, false);
+    assert.equal(get('#book').hidden, false);
+    assert.equal(get('#book-status').textContent, 'This run is not kept in the Book of Futures: it held your letter.');
+    assert.equal(get('#read-book').hidden, true);
+  }
+  const commit = {ghost: 'past', steps: {}, phase: 'unreadable'};
+  handlers.run({lastEventId: '2', data: JSON.stringify({status: 'ready', retry: null, commit, book: 'private'})});
+  assert.equal(get('#again').hidden, false);
+  checkNotice();
+  run = {...run, status: 'ready', retry: null, book: 'private',
+    commit: {...commit, phase: 'verified', headline: '1 of 1 came true', items: [{came_true: true}]}};
+  await handlers.popstate();
+  assert.equal(get('#ending').hidden, false);
+  checkNotice();
+
+  handlers.snapshot({lastEventId: '3', data: JSON.stringify({...run, letter: null, commit: null, book: 'failed'})});
   assert.equal(get('#read-book').hidden, true);
-  handlers.run({lastEventId: '3', data: JSON.stringify({book: 'written'})});
+  handlers.run({lastEventId: '4', data: JSON.stringify({book: 'written'})});
   assert.equal(get('#read-book').hidden, false);
   assert.equal(get('#book-status').textContent, 'This run is now a chapter of the Book of Futures in Box.');
   await get('#read-book').onclick();

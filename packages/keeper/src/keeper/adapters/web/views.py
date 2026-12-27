@@ -392,12 +392,18 @@ class Views:
             retry = "Run it again without the letter" if run.letter else "Try the errand again"
         sent = 0
         commit = None
+        book = None
         if c := run.commit:
             done = {s.effect_id for s in c.steps if s.status == "done"}
             sent = sum(isinstance(e, (ReplyEmail, SendEmail)) and e.id in done for e in run.future(c.ghost).effects)
             if c.phase == "verified" and c.outcomes and (observed := c.outcomes[-1].letters_observed) is not None:
                 sent = observed
             commit = _comparison(c, run.future(c.ghost), done, zone)
+            if c.phase in {"verified", "unreadable"}:
+                if run.letter is not None:
+                    book = "private"
+                elif run.chapter:
+                    book = run.chapter.status
         return cast(
             View,
             self._public(
@@ -413,7 +419,7 @@ class Views:
                     "shared_flags": shared_flags,
                     "letters_sent": sent,
                     "commit": commit,
-                    "book": run.chapter.status if run.chapter and c and c.phase in {"verified", "unreadable"} else None,
+                    "book": book,
                     "notice": run.choice_notice,
                 },
                 run.id,

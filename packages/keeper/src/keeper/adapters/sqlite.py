@@ -243,6 +243,8 @@ class RunRepository:
                 day TEXT NOT NULL, revision INTEGER NOT NULL,
                 status TEXT NOT NULL CHECK(status IN ('pending','written','failed'))
             )""")
+            # Older keepers queued visitor runs. Drop their entries before recovery can retry them.
+            await db.execute("DELETE FROM chapters WHERE run_id IN (SELECT run_id FROM visitors)")
             await db.execute(f"PRAGMA user_version={_VERSION}")
             await db.execute("CREATE TABLE IF NOT EXISTS choices (run_id TEXT UNIQUE NOT NULL, data TEXT NOT NULL)")
             if version in (1, 2, 3):
@@ -539,9 +541,10 @@ class RunRepository:
     async def _queue_chapter(self, db: aiosqlite.Connection, run_id: str) -> None:
         # Atomic with releasing the execution slot. Look again revises the same dated chapter.
         await db.execute(
-            """INSERT INTO chapters VALUES(?,?,1,'pending')
+            """INSERT INTO chapters SELECT ?,?,1,'pending'
+            WHERE NOT EXISTS (SELECT 1 FROM visitors WHERE run_id=?)
             ON CONFLICT(run_id) DO UPDATE SET revision=revision+1, status='pending'""",
-            (run_id, self._day()),
+            (run_id, self._day(), run_id),
         )
 
     async def mark_unreadable(self, run_id: str) -> None:

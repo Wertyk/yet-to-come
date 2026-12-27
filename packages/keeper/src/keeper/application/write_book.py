@@ -3,7 +3,7 @@ from collections.abc import Callable, Mapping
 from datetime import tzinfo
 from hashlib import sha1
 
-from keeper.application.ports import FileReader, FileWriter, Run
+from keeper.application.ports import Chapter, FileReader, FileWriter, Run
 from keeper.domain.book import PAGES, Life, chapter
 
 
@@ -13,7 +13,7 @@ def documents(run: Run, addresses: Mapping[str, str], zone: tzinfo | None = None
         Life(f.ghost, f.status == "finished", f.summary, f.effects, f.verdict, f.seed_events, f.predictions)
         for f in run.futures
     )
-    return chapter(run.errand, lives, commit.ghost, commit.outcomes, run.letter, addresses, zone)
+    return chapter(run.errand, lives, commit.ghost, commit.outcomes, addresses, zone)
 
 
 class WriteBook:
@@ -29,10 +29,16 @@ class WriteBook:
         self.addresses = addresses
         self.zone = zone
 
+    @staticmethod
+    def chapter_for(run: Run) -> Chapter | None:
+        if run.letter is not None or not run.commit or run.commit.phase not in {"verified", "unreadable"}:
+            return None
+        return run.chapter
+
     async def __call__(self, run: Run) -> None:
-        if not run.chapter or run.claimed().phase not in {"verified", "unreadable"}:
+        if not (entry := self.chapter_for(run)):
             return
-        folder = run.chapter.folder(run.id)
+        folder = entry.folder(run.id)
         files = await asyncio.to_thread(documents, run, self.addresses, self.zone)
         writer = self.writer(folder)
         # A lost receipt or a shutdown after upload should not create another Box version.
@@ -43,9 +49,10 @@ class WriteBook:
                 await writer.put(name, content)
 
     async def read(self, run: Run) -> dict[str, str]:
-        if not run.chapter or run.chapter.status != "written":
+        entry = self.chapter_for(run)
+        if not entry or entry.status != "written":
             raise ValueError("No chapter is available.")
-        reader = self.reader(run.chapter.folder(run.id))
+        reader = self.reader(entry.folder(run.id))
         await reader.files()
         contents = await asyncio.gather(*(reader.read(name) for name in PAGES))
         return {name: data.decode("utf-8") for name, data in zip(PAGES, contents, strict=True)}

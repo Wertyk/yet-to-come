@@ -6,11 +6,11 @@ from email.utils import parseaddr
 
 from keeper.application.errors import RepeatingEvents
 from keeper.application.ports import CalendarCodec, FileReader, MailboxReader
-from keeper.domain.book import VISITOR
 from keeper.domain.text import readable_text
 from keeper.domain.world import CalendarEvent, Message, Origin, PrivateText, StoredFile, World, bare_address, path_key
 
 CALENDAR = "calendar.ics"
+VISITOR = "stranger@visitor.example"
 VISITOR_SUBJECT = "A letter slipped under the door"
 
 

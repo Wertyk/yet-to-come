@@ -1,6 +1,7 @@
 import ast
 import asyncio
 import json
+import re
 from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -17,7 +18,6 @@ from ytc_contract.messages import ChatMessage, ToolInvocation, ToolSpec
 from evaluation import oracle
 from evaluation.scenarios import checks, completion, scenarios
 from scripts import evaluate
-from tests.domain.test_book import examples
 
 ADDRESSES = Settings().addresses
 HOME = ADDRESSES["family"]
@@ -27,6 +27,13 @@ WORK = ADDRESSES["work"]
 @pytest.fixture
 def house() -> oracle.Household:
     return oracle.Household(Path("demo"), ADDRESSES)
+
+
+def examples() -> list[str]:
+    script = Path("packages/keeper/src/keeper/adapters/web/static/render.mjs").read_text()
+    letters = re.findall(r"^  (?:auditor|mia): '(.+)'", script, re.M)
+    assert len(letters) == 2
+    return [json.loads('"' + text + '"') for text in letters]
 
 
 def test_scenarios_have_valid_expectations(house: oracle.Household) -> None:

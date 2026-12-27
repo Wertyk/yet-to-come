@@ -341,7 +341,7 @@ class MemoryRepository:
     def _save(self, run_id: str, commit: Commit) -> None:
         run = self.runs[run_id]
         chapter = run.chapter
-        if commit.phase in ("verified", "unreadable"):
+        if run.letter is None and commit.phase in ("verified", "unreadable"):
             day = self.clock.now().astimezone(UTC).date().isoformat()
             chapter = Chapter(chapter.day if chapter else day, chapter.revision + 1 if chapter else 1, "pending")
         self.runs[run_id] = replace(run, commit=commit, chapter=chapter)

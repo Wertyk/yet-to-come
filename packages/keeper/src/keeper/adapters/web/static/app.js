@@ -68,6 +68,7 @@ function showBook(status) {
   $('#book').hidden = replay || !status;
   $('#read-book').hidden = !written;
   $('#book-status').textContent = written ? 'This run is now a chapter of the Book of Futures in Box.'
+    : status === 'private' ? 'This run is not kept in the Book of Futures: it held your letter.'
     : status === 'failed' ? 'The keeper could not save this chapter in Box.'
     : 'Writing this chapter in the Book of Futures…';
 }

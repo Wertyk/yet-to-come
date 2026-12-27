@@ -161,6 +161,8 @@ async def test_chapter_rechecks_status_and_revision_before_reusing_a_box_read(ho
     files.contents["past.md"] = b"After Look again"
     await desk.repo.finish_book(run_id, revision, written=True)
     assert (await client.get(url)).json()["past.md"] == "After Look again"
+    desk.repo.runs[run_id] = replace(desk.repo.runs[run_id], letter="A visitor's letter.")
+    assert (await client.get(url)).status_code == 404
 
 
 async def test_page_keeps_at_most_eight_chapters(house: House) -> None:

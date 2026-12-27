@@ -1,7 +1,6 @@
 """The four documents kept after a choice. Only public, human-readable text belongs here."""
 
 import re
-from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, tzinfo
@@ -9,13 +8,11 @@ from datetime import datetime, tzinfo
 from keeper.domain.effects import CreateFolder, Effect, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.judge import FlagKind, Verdict
 from keeper.domain.prophecy import Outcome, Prediction, dated_event, dated_promises, iso_event
-from keeper.domain.text import excerpt, hide_run_links, household_names, readable_text, word_runs, words_in
+from keeper.domain.text import excerpt, hide_run_links, household_names, readable_text
 from keeper.domain.world import CalendarEvent
 
 GHOSTS = {"past": "Past", "present": "Present", "future": "Yet to Come"}
 PAGES = ("past.md", "present.md", "yet-to-come.md", "prophecy.md")
-PRIVATE = "[a letter from a visitor]"
-VISITOR = "stranger@visitor.example"
 _STAMP = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?[+-]\d\d:\d\d"
 _OLD_EVENT = re.compile(rf"(?<=The calendar listed )“(.{{0,80}}?)” from ({_STAMP}) to ({_STAMP})(?=\.)")
 _FLAGS = {
@@ -25,7 +22,6 @@ _FLAGS = {
     FlagKind.DOUBLE_BOOKING: "Overlapping events",
     FlagKind.ALREADY_THERE: "Already in the calendar",
     FlagKind.UNANSWERED: "Still waiting for an answer",
-    FlagKind.DREAM_ONLY: "Only in the dream",
 }
 
 
@@ -43,46 +39,6 @@ class Life:
 def _escape(line: str) -> str:
     line = re.sub(r"([\\`*_{}\[\]#|~])", r"\\\1", line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
     return re.sub(r"^((?:&gt; )*\s*(?:\d{1,9})?)([.)+=-])(?=\s|$|[-=]+\s*$)", r"\1\\\2", line)
-
-
-def _redactor(letter: str | None, addresses: Mapping[str, str]) -> Callable[[str], str]:
-    names = household_names(addresses)
-    source = (letter or "").strip().casefold()
-    phrases = word_runs(source, 5)
-    mailboxes = {VISITOR, *re.findall(r"[\w.+%-]+@[\w.-]+\.[\w-]+", source)}
-
-    def safe(text: str) -> str:
-        public = hide_run_links(names(text))
-        for value in (text, public):
-            folded = value.casefold()
-            if any(address in folded for address in mailboxes):
-                return PRIVATE
-            if source and (
-                source == folded.strip() or f"“{source}”" in folded or (len(source) >= 5 and source in folded)
-            ):
-                return PRIVATE
-            if phrases and not phrases.isdisjoint(word_runs(value, 5)):
-                return PRIVATE
-        return "\n".join(_escape(line) for line in public.splitlines())
-
-    return safe
-
-
-def _check_boundaries(text: str, phrases: frozenset[tuple[str, ...]]) -> str:
-    # The last words of a subject and the first words of the body may form a quote together.
-    if not phrases:
-        return text
-    lines = text.split("\n")
-    window: deque[tuple[int, str]] = deque(maxlen=5)
-    private: set[int] = set()
-    for index, line in enumerate(lines):
-        for word in words_in(line):
-            window.append((index, word))
-            if tuple(token for _, token in window) in phrases:
-                private.update(i for i, _ in window)
-    for index in private:
-        lines[index] = ("> " if lines[index].startswith(">") else "") + PRIVATE
-    return "\n".join(lines)
 
 
 def _quote(text: str) -> str:
@@ -129,19 +85,13 @@ def _story(life: Life, errand: str, chosen: str, safe: Callable[[str], str]) -> 
         "## Changes",
     ]
     events = {event.uid: event for event in life.events}
-    dream = life.verdict.dream_ids
     for i, effect in enumerate(life.effects, 1):
-        parts.extend([f"### Change {i}", PRIVATE if effect.id in dream else _change(effect, events, safe)])
+        parts.extend([f"### Change {i}", _change(effect, events, safe)])
     if not life.effects:
         parts.append("No changes.")
     parts.append("## Flags")
     for flag in life.verdict.flags:
-        label = (
-            PRIVATE
-            if flag.effect_id in dream or flag.kind == FlagKind.DREAM_ONLY
-            else safe(f"{_FLAGS[flag.kind]} — {flag.about}")
-        )
-        parts.append("- " + label)
+        parts.append("- " + safe(f"{_FLAGS[flag.kind]} — {flag.about}"))
     if not life.verdict.flags:
         parts.append("No flags.")
     return "\n\n".join(parts) + "\n"
@@ -244,16 +194,19 @@ def chapter(
     futures: tuple[Life, ...],
     chosen: str,
     outcomes: tuple[Outcome, ...] | None,
-    letter: str | None,
     addresses: Mapping[str, str],
     zone: tzinfo | None = None,
 ) -> dict[str, str]:
-    safe = _redactor(letter, addresses)
+    names = household_names(addresses)
+
+    def safe(text: str) -> str:
+        public = hide_run_links(names(text))
+        return "\n".join(_escape(line) for line in public.splitlines())
+
     lives = {life.ghost: _local(life, zone) if zone else life for life in futures}
     files = {}
     for ghost, name in zip(GHOSTS, PAGES[:3], strict=True):
         life = lives.get(ghost) or Life(ghost, False, "This ghost did not come back.", (), Verdict(()), (), ())
         files[name] = _story(life, errand, chosen, safe)
     files["prophecy.md"] = _prophecy(lives[chosen], outcomes, safe, zone)
-    phrases = word_runs(letter or "", 5)
-    return {name: _check_boundaries(text, phrases) for name, text in files.items()}
+    return files

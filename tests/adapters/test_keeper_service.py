@@ -1,10 +1,17 @@
+import json
+import re
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import pytest
+from keeper import bootstrap
 from keeper.adapters.seed import save_private
 from keeper.adapters.settings import Settings, configuration, connected_settings, connectors
 from keeper.bootstrap import service_app
+from pydantic import ValidationError
+
+from scripts import configure_keeper
 
 
 async def test_health_after_startup_recovery(tmp_path: Path) -> None:
@@ -38,12 +45,86 @@ def inboxes(*names: str) -> list[dict[str, str]]:
     return [{"display_name": name, "inbox_id": name.lower() + "@inbox.example"} for name in names]
 
 
+def test_invitation_settings_never_print_the_invitation() -> None:
+    defaults = Settings()
+    assert defaults.invitation == defaults.film_url == ""
+    assert not defaults.open_to_all
+    valid = "Aa_9-" * 5
+    assert valid not in repr(Settings(invitation=valid))
+    for bad in (valid[:21], valid + "=", valid + "\n", valid + "/", valid + "é"):
+        with pytest.raises(ValidationError, match="invitation") as error:
+            Settings(invitation=bad)
+        assert valid[:21] not in str(error.value)
+
+
+def test_configure_keeper_writes_one_private_line_only_once(
+    tmp_path: Path, catalog: dict[str, list[dict[str, str]]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "invitation"
+    with (
+        patch.object(bootstrap, "STATE", tmp_path),
+        patch("subprocess.check_output", return_value=json.dumps(catalog).encode()),
+        patch.object(bootstrap.Gateway, "read_json", return_value={"inboxes": inboxes("Family", "Owner", "Work")}),
+    ):
+        configure_keeper.main()
+        line = path.read_text()
+        assert re.fullmatch(r"[a-zA-Z0-9_-]{22}\n", line)
+        assert path.stat().st_mode & 0o777 == 0o600
+        original = path.stat()
+        configure_keeper.main()
+        assert path.read_text() == line
+        assert path.stat().st_ino == original.st_ino
+        assert path.stat().st_mtime_ns == original.st_mtime_ns
+        settings = tmp_path / "settings.json"
+        assert connected_settings(settings).invitation == line.strip()
+        assert line.strip() not in settings.read_text()
+        with (
+            patch.object(Path, "read_bytes", side_effect=PermissionError),
+            pytest.raises(SystemExit, match="invitation"),
+        ):
+            configure_keeper.main()
+        assert path.read_text() == line
+        path.unlink()
+        configure_keeper.main()
+        assert connected_settings(settings).invitation != line.strip()
+        assert capsys.readouterr() == ("changed\ncurrent\nchanged\n", "")
+        for bad in (b"", b"short", line.encode() * 2, b"\xff", (line.strip() + " ").encode()):
+            path.write_bytes(bad)
+            with pytest.raises(SystemExit, match="invitation") as failure:
+                configure_keeper.main()
+            assert line.strip() not in str(failure.value)
+            assert path.read_bytes() == bad
+            with pytest.raises(ValueError, match="invitation"):
+                connected_settings(settings)
+        path.unlink()
+        path.mkdir()
+        with pytest.raises(SystemExit, match="invitation"):
+            configure_keeper.main()
+        assert path.is_dir()
+        assert capsys.readouterr() == ("", "")
+
+
+def test_connected_keeper_requires_an_invitation_unless_explicitly_open(
+    tmp_path: Path, catalog: dict[str, list[dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_bytes(configuration(catalog, inboxes("Family", "Owner", "Work"), Path("demo"), tmp_path))
+    monkeypatch.setenv("YTC_INVITATION", "unused" * 4)
+    with pytest.raises(ValueError, match="invitation"):
+        connected_settings(path)
+    monkeypatch.setenv("YTC_OPEN_TO_ALL", "true")
+    settings = connected_settings(path)
+    assert settings.open_to_all
+    assert not settings.invitation
+
+
 def test_address_book_is_read_only_on_keeper(tmp_path: Path, catalog: dict[str, list[dict[str, str]]]) -> None:
     path = tmp_path / "settings.json"
     data = configuration(catalog, inboxes("Family", "Owner", "Work"), Path("demo"), tmp_path)
     assert save_private(path, data)
     assert not save_private(path, data)
     assert path.stat().st_mode & 0o777 == 0o600
+    (tmp_path / "invitation").write_text("door" * 6 + "\n")
     settings = connected_settings(path)
     assert settings.family_inbox == "family@inbox.example"
     assert settings.owner_inbox == "owner@inbox.example"
@@ -255,6 +336,7 @@ def test_settings_in_the_keeper_environment(
 ) -> None:
     target = tmp_path / "local.json"
     target.write_bytes(configuration(catalog, inboxes("Family", "Owner", "Work"), Path("demo"), tmp_path))
+    (tmp_path / "invitation").write_text("door" * 6 + "\n")
     for name, value in (
         ("STARTS_PER_DAY", "22"),
         ("CHOICES_PER_DAY", "7"),
@@ -262,6 +344,7 @@ def test_settings_in_the_keeper_environment(
         ("CHOICES_PER_VISITOR", "2"),
         ("CLIENT_ADDRESS_HEADER", "Client-IP"),
         ("PUBLIC_URL", "https://house.example"),
+        ("FILM_URL", "https://film.example"),
     ):
         monkeypatch.setenv("YTC_" + name, value)
     settings = connected_settings(target)
@@ -269,3 +352,4 @@ def test_settings_in_the_keeper_environment(
     assert (settings.starts_per_visitor, settings.choices_per_visitor) == (6, 2)
     assert settings.client_address_header == "Client-IP"
     assert settings.public_url == "https://house.example"
+    assert settings.film_url == "https://film.example"

@@ -26,7 +26,15 @@ from keeper.adapters.ghosts import GhostFleet
 from keeper.adapters.ics import CalendarCodec
 from keeper.adapters.inboxes import PrivateInboxes
 from keeper.adapters.seed import Seed, save_private, story_times
-from keeper.adapters.settings import STATE, Settings, configuration, connected_settings, connector_url, connectors
+from keeper.adapters.settings import (
+    STATE,
+    Settings,
+    configuration,
+    connected_settings,
+    connector_url,
+    connectors,
+    ensure_invitation,
+)
 from keeper.adapters.sqlite import RunRepository
 from keeper.adapters.web.app import create_app
 from keeper.adapters.web.events import Events
@@ -258,6 +266,7 @@ def public_views(settings: Settings, rehearsal: str = "") -> Views:
         settings.code_url,
         settings.limits_url,
         rehearsal,
+        film_url=settings.film_url,
         name_inboxes=_private_inboxes(settings).substitute,
     )
 
@@ -295,6 +304,8 @@ async def connected_seed(settings: Settings) -> AsyncGenerator[Seed]:
 
 
 async def configure() -> bool:
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    created = ensure_invitation(STATE / "invitation")
     catalog = json.loads(
         await asyncio.to_thread(
             subprocess.check_output, ["sprite-env", "connectors", "list"], timeout=20, stderr=subprocess.DEVNULL
@@ -306,8 +317,8 @@ async def configure() -> bool:
         page = await gateway.read_json("list inboxes", "/v0/inboxes", json.loads, params={"limit": "4"})
         if page.get("next_page_token"):
             raise ValueError("Expected exactly three inboxes.")
-        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-        return save_private(STATE / "settings.json", configuration(catalog, page["inboxes"], Path("demo"), STATE))
+        data = configuration(catalog, page["inboxes"], Path("demo"), STATE)
+        return save_private(STATE / "settings.json", data) or created
     finally:
         await gateway.aclose()
 
@@ -336,6 +347,7 @@ def service_app(
         public_views(settings, rehearsal),
         lifespan,
         public_url=settings.public_url,
+        invitation="" if settings.open_to_all else settings.invitation,
         replay=load_recording(replay_path or settings.demo_root / "replay.json", settings),
         visitors=Visitors(settings.client_address_header, Clock()),
     )

@@ -105,9 +105,11 @@ async def record_local(
         await service.wait_book(run_id)
 
 
-async def record_service(errand: str, ghost: Ghost, recording: Recording) -> None:
+async def record_service(errand: str, ghost: Ghost, recording: Recording, invitation: str) -> None:
     # A running keeper owns the database. Subscribe to its actual page stream over loopback.
     async with httpx.AsyncClient(base_url="http://127.0.0.1:8080", trust_env=False, timeout=660) as client:
+        if invitation:
+            client.cookies.set("ytc_invitation", invitation)
         response = await client.post("/api/runs", json={"errand": errand})
         if response.status_code != 201:
             raise RecordingError("The keeper could not start the recording. Check its slot and daily limits.")
@@ -155,7 +157,7 @@ async def run(args: argparse.Namespace) -> None:
     except DatabaseOwned:
         if not recording or args.json or args.drop_first_answer:
             raise
-        await record_service(args.errand, args.choose, recording)
+        await record_service(args.errand, args.choose, recording, settings.invitation)
         recording.save(args.record, settings)
 
 

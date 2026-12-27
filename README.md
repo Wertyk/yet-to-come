@@ -6,6 +6,9 @@ The agent carries out exactly that plan, reads the real services again and tells
 
 [Demo](DEMO_URL) · [Video](VIDEO_URL)
 
+The live demo opens with the judges' invitation in the submission, and anyone can watch the film or
+[run the rehearsal locally](docs/operating.md#local-rehearsals).
+
 ![Three lit windows in a snowy house show plans for dinner. Past sends a letter, Present double-books the evening, and Yet to Come moves the call. No letters have left yet.](docs/house.png)
 
 ## Try this first
@@ -24,7 +27,7 @@ You are Noa Berg. Grandma June wants everyone at dinner at seven. Your call with
 
 When the daily allowance runs out, **Watch a recording** at `/replay` plays a real dinner run.
 Use invented details. Ollama Cloud can read the letters and files before you choose.
-Anyone with your run link can read your letter.
+Anyone with an invitation and your run link can read your letter.
 
 ## How it works
 
@@ -68,7 +71,7 @@ Arrows show who opens a connection. Only the keeper can use the connectors. Each
 | [Ephemeral disks](https://docs.fly.io/sprites/sprites-2/disks) | The keeper cold-stops a ghost before each life. The next boot restores the template disk. | One errand could leave files or processes for the next. |
 | Template forks | Provisioning installs the tools once and forks three computers in advance. | Each ghost would need its own installation. |
 | Sleep | Idle Sprites use no paid compute. Incoming requests wake them. | We would have to stop and start the computers ourselves to avoid idle compute charges. |
-| [Spend limits](https://fly.io/changelog/sprites-2-0-is-generally-available/) | Fly checks each Sprite's monthly spend and stops it if it goes over. | A busy public demo could keep spending after its budget ran out. |
+| [Spend limits](https://fly.io/changelog/sprites-2-0-is-generally-available/) | Fly checks each Sprite's monthly spend and stops it if it goes over. | A busy demo could keep spending after its budget ran out. |
 
 ## What was measured
 
@@ -467,7 +470,7 @@ We had tuned the ghost on this one errand, so these repeats show the fix but can
   Earlier changes can remain in place.
 - The Book of Futures skips every run with a visitor letter. A ghost can retell it in words the filter misses.
   The keeper still stores it with the run. Short fragments and paraphrases can reach the household inboxes.
-- The ghosts take one errand at a time. The public demo allows 40 starts and 20 choices per UTC day.
+- The ghosts take one errand at a time. The live demo allows 40 starts and 20 choices per UTC day.
   Both are settings. The extra ghost uses a start. When a limit is reached, the recording is still available.
   The people are invented. The household always starts on 28 December 2026.
 - **Only here** compares actions. It ignores the wording of letters.
@@ -511,8 +514,10 @@ YTC_CHOICES_PER_DAY=20 ./scripts/provision.sh
 ```
 
 Provisioning installs committed code, runs `seed.py` to write and check the household, and makes the keeper private.
-After the seal passes, use `--public` to publish, `--keep-public` to update without changing access,
-or `--rebuild-ghosts` to destroy and recreate the template and its forks.
+After the seal passes, [set the public URL and prepare the invitation](docs/operating.md#publish-and-update).
+Use `--public` to open the address. The keeper still requires an invitation.
+Use `--keep-public` to preserve Fly's access setting during an update or `--rebuild-ghosts` to destroy
+and recreate the template and its forks.
 The default is 40 starts and 10 choices per day. The command above sets 20 choices.
 Sleeping stops compute charges. Fly still [bills durable storage](https://docs.fly.io/sprites/sprites-2/overview#pricing).
 

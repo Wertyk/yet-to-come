@@ -41,6 +41,7 @@ INSTALL_FILES = {
 SCRATCH = "mkdir -p /home/" + "user/work 2>/dev/null; echo ok"
 VALUE = r"""['"]?\s*[:=]\s*['"]?[a-z0-9_./+=-]{8,}"""
 PATTERNS = {
+    "invitation link": r"/invite/[a-z0-9_-]{16,}",
     "Fly token": r"\b(?:FlyV1\s+|f[mo][12]_|fly[_-])[a-z0-9_./+=-]{16,}",
     "AgentMail key": r"\b(?:am[_-]|agentmail[_-])[a-z0-9_-]{16,}",
     "Ollama key": r"\bollama[_-][a-z0-9_.-]{16,}",

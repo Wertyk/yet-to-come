@@ -1,7 +1,8 @@
 # Operating Yet to Come
 
 Run commands from the repository root unless a step says to use the keeper.
-The [two-minute tour](../README.md#try-this-first) uses real services in the public demo.
+The [two-minute tour](../README.md#try-this-first) uses real services in the judges' live demo.
+The invitation is in the submission. Anyone can rehearse the tour locally.
 
 ## Local rehearsals
 
@@ -17,7 +18,7 @@ Choose Yet to Come for dinner to see seven checks. After a run without a visitor
 opens the four local files. For an extra rehearsal, add **The auditor** to the dinner errand and press
 **Send a ghost who believes it** after the three ghosts finish. That rehearsal can never be chosen.
 
-To simulate a failure, stop the server with Ctrl-C and start it again with a scene.
+To try a scene, stop the server with Ctrl-C and start it again with a scene name.
 
 ```sh
 uv run --locked --all-packages python scripts/dev.py --scene partial
@@ -25,6 +26,7 @@ uv run --locked --all-packages python scripts/dev.py --scene partial
 
 | Scene | What to try |
 | --- | --- |
+| `invitation` | Open the home address in a fresh private window to see the closed door. Follow the fixed example link printed in the terminal to enter. |
 | `tombstone` | One future closes. |
 | `all-closed` | All three close on the first run. Try the errand again. |
 | `refused` | The extra ghost declines the letter. |
@@ -121,6 +123,9 @@ port 8080. Ordinary provisioning sets its `url_auth` to `sprite`, **closing a pr
 The template and forks have a private `ghost` service. The scripts also set network policy, access grants
 and monthly budgets. The keeper discovers the connectors and maps real inboxes to household aliases.
 It keeps private settings and SQLite state under `~/ytc/state` on its durable disk.
+The first installation creates `~/ytc/state/invitation` as a single private line (mode `0600`).
+Repairs leave it untouched. An unreadable or malformed file stops provisioning.
+The connected keeper refuses to start without an invitation unless you set `YTC_OPEN_TO_ALL=true`.
 
 Installation runs the seed automatically, including on an ordinary repair. It writes the Box world and
 sends the seed letters between your real inboxes. Matching items are skipped. It checks the result and
@@ -132,10 +137,11 @@ The first command only checks. The second can send mail and replace files the se
 ~/ytc/bin/uv run --no-sync python scripts/seed.py --write
 ```
 
-After a manual repair, run provisioning again with the same overrides. It compares the settings and
-story with the running keeper's startup values, restarts a stale keeper even on the same release and
-checks `/api/world` through the service. When reusing the process, it waits for the one-minute page
-cache to expire. If a refresh fails or takes more than two seconds, the page shows the last good copy.
+After a manual repair, run provisioning again with the same overrides. It compares the settings,
+invitation and story with the running keeper's startup values, restarts a stale keeper even on the same
+release and checks `/api/world` with the invitation cookie over loopback. When reusing the process,
+it waits for the one-minute page cache to expire. If a refresh fails or takes more than two seconds,
+the page shows the last good copy.
 Without a copy, `/api/world` waits up to ten seconds for the first read. It returns 503 at that point
 or as soon as the read fails. A slow read continues in the background so the next request can use
 the result. Provisioning allows 15 seconds per request and retries long enough for a 90-second Box
@@ -176,15 +182,37 @@ If `--check` reports duplicate deliveries, the owner can remove the extras as fo
 
 ### Publish and update
 
-To open the keeper, run the following command and type `public` at the prompt within 60 seconds.
+Before sharing the address, set `YTC_PUBLIC_URL` to the keeper's HTTPS home address,
+`https://<sprite>-<suffix>.sprites.app/`. Export it in the shell you use for provisioning so the keeper
+marks the cookie Secure and builds the preview for that address. If you have already installed the keeper,
+repeat [installation and verification](#install-and-verify) with this setting. The `--public` command
+does not apply service settings. Use the same host for the invitation
+and for run links. Fly also exposes the organisation-qualified URL of the same
+[HTTP service](https://docs.fly.io/sprites/quickstart), but each host has its own cookies.
+
+To print the judges' link, open a private shell on `ytc-keeper`. Replace `<keeper>` with the host name
+and run `sed 's|^|https://<keeper>/invite/|' ~/ytc/state/invitation`. Put the full link only in the
+submission. Keep it out of service settings, logs, screenshots, the film and the README.
+Opening the link sets a 30-day cookie and redirects to the home page. Anyone with an invitation
+and a run link can read that run, including a visitor's letter. Leave out personal information.
+
+After provisioning and checking the seal, run the following command from the repository root and
+type `public` at the prompt within 60 seconds.
 
 ```sh
 ./scripts/provision.sh --public
 ```
 
-This mode closes public ghost endpoints before the prompt. Only the keeper becomes public.
-Share its short URL, `https://<sprite>-<suffix>.sprites.app/`.
-Fly also exposes the organisation-qualified URL of the same [HTTP service](https://docs.fly.io/sprites/quickstart).
+This mode closes public ghost endpoints before the prompt. `--public` opens only the keeper's address
+on Fly. The invitation still guards the house, the recording and the API. Without the cookie, the
+home address shows the closed door. Only `/health` and static assets are open. Share the plain home
+address in the README.
+
+To rotate the invitation, run `rm ~/ytc/state/invitation` on the keeper. From the repository root,
+provision again with your usual settings. This creates a fresh invitation and restarts the keeper.
+The old link and every old cookie stop working when the new keeper starts. Print the new link and
+replace it in the submission. After ordinary provisioning, check the seal and run `--public` again
+to reopen the address.
 
 Use just one provisioning mode at a time. For a keeper update that preserves the current public or private setting, run
 
@@ -210,7 +238,11 @@ service settings, so keep secrets out of them.
 | --- | --- | --- |
 | `YTC_STARTS_PER_DAY` | 40 | Errands per UTC day. Sending an extra ghost also costs a start. |
 | `YTC_CHOICES_PER_DAY` | 10 | Choices per UTC day. The examples set 20. Both daily counts persist in SQLite. |
-| `YTC_PUBLIC_URL` | empty | Absolute home URL for link previews. |
+| `YTC_PUBLIC_URL` | empty | Absolute home URL for previews. An HTTPS URL makes the invitation cookie Secure. |
+| `YTC_OPEN_TO_ALL` | `false` | Set to `true` to turn off the invitation check even if the file exists. Anyone who can reach the address can use the live allowance and read runs by link. Leave this off for judging. |
+| `YTC_FILM_URL` | empty | Film link on the closed door and in the project navigation. |
+| `YTC_CODE_URL` | empty | Source link on the closed door and in the project navigation. |
+| `YTC_LIMITS_URL` | empty | Known limits link in the project navigation. |
 | `YTC_CLIENT_ADDRESS_HEADER` | empty | Enables visitor limits when set to a trusted IP header. |
 | `YTC_STARTS_PER_VISITOR`, `YTC_CHOICES_PER_VISITOR` | 8, 4 | Per-visitor starts and choices when enabled. |
 | `YTC_KEEPER_USD`, `YTC_TEMPLATE_USD`, `YTC_GHOST_USD` | 15, 1, 5 | Monthly spend limits in USD for the keeper, template and each fork. |
@@ -236,9 +268,10 @@ From `~/ytc/current` on the keeper, run
 ```
 
 This **executes the choice** and consumes live allowances. When the service owns the database the recorder uses
-its loopback API. Leave out `--letter`. The recorder requires a finished comparison, replaces private run links
-and rejects real inbox addresses. Review the recording before including it as [demo/replay.json](../demo/replay.json)
-in a release. The service reads it at startup. Without it there are no recording links or routes.
+its loopback API with the invitation cookie. Leave out `--letter`. The recorder requires a finished
+comparison, replaces private run links and rejects real inbox addresses. Review the recording before
+including it as [demo/replay.json](../demo/replay.json) in a release. The service reads it at startup.
+Without it there are no recording links or routes.
 
 ### Remove the installation
 

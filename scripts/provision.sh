@@ -214,7 +214,8 @@ service() {
         env_args=(--env GHOST_SEALED=1)
     else
         local key value
-        for key in YTC_CLIENT_ADDRESS_HEADER YTC_PUBLIC_URL YTC_STARTS_PER_DAY YTC_CHOICES_PER_DAY \
+        for key in YTC_CLIENT_ADDRESS_HEADER YTC_PUBLIC_URL YTC_OPEN_TO_ALL YTC_FILM_URL YTC_CODE_URL YTC_LIMITS_URL \
+                   YTC_STARTS_PER_DAY YTC_CHOICES_PER_DAY \
                    YTC_STARTS_PER_VISITOR YTC_CHOICES_PER_VISITOR; do
             value=${!key:-}
             log "$key=${value:-<default>}"
@@ -297,7 +298,11 @@ if [[ $cached_world == true ]]; then
 fi
 log "Check $keeper /api/world"
 # A cold keeper waits up to ten seconds before returning 503. The first Box read can take over 90 seconds.
-world_status=$(remote "$keeper" curl -fsS --max-time 15 --retry 10 --retry-all-errors --retry-delay 10 --retry-max-time 130 \
+# Build the header inside the keeper. The invitation never enters a process argument.
+# shellcheck disable=SC2016 # The keeper shell expands the positional parameters.
+world_status=$(remote "$keeper" bash -euo pipefail -c \
+    'sed "s/^/Cookie: ytc_invitation=/" "$1" | curl --header @- "${@:2}"' check-world "$base/state/invitation" \
+    -fsS --max-time 15 --retry 10 --retry-all-errors --retry-delay 10 --retry-max-time 130 \
     --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/world) &&
     [[ $world_status == 200 ]] || die "Could not read the household through $keeper /api/world."
 create "$template" ytc-ghost

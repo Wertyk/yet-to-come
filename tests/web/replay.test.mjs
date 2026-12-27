@@ -78,4 +78,13 @@ test('the replay page lets only the original ghost through and never posts a cho
   assert.equal(get('#ending').hidden, false);
   assert.equal(get('#book').hidden, true);
   assert.deepEqual(calls, [['/api/replay', {}]]);
+
+  const detail = 'This house opens by invitation, so use the link you were given.';
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: false, status: 403, headers: new Headers(), json: async () => ({detail})
+  }));
+  await import('../../packages/keeper/src/keeper/adapters/web/static/app.js?expired');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(get('#message').textContent, detail);
+  assert.equal(queue.length, 0);
 });

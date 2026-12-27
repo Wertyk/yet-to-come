@@ -86,6 +86,7 @@ test('live page', {timeout: 10000}, async t => {
   let worldDelay;
   let available = 7;
   let failRead = false;
+  const invitation = 'This house opens by invitation, so use the link you were given.';
   let loseAnswer = false;
   let choiceSignal;
   let believerBusy = false;
@@ -148,6 +149,9 @@ test('live page', {timeout: 10000}, async t => {
       return {ok: false, status, json: async () => ({detail: 'Taken.'}), headers: new Headers({'Retry-After': '5'})};
     }
     reads.push(url);
+    if ((url === world && failWorld === 403) || (url === base && failRead === 403)) return {
+      ok: false, status: 403, headers: new Headers(), json: async () => ({detail: invitation})
+    };
     if (url === world && failWorld === 503) return {
       ok: false, status: 503, headers: new Headers(), json: async () => ({detail: 'Private provider detail'})
     };
@@ -209,6 +213,32 @@ test('live page', {timeout: 10000}, async t => {
     assert.match(get('#world').textContent, /Letters.*Calendar.*Files/);
     assert.equal(scheduled.size, 0);
     status = 409;
+  });
+  await t.test('an expired invitation stops inbox retries and explains how to return', async () => {
+    await open(null);
+    failWorld = 503;
+    handlers.visibilitychange();
+    await flush();
+    failWorld = 403;
+    try {
+      assert.equal(await advance(), 5000);
+      assert.deepEqual(reads, [world, world]);
+      assert.equal(scheduled.size, 0);
+      assert.equal(get('#world').textContent, invitation);
+      assert.equal(get('#message').textContent, invitation);
+    } finally { failWorld = false; }
+  });
+  await t.test('a dropped stream stops after a single forbidden state read', async () => {
+    await open(working);
+    latest().break();
+    failRead = 403;
+    try {
+      await advance();
+      assert.equal(latest().closed, true);
+      assert.deepEqual(reads, [base]);
+      assert.equal(scheduled.size, 0);
+      assert.equal(get('#update-error').textContent, invitation);
+    } finally { failRead = false; }
   });
   await t.test('an unavailable household does not leave a periodic ping', async () => {
     await open(null);

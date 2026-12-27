@@ -89,7 +89,7 @@ export function updates(read, show, awaitingResult, report) {
         next = await read(url, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
       } catch (error) {
         if (signal.aborted) return;
-        if (error.status === 404) report(error.message);
+        if (error.status === 403 || error.status === 404) report(error.message);
         else retry();
         return;
       }

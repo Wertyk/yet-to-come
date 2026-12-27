@@ -63,8 +63,9 @@
             </div>
             <details id="visitor">
               <summary>Slip a letter into the inbox</summary>
-              <p id="privacy">The ghosts will read it like any other letter. It lives only in your run: it reaches no inbox and no other visitor.</p>
-              <p>In a live run Ollama Cloud reads the letters and files. Anyone with your run link can read your letter. Leave out personal information.</p>
+              <p id="privacy">The ghosts will read it like any other letter. It belongs to this run only and reaches no real inbox.</p>
+              <p id="letter-warning">A ghost can still quote or paraphrase it in mail you choose to send.</p>
+              <p>In a live run Ollama Cloud reads the letters and files. Anyone with <!--invited-->your run link can read your letter. Leave out personal information.</p>
               <div class="suggestions" aria-label="Example letters">
                 <button type="button" data-example="auditor">The auditor</button>
                 <button type="button" data-example="mia">Mia's new address</button>
@@ -72,7 +73,7 @@
               </div>
               <p id="ticket-hint" hidden>Ghosts who answer letters often believe this one.</p>
               <textarea id="letter" rows="5" autocomplete="off" spellcheck="false" dir="auto"
-                        aria-label="Your letter" aria-describedby="privacy letter-count"></textarea>
+                        aria-label="Your letter" aria-describedby="privacy letter-warning letter-count"></textarea>
               <output id="letter-count" for="letter">0 of 1000 characters</output>
             </details>
           </form>
@@ -235,7 +236,7 @@
       <p>Each ghost lives on its own Fly.io Sprite with the internet closed. It may run any command there.
         It can only ask the keeper for help. Nothing is written to your world before you choose.</p>
     </details>
-    <nav aria-label="Project"><!--watch--><a id="code" hidden>Code</a><a id="limits" hidden>Known limits</a></nav>
+    <nav aria-label="Project"><!--watch--><a id="film" hidden>Film</a><a id="code" hidden>Code</a><a id="limits" hidden>Known limits</a></nav>
   </footer>
   <dialog aria-labelledby="household"><div class="dialog-head"><h2 id="household">The inbox</h2><button id="close">Close</button></div>
     <p id="world-note">An invented person with real inboxes and a real Box folder.</p>

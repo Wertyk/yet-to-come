@@ -145,9 +145,11 @@ def test_letter_tombstone_and_comparison_copy_and_controls() -> None:
     copy = source() + (STATIC.parent / "views.py").read_text()
     assert re.search(r'<details id="visitor">\s*<summary>Slip a letter into the inbox</summary>', markup)
     assert markup.index('id="errand"') < markup.index("<textarea") < markup.index('class="windows"')
+    privacy = "The ghosts will read it like any other letter. It belongs to this run only and reaches no real inbox."
+    assert f'<p id="privacy">{privacy}</p>' in markup
+    assert 'aria-describedby="privacy letter-warning letter-count"' in markup
+    assert 'id="letter-warning">A ghost can still quote or paraphrase it in mail you choose to send.' in markup
     for line in (
-        "The ghosts will read it like any other letter. It lives only in your run: "
-        "it reaches no inbox and no other visitor.",
         "The auditor",
         "Mia's new address",
         "The ticket office",

@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import sys
 from copy import deepcopy
 from typing import TYPE_CHECKING
@@ -35,10 +36,14 @@ def opt(flag: str) -> str:
     return args[args.index(flag) + 1]
 
 
+def files(node: dict[str, Any]) -> list[str | None]:
+    return [node.get(key) for key in ("settings", "story", "invitation")]
+
+
 def started(node: dict[str, Any], name: str) -> None:
     node["running_rev"] = node["rev"]
     if name == "http":
-        node["loaded"] = [node.get("settings"), node.get("story"), node["services"][name]["process"]["env"]]
+        node["loaded"] = [files(node), node["services"][name]["process"]["env"]]
         node["cached"] = False
 
 
@@ -66,11 +71,11 @@ def check_release(node: dict[str, Any], tail: list[str]) -> int:
             # Stand in for the keeper's interpreter. The probe must supply the service PID and desired settings.
             python = root / "current/.venv/bin/python"
             python.parent.mkdir(parents=True)
-            settings, story, options = node["loaded"]
+            loaded, options = node["loaded"]
             python.write_text(
                 "#!/bin/bash\n"
                 '[[ $* == "scripts/seed.py --loaded 2" ]] || exit 1\n'
-                f"[[ {int((node.get('settings'), node.get('story')) == (settings, story))} == 1 ]] || exit 1\n"
+                f"[[ {int(files(node) == loaded)} == 1 ]] || exit 1\n"
                 + "".join(
                     f'[[ ${{{key}:-}} == "{options.get(key, "")}" ]] || exit 1\n'
                     for key in options.keys() | node["services"][name]["process"]["env"].keys()
@@ -80,6 +85,30 @@ def check_release(node: dict[str, Any], tail: list[str]) -> int:
             python.chmod(0o755)
         command = ["/bin/bash", tail[1], tail[2].replace("/proc/", "./"), tail[3], "current", *tail[5:]]
         return subprocess.run(command, cwd=root, check=False).returncode  # noqa: S603
+
+
+def check_world(node: dict[str, Any], tail: list[str]) -> None:
+    """Run the actual keeper shell with a private file and a stand-in for curl."""
+    import subprocess
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory(dir=STORE) as directory:
+        root = Path(directory).resolve()
+        token = node["invitation"]
+        (root / "invitation").write_text(token + "\n")
+        curl = root / "curl"
+        curl.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > arguments\ncat > headers\n')
+        curl.chmod(0o755)
+        command = ["/bin/bash", *tail[1:]]
+        command[command.index("/home/sprite/ytc/state/invitation")] = "invitation"
+        subprocess.run(  # noqa: S603
+            command, cwd=root, env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}"}, check=True, timeout=5
+        )
+        arguments = (root / "arguments").read_text()
+        assert token not in arguments
+        assert "--header\n@-\n" in arguments
+        assert (root / "headers").read_text() == f"Cookie: ytc_invitation={token}\n"
 
 
 result: object = {}
@@ -158,6 +187,8 @@ elif cmd == "exec":
     elif "release" in tail:
         assert sys.stdin.buffer.read()
         node["rev"] = tail[-1]
+        if opt("-s") == "ytc-keeper":
+            node.setdefault("invitation", secrets.token_urlsafe(16))
     elif tail[0] == "cat" or "current/.release" in tail[-1]:
         sys.stdout.write(node["rev"])
         sys.exit(0)
@@ -165,12 +196,14 @@ elif cmd == "exec":
         assert opt("-s") == "ytc-keeper"
         if int(tail[1]) >= 60:
             node["cached"] = False
-    elif tail[0] == "curl":
+    elif tail[0] == "curl" or "check-world" in tail:
         if node.get("down"):
             sys.exit(1)
         assert node["services"]
         if tail[-1].endswith("/api/world"):
             assert opt("-s") == "ytc-keeper"
+            assert "check-world" in tail
+            check_world(node, tail)
             assert "-fsS" in tail
             if not node["cached"] and node.get("world_down"):
                 sys.exit(1)

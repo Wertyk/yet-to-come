@@ -386,6 +386,8 @@ async def test_running_keeper_identifies_its_loaded_settings_and_story(
     catalog = {"connections": [{"id": name, "provider": name} for name in ("agentmail", "box", "ollama")]}
     data = configuration(catalog, inboxes("Family", "Owner", "Work"), Path("demo"), tmp_path)
     path.write_text(json.dumps({**json.loads(data), "world_folder": "World"}))
+    invitation = tmp_path / "invitation"
+    invitation.write_text("house-" * 4 + "\n")
     settings = connected_settings(path)
     pid = os.getpid()
 
@@ -399,6 +401,7 @@ async def test_running_keeper_identifies_its_loaded_settings_and_story(
             app.router.lifespan_context(app),
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client,
         ):
+            client.cookies.set("ytc_invitation", settings.invitation)
             yield client
 
     monkeypatch.setattr(bootstrap, "Gateway", gateway)
@@ -407,6 +410,10 @@ async def test_running_keeper_identifies_its_loaded_settings_and_story(
         assert len((await client.get("/api/world")).json()["letters"]) == 10
         assert await seed_command.run(write=False, loaded=pid) == 0
         assert await seed_command.run(write=False, loaded=pid + 1) == 1
+        invitation.write_text("snow-" * 5 + "\n")
+        assert await seed_command.run(write=False, loaded=pid) == 1
+        invitation.write_text(settings.invitation + "\n")
+        assert await seed_command.run(write=False, loaded=pid) == 0
         with monkeypatch.context() as env:
             env.setenv("YTC_CHOICES_PER_DAY", "101")
             assert await seed_command.run(write=False, loaded=pid) == 1

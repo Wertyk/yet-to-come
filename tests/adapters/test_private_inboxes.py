@@ -33,6 +33,7 @@ def connected(connect: Connect, monkeypatch: pytest.MonkeyPatch) -> Settings:
     monkeypatch.setattr(bootstrap, "Gateway", gateway)
     return Settings(
         world="connected",
+        open_to_all=True,
         database=":memory:",
         owner_name="Noa",
         owner_inbox=OWNER,

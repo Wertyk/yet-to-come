@@ -194,7 +194,7 @@ async def test_record_command_follows_both_streams_of_a_running_keeper(
 ) -> None:
     target = tmp_path / "replay.json"
     private = "a1b2c3d4" * 4
-    settings = Settings(database=str(tmp_path / "keeper.sqlite"), model="scripted")
+    settings = Settings(database=str(tmp_path / "keeper.sqlite"), model="scripted", invitation="door" * 6)
     app = service_app(settings, fleet=ScriptedGhosts(0.005), model=ScriptedModel())
     calls = []
     snapshots = []
@@ -202,6 +202,7 @@ async def test_record_command_follows_both_streams_of_a_running_keeper(
     async def trace(response: httpx.Response) -> None:
         request = response.request
         assert request.url.host == "127.0.0.1"
+        assert request.headers["cookie"] == "ytc_invitation=" + settings.invitation
         calls.append((request.method, request.url.path))
         if request.url.path == "/api/runs":
             assert json.loads(request.content) == {"errand": "Dinner"}
@@ -231,6 +232,7 @@ async def test_record_command_follows_both_streams_of_a_running_keeper(
     recorded = json.loads(playback.content)
     assert private not in target.read_text()
     assert private not in caplog.text
+    assert settings.invitation not in target.read_text() + caplog.text
     assert recorded["version"] == 1
     events = recorded["events"]
     assert [i for i, (_, kind, _) in enumerate(events) if kind == "snapshot"] == [0]

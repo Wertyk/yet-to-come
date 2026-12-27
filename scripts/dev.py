@@ -44,6 +44,7 @@ else:
     from rehearse import local_ghosts, sandbox
 
 TICKET_OFFICE = "seats@northern-rail.example"
+LOCAL_INVITATION = "snowy-night-rehearsal1"
 
 
 class ScriptedModel:
@@ -267,6 +268,8 @@ def scripted_app(scene: str, pace: float = 1) -> FastAPI:
     settings = Settings(
         world="demo",
         database=":memory:",
+        invitation=LOCAL_INVITATION if scene == "invitation" else "",
+        open_to_all=False,
         client_address_header="X-Rehearsal-Visitor" if scene == "visitor-limit" else "",
     )
     app = service_app(
@@ -323,6 +326,8 @@ async def serve(*, real: bool, scene: str) -> None:
             app = service_app(ghosts.settings(settings), replay_path=Path("tests/fixtures/replay.json"))
         else:
             app = scripted_app(scene)
+            if scene == "invitation":
+                print(f"Local invitation: http://127.0.0.1:8000/invite/{LOCAL_INVITATION}", flush=True)  # noqa: T201
         config = uvicorn.Config(app, host="127.0.0.1", port=8000, server_header=False, access_log=False)
         await uvicorn.Server(config).serve()
 
@@ -334,6 +339,7 @@ if __name__ == "__main__":
     mode.add_argument(
         "--scene",
         choices=(
+            "invitation",
             "tombstone",
             "all-closed",
             "refused",

@@ -58,6 +58,11 @@ class Provision:
         if error is not None:
             assert error in result.stderr
         assert "@" not in result.stdout + result.stderr
+        if self.state.exists():
+            keeper = self.read()["sprites"].get(KEEPER, {})
+            if invitation := keeper.get("invitation"):
+                assert invitation not in result.stdout + result.stderr + log.read_text()
+                assert invitation not in repr(keeper["services"])
         return [json.loads(line) for line in log.read_text().splitlines()]
 
 
@@ -146,7 +151,7 @@ def test_changed_release_restarts_keeper_once(provision: Provision) -> None:
     assert not changes(provision())
 
 
-@pytest.mark.parametrize("file", ["settings", "story"])
+@pytest.mark.parametrize("file", ["settings", "story", "invitation"])
 @pytest.mark.parametrize("when", ["before", "during"])
 def test_same_release_keeper_reloads_changed_files(provision: Provision, file: str, when: str) -> None:
     state = provision.read()
@@ -477,6 +482,10 @@ def test_newly_registered_service_is_checked_before_use(provision: Provision) ->
 def test_public_options_reach_only_the_keeper_service(provision: Provision, monkeypatch: pytest.MonkeyPatch) -> None:
     options = {
         "YTC_PUBLIC_URL": "https://house.example/",
+        "YTC_FILM_URL": "https://film.example/",
+        "YTC_CODE_URL": "https://code.example/",
+        "YTC_LIMITS_URL": "https://code.example/#limits",
+        "YTC_OPEN_TO_ALL": "true",
         "YTC_CLIENT_ADDRESS_HEADER": "Example-Visitor",
         "YTC_STARTS_PER_DAY": "39",
         "YTC_CHOICES_PER_DAY": "9",

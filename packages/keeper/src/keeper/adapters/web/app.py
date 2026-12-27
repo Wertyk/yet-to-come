@@ -17,6 +17,7 @@ from starlette.types import ASGIApp, Lifespan, Message, Receive, Scope, Send
 from ytc_contract.messages import Ghost
 
 from keeper.adapters.web.events import Events
+from keeper.adapters.web.invitation import Invitation
 from keeper.adapters.web.readings import PageReadings
 from keeper.adapters.web.recording import Playback
 from keeper.adapters.web.views import GHOSTS, View, Views
@@ -57,8 +58,8 @@ def exhausted(exc: DailyLimit, *, choices: bool = False) -> JSONResponse:
     )
 
 
-def page_source(public_url: str) -> str:
-    html = (STATIC / "index.html").read_text(encoding="utf-8")
+def page_source(public_url: str, template: Path = STATIC / "index.html") -> str:
+    html = template.read_text(encoding="utf-8")
     if not public_url:
         return html
     base = escape(public_url.rstrip("/"))
@@ -69,6 +70,17 @@ def page_source(public_url: str) -> str:
         card = "summary_large_image"
     tags.append(f'<meta name="twitter:card" content="{card}">')
     return html.replace("</head>", "\n".join(tags) + "\n</head>")
+
+
+def closed_page(public_url: str, views: Views) -> str:
+    html = page_source(public_url, STATIC.parent / "closed.html")
+    links = []
+    for key, label in (("film", "Watch the film"), ("code", "Read the code")):
+        href = views.links.get(key, "")
+        if href.lower().startswith(("https://", "http://")):
+            links.append(f'<a href="{escape(href)}">{label}</a>')
+    nav = '<nav aria-label="Project">' + "".join(links) + "</nav>" if links else ""
+    return html.replace("<!--links-->", nav)
 
 
 def _valid_text(value: object, limit: int) -> bool:
@@ -89,23 +101,30 @@ def busy(sentence: str = BUSY) -> JSONResponse:
 
 
 class ResponsePolicy:
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, invitation: Invitation | None) -> None:
         self.app = app
+        self.invitation = invitation
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         started = False
+        path = scope["path"]
+        gate = self.invitation
+        if gate and path in gate.open_paths:
+            gate = None
 
         async def headers(message: Message) -> None:
             nonlocal started
             if message["type"] == "http.response.start":
                 started = True
                 message["headers"].extend((k.encode(), v.encode()) for k, v in HEADERS.items())
-                if scope["path"].startswith("/api/"):
+                if self.invitation is not None:
+                    message["headers"].append((b"x-robots-tag", b"noindex"))
+                if gate or path.startswith("/api/"):
                     message["headers"].append((b"cache-control", b"no-store"))
-                elif scope["path"].startswith(("/static/house/", "/static/sound/")) and message["status"] in (
+                elif path.startswith(("/static/house/", "/static/sound/")) and message["status"] in (
                     200,
                     206,
                     304,
@@ -115,6 +134,9 @@ class ResponsePolicy:
 
         try:
             request = Request(scope, receive)
+            if gate and (response := gate.check(request)) is not None:
+                await response(scope, receive, headers)
+                return
             is_json = request.headers.get("content-type", "").partition(";")[0].strip().lower() == "application/json"
             if scope["method"] == "POST" or is_json:
                 if not is_json:
@@ -208,16 +230,21 @@ def create_app(
     lifespan: Lifespan[FastAPI] | None = None,
     *,
     public_url: str = "",
+    invitation: str = "",
     visitors: Visitors | None = None,
     replay: Playback | None = None,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
-    app.add_middleware(ResponsePolicy)
+    gate = None
+    if invitation:
+        gate = Invitation(invitation, STATIC, closed_page(public_url, views), secure=public_url.startswith("https://"))
+    app.add_middleware(ResponsePolicy, invitation=gate)
     inbox = PageReadings[str, View](1, monotonic)
     chapters = PageReadings[tuple[str, int], dict[str, str]](8, monotonic)
 
     html = page_source(public_url)
+    html = html.replace("<!--invited-->", "an invitation and " if gate else "")
     if replay:
         recording = html.replace("<body>", '<body class="replaying"><strong id="replay-label">REPLAY</strong>')
         recording = recording.replace("<!--recording-->", f'<p id="recorded">{escape(replay.label)}</p>')

@@ -414,6 +414,7 @@ def connected(tmp_path: Path, *, runs: str = "Runs", book: str = "Book of Future
     story.write_text("{}")
     return Settings(
         world="connected",
+        open_to_all=True,
         world_folder=world,
         runs_folder=runs,
         book_folder=book,

@@ -663,9 +663,11 @@ async function inbox(attempt = 0) {
   try {
     await loadWorld();
     haveWorld = true;
-  } catch {
+  } catch (error) {
     haveWorld = false;
-    if (attempt < worldPauses.length) {
+    if (error.status === 403) {
+      $('#world').textContent = message.textContent = explain(error);
+    } else if (attempt < worldPauses.length) {
       $('#world').textContent = 'The inbox is taking longer to open. You can still send an errand.';
       worldRetry = setTimeout(() => inbox(attempt + 1), worldPauses[attempt]);
     } else {
@@ -714,8 +716,8 @@ async function playRecording() {
     prompt.hidden = false;
     player = playback(events, render);
     player.start();
-  } catch {
-    message.textContent = 'The recording could not be opened. Reload to try again.';
+  } catch (error) {
+    message.textContent = error.status === 403 ? explain(error) : 'The recording could not be opened. Reload to try again.';
     $('#another').hidden = false;
   }
 }

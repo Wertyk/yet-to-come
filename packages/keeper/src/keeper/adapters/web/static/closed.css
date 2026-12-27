@@ -1,0 +1,85 @@
+/* A smaller house leaves the street in view on both sides. */
+.closed {
+  display: grid;
+  place-items: center;
+  min-height: 100svh;
+  padding-block: 12px 26px;
+}
+.closed .house {
+  --gutter: clamp(9px, 2vw, 16px);
+  --door-height: clamp(130px, min(38vw, 23svh), 210px);
+  container-type: inline-size;
+  width: min(94vw, clamp(420px, 72svh, 660px));
+  padding-bottom: 0;
+  text-align: center;
+}
+.closed h1 {
+  font-size: 12cqi;
+  padding-top: .25em;
+  margin-bottom: -1.05em;
+  white-space: normal;
+  text-wrap: balance;
+}
+.closed .roof { aspect-ratio: 2000 / 396 }
+.closed .brick {
+  padding: clamp(14px, 4cqi, 25px) 5% 40px;
+  background-size: clamp(220px, 55cqi, 340px);
+}
+.closed .desk {
+  max-width: 510px;
+  margin: 0 auto;
+  padding: 24px clamp(12px, 4cqi, 22px) 14px;
+  text-wrap: balance;
+  font-size: clamp(1rem, 3.4cqi, 1.2rem);
+}
+.closed p { margin: 0 }
+.closed p:first-child {
+  font: 400 clamp(1.05rem, 3.85cqi, 1.45rem)/1.25 var(--display);
+  margin-bottom: .35em;
+}
+.closed nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: clamp(16px, 5cqi, 32px);
+  margin-top: 6px;
+}
+.closed a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: bold;
+  color: var(--wood);
+}
+.closed a:hover { color: var(--brick) }
+.upstairs {
+  position: relative;
+  display: flex;
+  justify-content: space-evenly;
+  margin-top: clamp(16px, 4cqi, 26px);
+}
+.closed .shut {
+  position: relative;
+  top: auto;
+  flex: 0 0 12cqi;
+  filter: brightness(.78) drop-shadow(0 6px 5px rgb(3 7 20 / 65%));
+  border-radius: 50% 50% 0 0 / 17% 17% 0 0;
+  background: linear-gradient(90deg, #102b23 49%, #061410 50%, #102b23 51%);
+}
+.closed .stoop { padding-bottom: 8px }
+.closed .door::before {
+  inset: 3% 12% 0;
+  border-radius: 50% 50% 0 0 / 22% 22% 0 0;
+  background: linear-gradient(#ffe0a0 18%, var(--brick) 19%);
+  box-shadow: 0 0 42px 12px rgb(255 190 92 / 48%);
+  opacity: 1;
+}
+.closed .stoop::after {
+  content: "";
+  position: absolute;
+  inset: auto -6% -16px;
+  height: 28px;
+  border-radius: 50%;
+  background: linear-gradient(#e2e8fc, var(--drift));
+  box-shadow: 0 10px 20px rgb(11 22 49 / 35%);
+}

@@ -455,12 +455,15 @@ class Views:
         limits_url: str = "",
         rehearsal: str = "",
         *,
+        film_url: str = "",
         name_inboxes: Callable[[str], str] = str,
     ) -> None:
         aliases = household_names(addresses)
         self.names = lambda text: aliases(name_inboxes(text))
         self.rehearsal = rehearsal
         self.links = {"code": code_url, "limits": limits_url}
+        if film_url:
+            self.links["film"] = film_url
 
     def _public(self, value: object, visible: str | None = None) -> object:
         if isinstance(value, _Literal):

@@ -34,6 +34,9 @@ def scan(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
         ("mail&commat;" + "agentmail.to", "email"),
         (r"mail%255Cu0040" + "agentmail.to", "email"),
         ("ghp%5F" + "a" * 36, "GitHub"),
+        ("https://house.example/invite/" + "aB_-" * 4, "invitation link"),
+        ("%252Finvite%252F" + "AB9_" * 6, "invitation link"),
+        (r"\u002finvite\/" + "a" * 22, "invitation link"),
         ("mail@" + "family.example.invalid", "email"),
         ("FlyV1 " + "x" * 36, "Fly"),
         ("fm2_" + "Xy9-" * 12, "Fly"),
@@ -79,6 +82,7 @@ def test_public_check_scopes_exceptions_and_accepts_multiple_files(tmp_path: Pat
     note = tmp_path / "note"
     note.write_text(
         "Mia@Family.Example m@example.com m@EXAMPLE.net m@example.org\n"
+        "/invite/<token> /invite/example\n"
         "https://agentmail.to https://api.box.com https://ollama.com /Users/*/Contacts.csv"
     )
     result = scan(tmp_path, "note", "tests")
@@ -338,7 +342,8 @@ def test_public_check_reads_old_versions(tmp_path: Path) -> None:
     catalogue = json.dumps({"connections": [{"provider": "box", "id": "hidden-id"}]})
     address = "mail%2540" + "agentmail.to"
     note = f"Setup {catalogue}\n{address}"
-    old = json.dumps({"org_id": "hidden-id", "link": address})
+    invitation = "/invite/" + "Xy9-" * 6
+    old = json.dumps({"org_id": "hidden-id", "link": address, "invitation": invitation})
     removed = load(
         "commit refs/heads/catalogue\n"
         f"committer {author} 1000000002 +0000\ndata {len(note)}\n{note}\n"
@@ -350,6 +355,8 @@ def test_public_check_reads_old_versions(tmp_path: Path) -> None:
     for name, reason in (("commit", "connector"), ("old.json", "org_id"), ("old.json", "email"), ("commit", "email")):
         assert any(name in line and reason in line for line in removed.stderr.splitlines())
     assert "hidden-id" not in removed.stderr
+    assert "old.json:1: invitation link" in removed.stderr
+    assert invitation not in removed.stderr + removed.stdout
     # The same blob gets a non-test path on another branch. Both bad files are then removed.
     result = load(
         "commit refs/heads/side\n"

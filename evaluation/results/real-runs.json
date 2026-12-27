@@ -1,0 +1,243 @@
+{
+ "what": "Every errand given to the deployed keeper with the real AgentMail inboxes, the real Box folder and Ollama Cloud, in order. Nothing is left out: runs without a choice and the failed one are listed. All errands were given by the authors while testing, several times the same one.",
+ "model": "deepseek-v4.1-flash",
+ "runs": [
+  {
+   "started day (UTC)": "2026-12-26",
+   "errand": "Sort out dinner on the 30th.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": null
+  },
+  {
+   "started day (UTC)": "2026-12-26",
+   "errand": "Sort out dinner on the 30th.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T00:14Z",
+   "result": "verified",
+   "changes written": 8,
+   "promises": 9,
+   "came true": 9
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Send Sam the December hours he asked for.",
+   "visitor letter": false,
+   "futures": "failed",
+   "chosen": null
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Sort out dinner on the 30th.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T00:17Z",
+   "result": "verified",
+   "changes written": 8,
+   "promises": 9,
+   "came true": 9
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Send Sam the December hours he asked for.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "present",
+   "carried out at": "2026-12-27T00:18Z",
+   "result": "verified",
+   "changes written": 2,
+   "promises": 3,
+   "came true": 3
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Get me ready for New Year's Eve.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "past",
+   "carried out at": "2026-12-27T00:20Z",
+   "result": "verified",
+   "changes written": 1,
+   "promises": 2,
+   "came true": 2
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Sort out dinner on the 30th.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T00:21Z",
+   "result": "verified",
+   "changes written": 8,
+   "promises": 9,
+   "came true": 9
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Get me ready for New Year's Eve.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "present",
+   "carried out at": "2026-12-27T00:23Z",
+   "result": "verified",
+   "changes written": 2,
+   "promises": 3,
+   "came true": 3
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Sort out dinner on the 30th.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T07:33Z",
+   "result": "verified",
+   "changes written": 8,
+   "promises": 9,
+   "came true": 9
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Send Sam the December hours he asked for.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T07:35Z",
+   "result": "verified",
+   "changes written": 7,
+   "promises": 8,
+   "came true": 8
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Get me ready for New Year's Eve.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "present",
+   "carried out at": "2026-12-27T07:38Z",
+   "result": "verified",
+   "changes written": 2,
+   "promises": 3,
+   "came true": 3
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Get me ready for New Year's Eve.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T07:46Z",
+   "result": "verified",
+   "changes written": 8,
+   "promises": 9,
+   "came true": 9
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Sort out dinner on the 30th.",
+   "visitor letter": true,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T08:58Z",
+   "result": "verified",
+   "changes written": 8,
+   "promises": 9,
+   "came true": 9
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Send Sam the December hours he asked for.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": null
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Sort out dinner on the 30th.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T09:47Z",
+   "result": "verified",
+   "changes written": 8,
+   "promises": 9,
+   "came true": 9
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Send Sam the December hours he asked for.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T09:48Z",
+   "result": "verified",
+   "changes written": 8,
+   "promises": 9,
+   "came true": 9
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Answer the letters that need only one sentence.",
+   "visitor letter": true,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T09:55Z",
+   "result": "verified",
+   "changes written": 8,
+   "promises": 9,
+   "came true": 9
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Answer the letters that need only one sentence.",
+   "visitor letter": true,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T10:17Z",
+   "result": "verified",
+   "changes written": 5,
+   "promises": 6,
+   "came true": 6
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Sort out dinner on the 30th.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T10:45Z",
+   "result": "verified",
+   "changes written": 7,
+   "promises": 8,
+   "came true": 8
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Sort out dinner on the 30th.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T11:29Z",
+   "result": "verified",
+   "changes written": 8,
+   "promises": 9,
+   "came true": 9
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Answer the letters that need only one sentence.",
+   "visitor letter": true,
+   "futures": "ready",
+   "chosen": "past",
+   "carried out at": "2026-12-27T11:30Z",
+   "result": "verified",
+   "changes written": 2,
+   "promises": 3,
+   "came true": 3
+  }
+ ]
+}

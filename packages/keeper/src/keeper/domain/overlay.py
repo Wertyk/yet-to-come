@@ -202,6 +202,25 @@ def _apply_box(effect: CreateFolder | UploadFile, files: dict[str, StoredFile], 
     files[path] = StoredFile(storage_id, stored_path, effect.sha1, len(effect.content))
 
 
+def executable_calendar(
+    seed: tuple[CalendarEvent, ...], effects: Iterable[Effect], dropped: frozenset[str]
+) -> tuple[dict[str, CalendarEvent], dict[str, int]]:
+    """Return surviving events by UID and the original index of each surviving addition."""
+    events = {event.uid: event for event in seed}
+    last_added: dict[str, int] = {}
+    for index, effect in enumerate(effects):
+        if not isinstance(effect, UpdateCalendar) or effect.id in dropped:
+            continue
+        for uid, event in effect.changes().items():
+            if event is None:
+                events.pop(uid, None)
+                last_added.pop(uid, None)
+            else:
+                events[uid] = event
+                last_added[uid] = index
+    return events, last_added
+
+
 def overlay_calendar(seed: tuple[CalendarEvent, ...], effects: Iterable[Effect]) -> tuple[CalendarEvent, ...]:
     events = {e.uid: e for e in seed}
     for effect in effects:

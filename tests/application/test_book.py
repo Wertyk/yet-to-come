@@ -1,14 +1,31 @@
 import asyncio
+from dataclasses import replace
 
 import pytest
+from keeper.adapters.web.views import Views
 from keeper.application.ports import Event, FileWriter, Run
-from keeper.application.write_book import WriteBook
+from keeper.application.write_book import WriteBook, documents
 from keeper.domain.book import PAGES
+from keeper.domain.judge import Flag, FlagKind, Verdict
 from keeper.domain.prophecy import SentMessage
 from keeper.domain.world import StoredFile
 
 from tests.application.fakes import FAMILY, OWNER, Desk, MemoryFiles, MemoryFileWriter, tool
 from tests.application.test_driver import driver
+
+
+@pytest.mark.parametrize("kind", list(FlagKind))
+async def test_every_flag_has_a_label_in_the_book_and_window(desk: Desk, kind: FlagKind) -> None:
+    addresses = {"owner": OWNER, "family": FAMILY, "work": "work@test.example"}
+    run = await desk.dream()
+    await desk.commit(run.id, "past")
+    flag = Flag(kind, "Dinner at 2026-12-30T19:00:00-05:00")
+    future = replace(run.future("past"), verdict=Verdict((flag,)))
+    saved = replace(desk.repo.runs[run.id], futures=(future,))
+    page = documents(saved, addresses)["past.md"]
+    assert page.split("## Flags")[1].strip().startswith("- ")
+    (label,) = Views(addresses).run(saved, {})["ghosts"]["past"]["flags"]
+    assert label["text"].strip()
 
 
 @pytest.mark.parametrize("writes_first", [True, False])

@@ -3,13 +3,47 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from keeper.domain.book import Life, calendar_reading, chapter
-from keeper.domain.effects import SendEmail, UpdateCalendar
-from keeper.domain.judge import Flag, FlagKind, Verdict
-from keeper.domain.prophecy import Observation, Outcome, Prediction, compare, predictions
-from keeper.domain.world import CalendarEvent
+import pytest
+from keeper.domain.book import PAGES, Life, calendar_reading, chapter
+from keeper.domain.effects import Journal, SendEmail, UpdateCalendar
+from keeper.domain.judge import Flag, FlagKind, Verdict, judge
+from keeper.domain.prophecy import Observation, Outcome, Prediction, compare, executable, predictions
+from keeper.domain.world import CalendarEvent, World
 
 ADDRESSES = {"owner": "noa@owner.example", "family": "family@home.example", "work": "sam@work.example"}
+
+
+@pytest.mark.parametrize("chosen", ["past", "future"])
+def test_withdrawn_change_is_marked_even_in_an_unchosen_chapter(world: World, chosen: str) -> None:
+    call = replace(world.events[0], title="Call with Sam")
+    world = replace(world, events=(call,))
+    dinner = replace(call, uid="dinner", title="Dinner")
+    journal = Journal(
+        (
+            UpdateCalendar("add", added=(dinner,)),
+            UpdateCalendar("remove", removed=(call.uid,), requires_overlap=(dinner.uid,)),
+            UpdateCalendar("withdraw", removed=(dinner.uid,)),
+        )
+    )
+    past = Life("past", True, "No changes.", (), Verdict(()), world.events, predictions(()))
+    future = Life(
+        "future",
+        True,
+        "Done.",
+        journal.effects,
+        judge(world, journal, frozenset()),
+        world.events,
+        predictions(executable(world, journal)),
+    )
+    pages = chapter("Cancel dinner.", (past, future), chosen, None, ADDRESSES)
+    assert set(pages) == set(PAGES)
+    story = pages["yet-to-come.md"]
+    changes, flags = story.split("## Flags")
+    assert changes.count("Only in the dream, not carried out") == 1
+    assert "Only in the dream, not carried out" in changes.split("### Change 2")[1].split("### Change 3")[0]
+    assert "Remove “Call with Sam”" in changes
+    assert "Call with Sam" in flags
+    assert "Call with Sam" not in pages["prophecy.md"]
 
 
 def test_letter_is_a_block_even_with_markdown() -> None:

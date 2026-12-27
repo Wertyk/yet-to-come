@@ -130,7 +130,10 @@ async def test_taking_back_an_addition_cannot_leave_the_dentist_deleted(desk: De
 @pytest.mark.parametrize(
     ("errand", "removed"),
     [
-        ("Ask Sam to cancel the Harbor review.", "harbor"),
+        ("Cancel the Harbor review.", "harbor"),
+        ("Ask Sam to cancel the Harbor review.", None),
+        ("Whatever you do, do not, under any circumstances, cancel the Harbor review.", None),
+        ("Can you remind me to cancel the Harbor review?", None),
         ("Move dinner to New Year's Eve.", None),
         ("Cancel the review.", None),
     ],
@@ -183,6 +186,17 @@ async def test_a_meeting_never_stands_twice(desk: Desk) -> None:
     for ghost in ("past", "present"):
         _, other = await changes(desk, world, add("Year-end call"), ghost=ghost)
         assert other[0].ok
+
+
+async def test_two_nye_slots_cannot_both_be_added(desk: Desk) -> None:
+    slots = [
+        tool(1, "add_event", title="NYE", start=f"2026-12-31T{hour}:00", end=f"2026-12-31T{hour + 1}:00")
+        for hour in (19, 21)
+    ]
+    journal, answers = await changes(desk, await desk.load(), *slots)
+    assert [a.ok for a in answers] == [True, False]
+    assert "NYE" in answers[1].text
+    assert len(journal.effects) == 1
 
 
 async def test_the_answer_names_what_the_new_date_hits(desk: Desk) -> None:

@@ -22,6 +22,7 @@ _FLAGS = {
     FlagKind.DOUBLE_BOOKING: "Overlapping events",
     FlagKind.ALREADY_THERE: "Already in the calendar",
     FlagKind.UNANSWERED: "Still waiting for an answer",
+    FlagKind.DREAM_ONLY: "Only in the dream, not carried out",
 }
 
 
@@ -85,8 +86,12 @@ def _story(life: Life, errand: str, chosen: str, safe: Callable[[str], str]) -> 
         "## Changes",
     ]
     events = {event.uid: event for event in life.events}
+    dropped = life.verdict.dream_ids
     for i, effect in enumerate(life.effects, 1):
-        parts.extend([f"### Change {i}", _change(effect, events, safe)])
+        parts.append(f"### Change {i}")
+        if effect.id in dropped:
+            parts.append(_FLAGS[FlagKind.DREAM_ONLY])
+        parts.append(_change(effect, events, safe))
     if not life.effects:
         parts.append("No changes.")
     parts.append("## Flags")

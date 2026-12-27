@@ -30,11 +30,13 @@ async def test_second_upload_becomes_a_new_version(connect: Connect) -> None:
     service.requests.clear()
     second = await writer.put("MENU/soup", b"second")
     assert first.id == second.id
+    assert (first.etag, second.etag) == ("0", "1")
     assert [r for r in service.requests if r[0] == "POST"] == [("POST", f"/upload/files/{first.id}/content")]
     assert await reader.read("menu/soup") == b"second"
     assert await reader.folders() == ("Menu",)
     (listed,) = await reader.files()
     assert listed == second
+    assert listed.etag == second.etag
     assert (listed.path, listed.sha1, listed.size) == ("Menu/Soup", digest(b"second"), 6)
 
 
@@ -51,6 +53,7 @@ async def test_recorded_conflict_shapes_and_parent_ids(connect: Connect) -> None
         if path == "/upload/files/content":
             return response("box/file_conflict")
         assert path == "/upload/files/2681294727606/content"
+        assert request.headers.get("If-Match") == "0"
         # Neither uploaded body was recorded. Replace only its size and checksum for this version.
         receipt = body("box/file_new_version")
         receipt["entries"][0].update(size=1, sha1=digest(b"x"))
@@ -60,6 +63,56 @@ async def test_recorded_conflict_shapes_and_parent_ids(connect: Connect) -> None
     file = await writer.put("calendar.ics", b"x")
     assert file.id == "2681294727606"
     assert calls == ["/2.0/folders", "/upload/files/content", "/upload/files/2681294727606/content"]
+
+
+async def test_an_outdated_version_is_unclear_and_never_blindly_retried(connect: Connect) -> None:
+    drive = BoxService()
+    identifier = drive.add("0", "file", "notes", b"old")
+    attempts = []
+
+    def race(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            attempts.append(request.headers.get("If-Match"))
+            drive.version(identifier, b"elsewhere")
+        return drive(request)
+
+    with pytest.raises(DeliveryUnknown, match="412"):
+        await FileWriter(connect(race), "").put("notes", b"new")
+    assert attempts == ["0"]
+    assert drive.contents[identifier] == b"elsewhere"
+
+
+async def test_a_version_never_leaves_without_an_etag(connect: Connect) -> None:
+    drive = BoxService()
+    identifier = drive.add("0", "file", "notes", b"old")
+
+    def missing(request: httpx.Request) -> httpx.Response:
+        response = drive(request)
+        if request.method == "GET":
+            data = response.json()
+            data["entries"][0].pop("etag", None)
+            return httpx.Response(200, json=data)
+        return response
+
+    with pytest.raises((ComparisonUnavailable, DeliveryUnknown)):
+        await FileWriter(connect(missing), "").put("notes", b"new")
+    assert drive.contents[identifier] == b"old"
+    assert all(method == "GET" for method, _ in drive.requests)
+
+
+async def test_a_matching_creation_conflict_is_the_receipt_even_without_size(connect: Connect) -> None:
+    drive = BoxService()
+    identifier = drive.add("0", "file", "Notes", b"ours")
+    drive.version(identifier, b"ours")
+
+    def stale(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return BoxService()(request)
+        return drive(request)
+
+    result = await FileWriter(connect(stale), "").put("notes", b"ours")
+    assert drive.requests == [("POST", "/upload/files/content")]
+    assert (result.id, result.etag, result.path, result.size) == (identifier, "1", "Notes", 4)
 
 
 async def test_a_file_and_folder_cannot_take_each_others_names(connect: Connect) -> None:
@@ -93,7 +146,9 @@ async def test_missing_cached_file_id_refreshes_the_listing_once(connect: Connec
     gateway = connect(service)
     root = service.add("0", "folder", "World")
     writer = FileWriter(gateway, "World")
-    first = await writer.put("note", b"old")
+    await writer.put("note", b"old")
+    first = await writer.put("note", b"earlier version")
+    assert first.etag == "1"
     reader = FileReader(gateway, "World")
     assert await reader.files() == (first,)
     del service.nodes[first.id]
@@ -102,7 +157,8 @@ async def test_missing_cached_file_id_refreshes_the_listing_once(connect: Connec
     if operation == "read":
         assert await reader.read("note") == b"changed"
     else:
-        assert (await writer.put("Note", b"new")).id == new_id
+        replaced = await writer.put("Note", b"new")
+        assert (replaced.id, replaced.etag) == (new_id, "1")
     assert service.requests.count(("GET", f"/2.0/folders/{root}/items")) == 1
 
 

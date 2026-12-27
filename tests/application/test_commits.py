@@ -161,6 +161,18 @@ async def test_restart_after_the_file_retry_never_makes_a_third_attempt(desk: De
     assert desk.faults.calls == ["put note", "put note"]
 
 
+async def test_recovery_stops_before_retrying_over_an_unrelated_file(desk: Desk) -> None:
+    run = await desk.dream([tool(1, "save_file", path="note", content_b64="eA=="), send(2)])
+    desk.faults.script["put note"].append("crash_before")
+    with pytest.raises(asyncio.CancelledError):
+        await desk.commit(run.id, "past")
+    desk.files_of(run.id).contents["Note"] = b"unrelated"
+    commit = await desk.commit_with(desk.allowed).resume(run.id)
+    assert [s.status for s in commit.steps] == ["unknown", "pending"]
+    assert desk.faults.calls == ["put note"]
+    assert desk.files_of(run.id).contents == {"Note": b"unrelated"}
+
+
 async def test_run_writes_create_missing_parents_and_preserve_box_spelling(desk: Desk) -> None:
     desk.seed.directories.update({"Family", "Family/December"})
     run = await desk.dream(

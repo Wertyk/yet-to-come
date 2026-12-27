@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from ytc_contract.messages import FILE_BYTES
 
 from keeper.adapters.gateway import Gateway, Multipart, ReadFailure, WriteRejected
+from keeper.application.errors import DeliveryUnknown
 from keeper.domain.world import StoredFile, check_path, path_key
 
 
@@ -23,11 +24,12 @@ class _Item(BaseModel):
     name: str
     sha1: str | None = None
     size: int | None = Field(default=None, ge=0)
+    etag: str | None = None
 
     def file(self, path: str) -> StoredFile:
-        if self.type != "file" or not self.sha1 or self.size is None:
+        if self.type != "file" or not self.sha1 or self.size is None or not self.etag:
             raise ValueError("Missing file metadata.")
-        return StoredFile(self.id, path, self.sha1, self.size)
+        return StoredFile(self.id, path, self.sha1, self.size, etag=self.etag)
 
 
 class _Page(BaseModel):
@@ -101,7 +103,7 @@ class _Tree:
                 "list a Box folder",
                 f"/2.0/folders/{quote(parent.id, safe='')}/items",
                 _Page.model_validate_json,
-                params={"fields": "id,type,name,sha1,size", "limit": "1000", "offset": str(offset)},
+                params={"fields": "id,type,name,sha1,size,etag", "limit": "1000", "offset": str(offset)},
             )
             if page.offset != offset or (not page.entries and offset < page.total_count):
                 raise ReadFailure(
@@ -276,7 +278,18 @@ class FileWriter(_Tree):
         self._check(path)
         return await self._with_current_ids(lambda: self._put(path, content, replace_ids))
 
-    async def _put(self, path: str, content: bytes, replace_ids: frozenset[str] | None) -> StoredFile:
+    async def put_if_unchanged(self, path: str, content: bytes, previous_sha1: str | None) -> StoredFile:
+        self._check(path)
+        allowed = frozenset({previous_sha1}) if previous_sha1 is not None else frozenset()
+        return await self._with_current_ids(lambda: self._put(path, content, None, allowed))
+
+    async def _put(
+        self,
+        path: str,
+        content: bytes,
+        replace_ids: frozenset[str] | None,
+        replace_digests: frozenset[str] | None = None,
+    ) -> StoredFile:
         directory, _, name = path.rpartition("/")
         parent = await self._directory(_join(self._root, directory) if directory else self._root)
         checksum = sha1(content, usedforsecurity=False).hexdigest()
@@ -300,7 +313,8 @@ class FileWriter(_Tree):
                 ("file", (name, content, "application/octet-stream")),
             ]
 
-        known = self._index.files.get(path_key(path))
+        key = path_key(path)
+        known = self._index.files.get(key)
         if known is None:
             result = await self._gateway.write_json(
                 "upload a file",
@@ -310,18 +324,34 @@ class FileWriter(_Tree):
                 conflict=lambda data: _Conflict.item(data, "file", name),
             )
             if isinstance(result, StoredFile):
-                self._index.files[path_key(path)] = result
+                self._index.files[key] = result
                 return result
+            if result.parent is not None and result.parent.id != parent.id:
+                raise DeliveryUnknown("The conflicting file is in a different folder.")
             identifier, spelling = result.id, result.name
+            etag, digest, size = result.etag, result.sha1, result.size
         else:
             identifier, spelling = known.id, known.path.rpartition("/")[2]
+            etag, digest, size = known.etag, known.sha1, known.size
         if replace_ids is not None and identifier not in replace_ids:
             raise ValueError("An unmanaged file occupies a seed path.")
-        file = await self._gateway.write_json(
-            "upload a file version",
-            f"/upload/files/{quote(identifier, safe='')}/content",
-            lambda data: receipt(data, identifier),
-            files=parts({"name": spelling}),
-        )
-        self._index.files[path_key(path)] = file
+        if not etag or etag == "*" or not digest:
+            raise DeliveryUnknown("Missing Box file version metadata.")
+        if digest.casefold() == checksum:
+            # A creation conflict may omit size. Its digest identifies our completed upload.
+            if size is not None and size != len(content):
+                raise DeliveryUnknown("The file size differs.")
+            actual = self._relative(_join(parent.path, spelling))
+            file = StoredFile(identifier, actual, checksum, len(content), etag=etag)
+        else:
+            if replace_digests is not None and digest.casefold() not in replace_digests:
+                raise DeliveryUnknown("The file changed before the upload.")
+            file = await self._gateway.write_json(
+                "upload a file version",
+                f"/upload/files/{quote(identifier, safe='')}/content",
+                lambda data: receipt(data, identifier),
+                files=parts({"name": spelling}),
+                if_match=etag,
+            )
+        self._index.files[key] = file
         return file

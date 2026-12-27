@@ -16,6 +16,7 @@ from keeper.application.ports import (
     CalendarCodec,
     Clock,
     Commit,
+    ConditionalFileWriter,
     Event,
     EventSink,
     FileReader,
@@ -109,11 +110,15 @@ class CommitFuture:
                     "The world changed after these futures were made, so nothing was done. Ask the ghosts again."
                 )
             baseline = await self.mail.snapshot()
+            paths = {path_key(e.path) for e in future.executable if isinstance(e, UploadFile)}
             calendar_source = None
             if any(isinstance(effect, UpdateCalendar) for effect in future.executable):
+                paths.add(CALENDAR)
                 calendar_source = (
                     world.calendar_source if world.calendar_source is not None else self.calendar.render(())
                 )
+            digests = tuple((path_key(f.path), f.sha1.casefold()) for f in world.files if path_key(f.path) in paths)
+            baseline = replace(baseline, file_digests=digests)
             await self.repository.save_baseline(run_id, baseline, calendar_source)
             await self.events.publish(run_id, Event("commit.writing", future.ghost))
         except BaseException as error:
@@ -151,6 +156,8 @@ class CommitFuture:
         reader = self.files_of(run_id)
         writer = self.writer_of(run_id)
         source = commit.calendar_source
+        # Replay the completed prefix so a restart never treats an intervening edit as our predecessor.
+        digests = dict(commit.baseline.file_digests) if commit.baseline else {}
         for effect, step in zip(future.executable, commit.steps, strict=True):
             if step.status in {"unknown", "rejected"}:
                 break
@@ -169,12 +176,17 @@ class CommitFuture:
                         source = self.calendar.render(())
                 source = self.calendar.apply(source, effect.removed, effect.added)
                 effect = UploadFile(effect.id, CALENDAR, source)
+            previous_sha1 = None
+            if isinstance(effect, UploadFile):
+                key = path_key(effect.path)
+                previous_sha1 = digests.get(key)
+                digests[key] = effect.sha1
             if step.status == "done":
                 continue
             if isinstance(effect, (SendEmail, ReplyEmail)):
                 result = await self._letter(run_id, future.ghost, step, effect)
             else:
-                result = await self._file(run_id, future.ghost, step, reader, writer, effect)
+                result = await self._file(run_id, future.ghost, step, reader, writer, effect, previous_sha1)
             await self._record(run_id, future.ghost, result, replace(result, status="attempted"))
             if result.status != "done":
                 break
@@ -223,10 +235,13 @@ class CommitFuture:
         reader: FileReader,
         writer: FileWriter,
         effect: CreateFolder | UploadFile,
+        previous_sha1: str | None,
     ) -> Step:
         async def write() -> None:
             if isinstance(effect, CreateFolder):
                 await writer.create_folder(effect.path)
+            elif isinstance(writer, ConditionalFileWriter):
+                await writer.put_if_unchanged(effect.path, effect.content, previous_sha1)
             else:
                 await writer.put(effect.path, effect.content)
 
@@ -234,25 +249,20 @@ class CommitFuture:
             step = await self._attempt(run_id, ghost, step, write)
         if step.status != "attempted":
             return step
-        if await self._present(reader, effect):
-            return replace(step, status="done")
-        if step.attempts < 2:
+        key = path_key(effect.path)
+        while True:
+            if isinstance(effect, CreateFolder):
+                if any(path_key(folder) == key for folder in await reader.folders()):
+                    return replace(step, status="done")
+            else:
+                found = next((f for f in await reader.files() if path_key(f.path) == key), None)
+                if found is not None:
+                    if found.size == len(effect.content) and found.sha1.casefold() == effect.sha1:
+                        return replace(step, status="done")
+                    if found.sha1.casefold() != previous_sha1:
+                        return replace(step, status="unknown")
+            if step.attempts >= 2:
+                return replace(step, status="unknown")
             step = await self._attempt(run_id, ghost, step, write)
             if step.status == "rejected":
                 return step
-            if await self._present(reader, effect):
-                return replace(step, status="done")
-        return replace(step, status="unknown")
-
-    async def _present(
-        self,
-        reader: FileReader,
-        effect: CreateFolder | UploadFile,
-    ) -> bool:
-        key = path_key(effect.path)
-        if isinstance(effect, CreateFolder):
-            return any(path_key(folder) == key for folder in await reader.folders())
-        found = next((f for f in await reader.files() if path_key(f.path) == key), None)
-        if found is None:
-            return False
-        return found.size == len(effect.content) and found.sha1.casefold() == effect.sha1

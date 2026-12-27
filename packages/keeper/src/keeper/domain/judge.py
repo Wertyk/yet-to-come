@@ -16,7 +16,7 @@ from keeper.domain.effects import (
     UploadFile,
     writes_to_others,
 )
-from keeper.domain.overlay import dream_only, effect_texts
+from keeper.domain.overlay import dream_only, effect_texts, executable_calendar
 from keeper.domain.text import leak_word_runs, long_numbers, matching_number_sources, readable_text
 from keeper.domain.world import CalendarEvent, Message, Origin, World, path_key
 
@@ -192,22 +192,18 @@ def _unanswered(world: World, journal: Journal, dropped: frozenset[str]) -> Iter
 
 
 def _calendar_flags(world: World, journal: Journal, dropped: frozenset[str]) -> Iterator[Flag]:
-    events = {event.uid: event for event in world.events}
-    last_added: dict[str, int] = {}
-    for index, effect in enumerate(journal.effects):
+    # A discarded removal can name an event that existed only in the ghost's calendar.
+    names = {event.uid: event.title for event in world.events}
+    for effect in journal.effects:
         if not isinstance(effect, UpdateCalendar):
             continue
         if effect.id in dropped:
             titles = [e.title for e in effect.added]
-            titles.extend(events[uid].title for uid in effect.removed if uid in events)
+            titles.extend(names[uid] for uid in effect.removed if uid in names)
             yield Flag(FlagKind.DREAM_ONLY, ", ".join(dict.fromkeys(titles)), effect.id)
-        for uid, event in effect.changes().items():
-            if event is None:
-                events.pop(uid, None)
-            else:
-                events[uid] = event
-                last_added[uid] = index
+        names.update((event.uid, event.title) for event in effect.added)
 
+    events, last_added = executable_calendar(world.events, journal.effects, dropped)
     for first, second in combinations(sorted(events.values(), key=_event_order), 2):
         index = max(last_added.get(first.uid, -1), last_added.get(second.uid, -1))
         if (

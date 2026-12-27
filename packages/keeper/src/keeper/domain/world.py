@@ -85,6 +85,7 @@ class StoredFile:
     sha1: str
     size: int
     content: bytes | None = field(default=None, repr=False, compare=False)
+    etag: str | None = None
 
     def __post_init__(self) -> None:
         check_path(self.path)

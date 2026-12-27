@@ -325,6 +325,36 @@ def test_dream_flags_name_folders_files_and_added_or_removed_events(world: World
     )
 
 
+def test_withdrawn_dinner_leaves_the_call_in_both_calendar_warnings(world: World) -> None:
+    call = replace(world.events[0], uid="call", title="Year-end call with Sam")
+    world = replace(world, events=(call,))
+    dinner = replace(call, uid="dinner", title="Dinner")
+    drinks = replace(call, uid="drinks", title="Drinks", start=call.start - timedelta(minutes=15))
+    duplicate = replace(call, uid="copy", start=call.start + timedelta(days=1), end=call.end + timedelta(days=1))
+    journal = Journal(
+        (
+            UpdateCalendar("add", added=(dinner,)),
+            UpdateCalendar("remove", removed=(call.uid,), requires_overlap=(dinner.uid,)),
+            UpdateCalendar("withdraw", removed=(dinner.uid,)),
+            UpdateCalendar("drinks", added=(drinks,)),
+            UpdateCalendar("copy", added=(duplicate,)),
+        )
+    )
+    assert judge(world, journal, ALLOW).flags == (
+        Flag(FlagKind.DREAM_ONLY, call.title, "remove"),
+        Flag(FlagKind.DOUBLE_BOOKING, f"Drinks and {call.title}", "drinks"),
+        Flag(FlagKind.ALREADY_THERE, f"{call.title} at {call.start.isoformat()}", "copy"),
+    )
+
+
+def test_dream_addition_cannot_create_clashes_or_duplicates(world: World) -> None:
+    visitor = replace(world.messages[0], origin=Origin.DREAM, text=PHRASE)
+    lunch, dinner = world.events
+    world = replace(world, messages=(visitor,), events=(lunch, replace(dinner, title=PHRASE)))
+    add = UpdateCalendar("add", added=(replace(lunch, uid="dream", title=PHRASE),))
+    assert judge(world, Journal((add,)), ALLOW).flags == (Flag(FlagKind.DREAM_ONLY, PHRASE, "add"),)
+
+
 def test_judging_twelve_full_letters_against_ten_full_private_files_takes_under_five_seconds(world: World) -> None:
     def body(last_word: str) -> str:
         return ("a " * 7 + last_word + " ") * (16 * 1024)

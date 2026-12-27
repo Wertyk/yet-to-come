@@ -27,7 +27,7 @@ from ytc_contract.messages import Finished
 
 from tests.adapters.box_service import BoxService
 from tests.adapters.mail_service import FAMILY, INCOMING, MESSAGES, OWNER, MailService
-from tests.adapters.support import Connect, body
+from tests.adapters.support import Connect, body, route
 from tests.application.fakes import NOW, Desk, ManualClock, MemorySink, tool
 
 
@@ -44,6 +44,206 @@ def test_no_adapter_takes_a_key() -> None:
     ):
         parameters = inspect.signature(adapter).parameters
         assert all(not any(word in p.casefold() for word in ("key", "token", "secret", "password")) for p in parameters)
+
+
+def box_commit(desk: Desk, storage: gateway.Gateway, repo: sqlite.RunRepository | None = None) -> CommitFuture:
+    runs = repo or desk.repo
+
+    def files(run_id: str) -> box.FileReader:
+        return box.FileReader(storage, "")
+
+    def writer(run_id: str) -> box.FileWriter:
+        return box.FileWriter(storage, "")
+
+    verify = VerifyProphecy(desk.mail, files, desk.calendar, runs, runs, desk.sink, desk.clock, desk.clock.sleep)
+    return CommitFuture(
+        runs,
+        runs,
+        desk.load,
+        desk.mail,
+        desk.post,
+        files,
+        writer,
+        desk.calendar,
+        verify,
+        desk.sink,
+        desk.clock,
+        desk.clock.sleep,
+        desk.allowed,
+    )
+
+
+async def test_a_late_calendar_upload_loses_after_two_more_versions(connect: Connect) -> None:
+    desk = Desk()
+    call = CalendarEvent("call", "Year-end call with Sam", NOW, NOW)
+    desk.seed.contents["calendar.ics"] = desk.calendar.render((call,))
+    run = await desk.dream(
+        [
+            tool(1, "add_event", title="Dinner", start="2026-12-30T19:00", end="2026-12-30T20:00"),
+            tool(2, "remove_event", uid=call.uid),
+            tool(3, "add_event", title=call.title, start="2026-12-29T15:00", end="2026-12-29T16:00"),
+        ],
+        errand="Move the call with Sam to Tuesday.",
+    )
+    drive = BoxService()
+    versions = []
+
+    def delayed(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and route(request) != "/upload/files/content":
+            versions.append(request)
+            if len(versions) == 1:
+                raise httpx.ReadTimeout("Still pending")
+        return drive(request)
+
+    result = await box_commit(desk, connect(delayed))(run.id, "past")
+    assert result.outcomes
+    assert all(o.came_true for o in result.outcomes)
+    (verified,) = drive.contents.values()
+    assert [e.title for e in desk.calendar.parse(verified)] == ["Dinner", call.title]
+    assert drive(versions[0]).status_code == 412
+    assert [r.headers.get("If-Match") for r in versions] == ["0", "0", "1"]
+    assert list(drive.contents.values()) == [verified]
+
+
+@pytest.mark.parametrize("delay", ["lost_receipt", "pending_creation", "after_verification"])
+async def test_lost_or_delayed_creation_cannot_add_a_second_version(connect: Connect, delay: str) -> None:
+    desk = Desk()
+    run = await desk.dream([tool(1, "save_file", path="Plan.txt", content_b64="SGVsbG8=")])
+    drive = BoxService()
+    uploads = []
+    stale = False
+
+    def delayed(request: httpx.Request) -> httpx.Response:
+        nonlocal stale
+        if request.method == "POST":
+            uploads.append(request)
+            if len(uploads) == 1:
+                if delay == "lost_receipt":
+                    assert drive(request).status_code == 201
+                    stale = True
+                raise httpx.ReadTimeout("No receipt")
+            if delay == "pending_creation" and len(uploads) == 2:
+                # The original creation wins just before the retry reaches Box.
+                assert drive(uploads[0]).status_code == 201
+        if stale:
+            stale = False
+            return BoxService()(request)
+        return drive(request)
+
+    result = await box_commit(desk, connect(delayed))(run.id, "past")
+    assert result.steps[0].status == "done"
+    assert result.outcomes
+    assert all(o.came_true for o in result.outcomes)
+    assert [route(r) for r in uploads] == ["/upload/files/content"] * (1 if delay == "lost_receipt" else 2)
+    if delay == "after_verification":
+        assert drive(uploads[0]).status_code == 409
+    assert list(drive.contents.values()) == [b"Hello"]
+    assert [item["etag"] for item in drive.nodes.values()] == ["0"]
+
+
+@pytest.mark.parametrize(
+    ("concurrent", "expected", "conditions"),
+    [(b"new", "done", ["0"]), (b"old", "done", ["0", "1"]), (b"foreign", "unknown", ["0"])],
+)
+async def test_precondition_failure_rechecks_the_last_completed_upload(
+    connect: Connect, concurrent: bytes, expected: str, conditions: list[str]
+) -> None:
+    desk = Desk()
+    run = await desk.dream(
+        [
+            tool(1, "save_file", path="Plan", content_b64="b2xk"),
+            tool(2, "save_file", path="PLAN", content_b64="bmV3"),
+            tool(3, "create_folder", path="Later"),
+        ]
+    )
+    drive = BoxService()
+    attempts = []
+
+    def race(request: httpx.Request) -> httpx.Response:
+        if (
+            request.method == "POST"
+            and route(request).startswith("/upload/files/")
+            and route(request) != "/upload/files/content"
+        ):
+            attempts.append(request.headers.get("If-Match"))
+            if len(attempts) == 1:
+                drive.version(route(request).split("/")[3], concurrent)
+        return drive(request)
+
+    result = await box_commit(desk, connect(race))(run.id, "past")
+    assert result.steps[1].status == expected
+    assert (result.steps[2].status == "done") == (expected == "done")
+    assert attempts == conditions
+    assert next(iter(drive.contents.values())) == (b"new" if expected == "done" else concurrent)
+
+
+@pytest.mark.parametrize("hide_until_conflict", [True, False])
+async def test_a_foreign_write_between_reconciliation_and_retry_is_never_replaced(
+    connect: Connect, *, hide_until_conflict: bool
+) -> None:
+    desk = Desk()
+    run = await desk.dream([tool(1, "save_file", path="Plan", content_b64="bmV3")])
+    drive = BoxService()
+    lost = False
+
+    def race(request: httpx.Request) -> httpx.Response:
+        nonlocal lost
+        if not lost and request.method == "POST":
+            lost = True
+            raise httpx.ReadTimeout("Lost the first upload")
+        if lost and not drive.nodes:
+            empty = drive(request)
+            drive.add("0", "file", "Plan", b"foreign")
+            return empty
+        if hide_until_conflict and request.method == "GET" and not any(m == "POST" for m, _ in drive.requests):
+            return BoxService()(request)
+        return drive(request)
+
+    result = await box_commit(desk, connect(race))(run.id, "past")
+    assert result.steps[0].status == "unknown"
+    assert list(drive.contents.values()) == [b"foreign"]
+    assert not any(m == "POST" and p != "/upload/files/content" for m, p in drive.requests)
+
+
+@pytest.mark.parametrize("concurrent", [b"baseline", b"foreign"])
+async def test_box_restart_between_timeout_and_retry_preserves_the_baseline(
+    connect: Connect, tmp_path: Path, concurrent: bytes
+) -> None:
+    desk = Desk()
+    desk.seed.contents["Plan.txt"] = b"baseline"
+    run = await desk.dream([tool(1, "save_file", path="plan.txt", content_b64="bmV3")])
+    drive = BoxService()
+    identifier = drive.add("0", "file", "Plan.txt", b"baseline")
+    delayed = []
+
+    def disconnect(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            delayed.append(request)
+            raise httpx.ReadTimeout("Still pending")
+        if delayed:
+            raise asyncio.CancelledError
+        return drive(request)
+
+    path = tmp_path / "runs.sqlite"
+    async with sqlite.RunRepository(path, desk.clock) as repo:
+        await repo.create_run(run.id, run.errand)
+        await repo.save_future(run.id, run.future("past"))
+        await repo.finish_run(run.id, "ready")
+        with pytest.raises(asyncio.CancelledError):
+            await box_commit(desk, connect(disconnect), repo)(run.id, "past")
+    drive.version(identifier, concurrent)
+    desk.seed.contents["Plan.txt"] = concurrent
+    async with sqlite.RunRepository(path, desk.clock) as restarted:
+        result = await box_commit(desk, connect(drive), restarted).resume(run.id)
+    assert drive(delayed[0]).status_code == 412
+    if concurrent == b"baseline":
+        assert result.steps[0].status == "done"
+        assert drive.contents[identifier] == b"new"
+        assert drive.nodes[identifier]["etag"] == "2"
+    else:
+        assert result.steps[0].status == "unknown"
+        assert drive.contents[identifier] == concurrent
+        assert drive.nodes[identifier]["etag"] == "1"
 
 
 async def test_commit_and_verify_after_losing_the_first_send_answer(

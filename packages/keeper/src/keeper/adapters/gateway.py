@@ -157,8 +157,11 @@ class Gateway:
         json: object = None,
         files: Multipart | None = None,
         conflict: Callable[[bytes], T] | None = None,
+        if_match: str | None = None,
     ) -> T:
-        return await self._request("write", operation, path, decode, json=json, files=files, conflict=conflict)
+        return await self._request(
+            "write", operation, path, decode, json=json, files=files, conflict=conflict, if_match=if_match
+        )
 
     async def model_json[T](self, operation: str, path: str, decode: Callable[[bytes], T], *, json: object) -> T:
         return await self._request("model", operation, path, decode, json=json)
@@ -177,6 +180,7 @@ class Gateway:
         json: object = None,
         files: Multipart | None = None,
         conflict: Callable[[bytes], T] | None = None,
+        if_match: str | None = None,
         download_limit: int | None = None,
         host: str | None = None,
     ) -> T:
@@ -194,6 +198,7 @@ class Gateway:
                     params=params,
                     json=json,
                     files=files,
+                    headers={"If-Match": if_match} if if_match is not None else None,
                     timeout=timeout,
                     follow_redirects=False,
                 ) as response:
@@ -233,7 +238,7 @@ class Gateway:
                     raise _Failure(
                         _service_message(content),
                         status,
-                        rejected=response.is_client_error,
+                        rejected=response.is_client_error and not (status == 412 and if_match is not None),
                         retry=status == 429 or (response.is_server_error and mode == "read"),
                         delay=_delay(response) if status == 429 else 0,
                     )

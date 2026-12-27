@@ -54,6 +54,13 @@ class FileWriter(Protocol):
     async def put(self, path: str, content: bytes) -> StoredFile: ...
 
 
+@runtime_checkable
+class ConditionalFileWriter(FileWriter, Protocol):
+    async def put_if_unchanged(self, path: str, content: bytes, previous_sha1: str | None) -> StoredFile:
+        """Only replace the expected contents. None permits creation alone."""
+        ...
+
+
 class CalendarCodec(Protocol):
     def parse(self, content: bytes) -> tuple[CalendarEvent, ...]: ...
     def apply(self, source: bytes, removed: tuple[str, ...], added: tuple[CalendarEvent, ...]) -> bytes: ...
@@ -139,6 +146,7 @@ class Step:
 class Baseline:
     since: datetime | None
     ids: frozenset[str]
+    file_digests: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,11 +6,17 @@ import sys
 
 from keeper.adapters.seed import UnresolvedDelivery
 from keeper.adapters.settings import connected_settings
-from keeper.bootstrap import connected_seed
+from keeper.bootstrap import connected_seed, service_stamp
 
 
-async def run(*, write: bool) -> int:
-    async with connected_seed(connected_settings()) as seed:
+async def run(*, write: bool, loaded: int | None = None) -> int:
+    settings = connected_settings()
+    if loaded is not None:
+        path = settings.story_file
+        if not path or not path.with_suffix(".loaded").is_file():
+            return 1
+        return int(path.with_suffix(".loaded").read_bytes() != service_stamp(loaded, settings, path.read_bytes()))
+    async with connected_seed(settings) as seed:
         if write:
             files, letters = await seed.write()
             print(f"Seed wrote {files} files and sent {letters} letters. Matching items skipped.")  # noqa: T201
@@ -30,8 +36,10 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true")
     mode.add_argument("--check", action="store_true")
+    mode.add_argument("--loaded", type=int, metavar="PID", help="Check the running keeper's settings and story.")
     try:
-        raise SystemExit(asyncio.run(run(write=parser.parse_args().write)))
+        args = parser.parse_args()
+        raise SystemExit(asyncio.run(run(write=args.write, loaded=args.loaded)))
     except UnresolvedDelivery as error:
         raise SystemExit(str(error)) from None
     except Exception as error:

@@ -1,4 +1,5 @@
 import json
+import os
 from base64 import b64decode
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -8,17 +9,20 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from keeper import bootstrap
 from keeper.adapters import agentmail, box
 from keeper.adapters.demo import Demo
+from keeper.adapters.gateway import Gateway
 from keeper.adapters.ics import CalendarCodec
-from keeper.adapters.seed import Seed
-from keeper.adapters.settings import Settings
-from keeper.application.errors import DeliveryUnknown
+from keeper.adapters.seed import Seed, UnresolvedDelivery
+from keeper.adapters.settings import Settings, configuration, connected_settings
+from keeper.application.errors import DeliveryUnknown, ReadFailure
 
 from scripts import seed as seed_command
 from tests.adapters.box_service import BoxService
 from tests.adapters.mail_service import FAMILY, OWNER, MailService
-from tests.adapters.support import Connect, route
+from tests.adapters.support import Connect, Handler, response, route
+from tests.adapters.test_keeper_service import inboxes
 from tests.application.fakes import digest
 
 
@@ -29,6 +33,7 @@ class SeedServices:
     drive: BoxService
     sent: list[str]
     replies: list[str]
+    mail: Handler
     interrupt_at: int | None = None
 
 
@@ -50,7 +55,8 @@ def services(connect: Connect, tmp_path: Path) -> SeedServices:
             if not action:
                 return service.page(request)
             if len(action) == 1:
-                return httpx.Response(200, json=next(m for m in service.letters if m["message_id"] == action[0]))
+                row = next((m for m in service.letters if m["message_id"] == action[0]), None)
+                return httpx.Response(200, json=row) if row else response("agentmail/get_missing")
             return httpx.Response(200, json={"download_url": service.download_url, "size": len(service.content)})
         payload = json.loads(request.content)
         mid = f"receipt-{len(sent) + 1}"
@@ -102,7 +108,7 @@ def services(connect: Connect, tmp_path: Path) -> SeedServices:
             box.FileWriter(bg, "World"),
         )
 
-    services = SeedServices(seed, boxes, drive, sent, replies)
+    services = SeedServices(seed, boxes, drive, sent, replies, mail)
     return services
 
 
@@ -189,6 +195,234 @@ async def test_unrelated_pending_label_stops_before_sending(services: SeedServic
     assert pending.read_text() == "ytc-seed-earlier-version-2"
 
 
+@pytest.mark.parametrize("number", range(1, 11))
+@pytest.mark.parametrize("step", ["pending", "sent", "recorded", "cleared"])
+async def test_interrupt_each_seed_letter(services: SeedServices, number: int, step: str) -> None:
+    seed = services.seed()
+    messages = await seed.demo.mail.messages()
+    label = f"ytc-seed-{seed.demo.version}-{number}"
+    pending = seed.story.with_suffix(".pending")
+    replace, unlink = Path.replace, Path.unlink
+
+    class Interrupted(Exception):
+        pass
+
+    def interrupt_replace(source: Path, target: Path) -> Path:
+        if target == seed.story and len(services.sent) == number and step == "sent":
+            raise Interrupted
+        result = replace(source, target)
+        if target == pending and pending.read_text() == label and step == "pending":
+            raise Interrupted
+        if target == seed.story and len(services.sent) == number and step == "recorded":
+            raise Interrupted
+        return result
+
+    def interrupt_unlink(path: Path) -> None:
+        unlink(path)
+        if path == pending and len(services.sent) == number and step == "cleared":
+            raise Interrupted
+
+    with (
+        patch.object(Path, "replace", interrupt_replace),
+        patch.object(Path, "unlink", interrupt_unlink),
+        pytest.raises(Interrupted),
+    ):
+        await seed.write()
+
+    assert len(services.sent) == number - (step == "pending")
+    if step != "cleared":
+        assert pending.read_text() == label
+    story = json.loads(seed.story.read_bytes()) if seed.story.exists() else {}
+    assert len(story) == number - (step in {"pending", "sent"})
+    if step in {"recorded", "cleared"}:
+        assert story[label] == {
+            "message_id": services.sent[-1],
+            "received_at": messages[number - 1].received_at.isoformat(),
+        }
+        assert seed.story.stat().st_mode & 0o777 == 0o600
+
+    repeated = services.seed()
+    reader = repeated.mailboxes[messages[number - 1].sender][0]
+    find = reader.find_sent
+    attempts = 0
+
+    async def delayed(key: str) -> object:
+        nonlocal attempts
+        if key == label:
+            attempts += 1
+            if step != "sent" or attempts < 3:
+                return None
+        return await find(key)
+
+    with patch.object(reader, "find_sent", delayed), patch("keeper.adapters.seed.asyncio.sleep"):
+        if step == "pending":
+            with pytest.raises(UnresolvedDelivery):
+                await repeated.write()
+            assert pending.read_text() == label
+            assert len(services.sent) == number - 1
+            pending.unlink()  # The owner confirmed that the send never started.
+        await repeated.write()
+    assert not pending.exists()
+    assert len(services.sent) == len(messages)
+    assert services.replies == [services.sent[0]]
+    assert await services.seed().check() == []
+
+
+async def test_seed_retry_after_success_does_not_depend_on_the_listing(services: SeedServices) -> None:
+    seed = services.seed()
+    first, second, *_ = await seed.demo.mail.messages()
+    with (
+        patch.object(seed.mailboxes[second.sender][0], "find_sent", side_effect=InterruptedError),
+        pytest.raises(InterruptedError),
+    ):
+        await seed.write()
+    assert services.sent == ["receipt-1"]
+    repeated = services.seed()
+    reader = repeated.mailboxes[first.sender][0]
+    with patch.object(reader, "find_sent", return_value=None):
+        await repeated.write()
+    assert len(services.sent) == 10
+    assert services.replies == ["receipt-1"]
+    assert await services.seed().check() == []
+
+
+async def test_existing_story_is_upgraded_without_sending_or_switching_ids(services: SeedServices) -> None:
+    seed = services.seed()
+    await seed.write()
+    legacy = {
+        mid: m.received_at.isoformat() for mid, m in zip(services.sent, await seed.demo.mail.messages(), strict=True)
+    }
+    seed.story.write_text(json.dumps(legacy))
+    with patch.object(agentmail.MailboxReader, "find_sent", return_value=None):
+        assert await services.seed().write() == (0, 0)
+    assert {row["message_id"] for row in json.loads(seed.story.read_bytes()).values()} == set(legacy)
+    assert await services.seed().check() == []
+
+
+async def test_new_demo_version_does_not_mix_old_letters_into_the_household(services: SeedServices) -> None:
+    seed = services.seed()
+    await seed.write()
+    seed.demo.version += 1
+    assert await seed.write() == (0, 10)
+    assert await seed.check() == []
+
+
+async def test_recorded_id_must_be_gone_from_both_inboxes_after_waiting(services: SeedServices) -> None:
+    seed = services.seed()
+    await seed.write()
+    original = seed.story.read_bytes()
+    owner, family = services.boxes[OWNER], services.boxes[FAMILY]
+    sent = family.letters.pop()
+    assert sent["message_id"] == services.sent[-1]
+    with patch("keeper.adapters.seed.asyncio.sleep"):
+        assert await services.seed().write() == (0, 0)
+    incoming = owner.letters.pop()
+
+    async def reappear(seconds: float) -> None:
+        owner.letters.append(incoming)
+
+    with patch("keeper.adapters.seed.asyncio.sleep", reappear):
+        assert await services.seed().write() == (0, 0)
+    assert seed.story.read_bytes() == original
+    owner.letters.remove(incoming)
+    with patch("keeper.adapters.seed.asyncio.sleep") as wait:
+        assert await services.seed().write() == (0, 1)
+    assert wait.await_count == 10
+    assert services.sent[-1] == "receipt-11"
+    assert b"receipt-10" not in seed.story.read_bytes()
+    assert await services.seed().check() == []
+
+
+async def test_failed_id_lookup_is_never_permission_to_replace_a_letter(services: SeedServices) -> None:
+    seed = services.seed()
+    await seed.write()
+    failure = ReadFailure("offline", 503, operation="read a letter")
+    with (
+        patch.object(agentmail.MailboxReader, "find_sent", return_value=None),
+        patch.object(agentmail.MailboxReader, "_letter", side_effect=failure),
+        pytest.raises(ReadFailure, match="offline"),
+    ):
+        await services.seed().write()
+    assert len(services.sent) == 10
+
+
+async def test_interrupted_repair_reconciles_a_delayed_replacement_label(services: SeedServices) -> None:
+    seed = services.seed()
+    await seed.write()
+    services.boxes[FAMILY].letters.pop()
+    services.boxes[OWNER].letters.pop()
+    services.interrupt_at = 11
+    with patch("keeper.adapters.seed.asyncio.sleep"), pytest.raises(DeliveryUnknown):
+        await seed.write()
+    pending = seed.story.with_suffix(".pending")
+    label = pending.read_text()
+    assert json.loads(seed.story.read_bytes())[label]["message_id"] == "receipt-10"
+    replacement = services.boxes[FAMILY].letters[-1]
+    replacement["labels"].remove(label)
+    resumed = services.seed()
+    reader = resumed.mailboxes[seed.demo.mail.seed[-1].sender][0]
+    find = reader.find_sent
+
+    async def delayed(key: str) -> object:
+        found = await find(key)
+        if key == label and label not in replacement["labels"]:
+            replacement["labels"].append(label)
+        return found
+
+    with patch.object(reader, "find_sent", delayed), patch("keeper.adapters.seed.asyncio.sleep"):
+        assert await resumed.write() == (0, 0)
+    assert not pending.exists()
+    assert len(services.sent) == 11
+    assert json.loads(seed.story.read_bytes())[label]["message_id"] == "receipt-11"
+    assert await services.seed().check() == []
+
+
+async def test_running_keeper_identifies_its_loaded_settings_and_story(
+    services: SeedServices, connect: Connect, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = services.seed()
+    await seed.write()
+    path = tmp_path / "settings.json"
+    catalog = {"connections": [{"id": name, "provider": name} for name in ("agentmail", "box", "ollama")]}
+    data = configuration(catalog, inboxes("Family", "Owner", "Work"), Path("demo"), tmp_path)
+    path.write_text(json.dumps({**json.loads(data), "world_folder": "World"}))
+    settings = connected_settings(path)
+    pid = os.getpid()
+
+    def gateway(url: str, *, retry: bool = True) -> Gateway:
+        return connect(services.mail if "/agentmail/" in url else services.drive)
+
+    @asynccontextmanager
+    async def running() -> AsyncGenerator[httpx.AsyncClient]:
+        app = bootstrap.service_app(settings)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client,
+        ):
+            yield client
+
+    monkeypatch.setattr(bootstrap, "Gateway", gateway)
+    monkeypatch.setattr(seed_command, "connected_settings", lambda: connected_settings(path))
+    async with running() as client:
+        assert len((await client.get("/api/world")).json()["letters"]) == 10
+        assert await seed_command.run(write=False, loaded=pid) == 0
+        assert await seed_command.run(write=False, loaded=pid + 1) == 1
+        with monkeypatch.context() as env:
+            env.setenv("YTC_CHOICES_PER_DAY", "101")
+            assert await seed_command.run(write=False, loaded=pid) == 1
+        for mailbox in services.boxes.values():
+            mailbox.letters[:] = [m for m in mailbox.letters if m["message_id"] != "receipt-10"]
+        with patch("keeper.adapters.seed.asyncio.sleep"):
+            assert await seed.write() == (0, 1)
+        assert await seed.check() == []
+        assert (await client.get("/health")).status_code == 200
+        assert (await client.get("/api/world")).status_code == 200  # The old page is still cached.
+        assert await seed_command.run(write=False, loaded=pid) == 1
+    async with running() as client:
+        assert await seed_command.run(write=False, loaded=pid) == 0
+        assert len((await client.get("/api/world")).json()["letters"]) == 10
+
+
 @pytest.mark.parametrize("field", ["text", "time", "attachment", "filename", "content_type"])
 async def test_check_names_the_changed_seed_letter(services: SeedServices, field: str) -> None:
     await services.seed().write()
@@ -200,7 +434,8 @@ async def test_check_names_the_changed_seed_letter(services: SeedServices, field
     elif field == "time":
         path = services.seed().story
         story = json.loads(path.read_bytes())
-        story[letter["message_id"]] = "2026-12-27T00:00:00Z"
+        row = next(row for row in story.values() if row["message_id"] == letter["message_id"])
+        row["received_at"] = "2026-12-27T00:00:00Z"
         path.write_text(json.dumps(story))
     elif field in {"filename", "content_type"}:
         letter["attachments"][0][field] = "changed"
@@ -243,8 +478,32 @@ async def test_check_counts_each_delivery_including_spam(services: SeedServices)
     await seed.write()
     label = f"ytc-seed-{seed.demo.version}-5"
     box, letter = next((b, m) for b in services.boxes.values() for m in b.letters if label in m["labels"])
-    box.letters.append({**letter, "message_id": "late", "labels": ["spam", "sent", label]})
-    assert await services.seed().check() == ["Seed letter 5 was delivered 2 times."]
+    box.letters.insert(0, {**letter, "message_id": "other", "labels": ["spam", "sent", label]})
+    original = seed.story.read_bytes()
+    assert await services.seed().write() == (0, 0)
+    assert seed.story.read_bytes() == original
+    (issue,) = await services.seed().check()
+    assert label in issue
+    assert "other" in issue
+    assert "Keep receipt-5" in issue
+    assert "@" not in issue
+    box.letters.pop(0)
+    assert await services.seed().check() == []
+
+
+async def test_duplicate_report_uses_one_listing_and_keeps_address_shaped_ids_private(services: SeedServices) -> None:
+    seed = services.seed()
+    await seed.write()
+    label = f"ytc-seed-{seed.demo.version}-10"
+    sender = services.boxes[FAMILY]
+    copy = "<other@family.example>"
+    sender.letters.append({**sender.letters[-1], "message_id": copy})
+    with patch.object(agentmail.MailboxReader, "find_sent", return_value=None):
+        (issue,) = await seed.check()
+    assert label in issue
+    assert "sha256-" in issue
+    assert "Keep receipt-10" in issue
+    assert "@" not in issue
 
 
 async def test_check_detects_split_threads(services: SeedServices) -> None:

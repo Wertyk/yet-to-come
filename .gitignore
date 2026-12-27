@@ -14,8 +14,12 @@ __pycache__/
 .coverage
 
 # SQLite databases and journals
+*.sqlite
+*.sqlite-*
+*.sqlite.lock
 *.sqlite3
 *.sqlite3-*
+*.sqlite3.lock
 
 # Rehearsal and evaluation output
 /dinner.json

@@ -1,11 +1,13 @@
 import asyncio
 import json
 import logging
+import os
 import secrets
 import subprocess
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -14,7 +16,7 @@ import aiosqlite
 import httpx
 import uvicorn
 from fastapi import FastAPI
-from pydantic import AwareDatetime, TypeAdapter
+from pydantic import TypeAdapter
 from ytc_contract.messages import Ghost
 
 from keeper.adapters import agentmail, box, ollama
@@ -22,7 +24,7 @@ from keeper.adapters.demo import Demo
 from keeper.adapters.gateway import Gateway
 from keeper.adapters.ghosts import GhostFleet
 from keeper.adapters.ics import CalendarCodec
-from keeper.adapters.seed import Seed, save_private
+from keeper.adapters.seed import Seed, save_private, story_times
 from keeper.adapters.settings import STATE, Settings, configuration, connected_settings, connector_url, connectors
 from keeper.adapters.sqlite import RunRepository
 from keeper.adapters.web.app import create_app
@@ -52,6 +54,12 @@ class SilentSink:
         pass
 
 
+def service_stamp(pid: int, settings: Settings, story: bytes) -> bytes:
+    # Include resolved environment overrides. Only the PID and digest go on disk.
+    digest = sha256(settings.model_dump_json().encode() + b"\0" + story).hexdigest()
+    return f"{pid} {digest}".encode()
+
+
 @asynccontextmanager
 async def keeper(
     settings: Settings,
@@ -60,6 +68,7 @@ async def keeper(
     model: ports.LanguageModel | None = None,
     fleet: ports.GhostFleet | None = None,
     recover: bool = True,
+    service: bool = False,
 ) -> AsyncGenerator[Driver]:
     async with AsyncExitStack() as stack:
 
@@ -112,11 +121,12 @@ async def keeper(
             now = settings.now.astimezone(ZoneInfo(zone))
             owner = settings.owner_name
             book = _address_book(settings)
-            story = (
-                TypeAdapter(dict[str, AwareDatetime]).validate_json(settings.story_file.read_bytes())
-                if settings.story_file
-                else None
-            )
+            story = None
+            if settings.story_file:
+                data = settings.story_file.read_bytes()
+                story = story_times(data)
+                if service:
+                    save_private(settings.story_file.with_suffix(".loaded"), service_stamp(os.getpid(), settings, data))
             email = gateway(connector_url(settings, "agentmail", settings.agentmail_connector))
             storage = gateway(connector_url(settings, "box", settings.box_connector))
             mail = agentmail.MailboxReader(email, settings.owner_inbox, story, book)
@@ -288,7 +298,7 @@ def service_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        async with keeper(settings, events=events, fleet=fleet, model=model) as driver:
+        async with keeper(settings, events=events, fleet=fleet, model=model, service=True) as driver:
             app.state.driver = driver
             yield
 

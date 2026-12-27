@@ -132,13 +132,43 @@ The first command only checks. The second can send mail and replace files the se
 ~/ytc/bin/uv run --no-sync python scripts/seed.py --write
 ```
 
-If a seed delivery is unresolved, check the sending inbox for the indicated letter before retrying.
+After a manual repair, run provisioning again with the same overrides. It compares the settings and
+story with the running keeper's startup values, restarts a stale keeper even on the same release and
+checks `/api/world` through the service. When reusing the process, it waits for the one-minute page
+cache to expire. A failed read stops provisioning.
+
 The seed uses `Yet to Come/World` in Box. Each choice gets its own destination under `Yet to Come/Runs`.
 The separate `Book of Futures` holds chapters. Replaying a recording never writes a chapter.
 
 The second installation command checks all three ghost Sprites from the program and from inside the
 command sandbox. It checks the private service settings and looks for unexpected services and automations.
 A timeout or an inconclusive result fails the check. Fix the issue and check again before publishing.
+
+### Recover a seed delivery
+
+After an interruption, repeat `--write`. The keeper records each label, message ID and story time in
+`~/ytc/state/story.json` before clearing `story.pending`. A delayed label alone cannot trigger a resend.
+For a recorded letter, replacement requires ten seconds of repeated missing-ID responses from both
+inboxes and a final empty label search. If just one copy is missing, inspect both inboxes first.
+
+If delivery remains unresolved, wait and run `--write` again. Check the sender's sent mail and the
+recipient's inbox, including spam. Only if you confirm that the letter never arrived in either inbox
+should you remove the matching `~/ytc/state/story.pending` and retry. Leave the story in place.
+
+If `--check` reports duplicate deliveries, the owner can remove the extras as follows.
+
+1. Find the reported label in the private story on the keeper. **Keep the message ID recorded there**,
+   even if another copy appears first. If the label has no entry yet, `--write` adopts the first sent
+   copy in oldest-first order. Run `--check` again. IDs containing punctuation such as `@` appear in
+   the report as `sha256-` and the first 12 hex digits of their digest. The story has the full ID.
+2. In the [AgentMail console](https://console.agentmail.to/), open the sending inbox and find the
+   sent messages with that label, including spam. Compare their Message-ID headers with the story.
+   In the extra message's actions, choose [Delete message](https://docs.agentmail.to/api-reference/inboxes/messages/delete)
+   and confirm only that ID. Repeat for the same extra ID in the receiving inbox. If the console only
+   offers [Delete thread](https://docs.agentmail.to/api-reference/inboxes/threads/delete), first verify
+   the entire thread contains only unwanted copies. Stop if it contains a kept letter or reply.
+3. Wait for the listings to settle. Run `--check` again and check for a single delivery and intact reply
+   threads. Repeat provisioning after any repair. The seed never deletes mail itself.
 
 ### Publish and update
 
@@ -219,9 +249,12 @@ in a release. The service reads it at startup. Without it there are no recording
 
 ## Before publishing source
 
-Run `make check` for the working tree. In the standalone public repository, also check old versions and
-commit metadata from all refs. The scanner reports locations without printing the matching values.
+Run `make check` for the working tree. At publication, set the Demo, Video and Code links in the root
+README to absolute HTTPS URLs. Check the final export and then the history of the standalone public
+repository, including commit metadata from all refs. The scanner reports locations without printing
+the matching values.
 
 ```sh
+uv run --locked --all-packages python scripts/check_public.py --release .
 uv run --locked --all-packages python scripts/check_public.py --history .
 ```

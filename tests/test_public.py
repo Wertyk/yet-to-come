@@ -1,9 +1,11 @@
 """Public checks use invented data, including an isolated, imported Git history."""
 
+import json
 import os
 import shutil
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 import pytest
@@ -25,6 +27,13 @@ def scan(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
         ('"Mia Berg"@' + "family.invalid", "email"),
         ("noreply@" + "github.com", "email"),
         ("other@" + "agentmail.to", "email"),
+        ("utm_content=sample-mailbox%40" + "agentmail.to", "email"),
+        ("utm_content=sample-mailbox%2540" + "agentmail.to", "email"),
+        (r"mail\u0040" + r"agentmail\u002eto", "email"),
+        ("mail&#64;" + "agentmail.to", "email"),
+        ("mail&commat;" + "agentmail.to", "email"),
+        (r"mail%255Cu0040" + "agentmail.to", "email"),
+        ("ghp%5F" + "a" * 36, "GitHub"),
         ("mail@" + "family.example.invalid", "email"),
         ("FlyV1 " + "x" * 36, "Fly"),
         ("fm2_" + "Xy9-" * 12, "Fly"),
@@ -92,6 +101,77 @@ def test_public_check_handles_binary_and_hidden_files(tmp_path: Path) -> None:
     assert "5 MB" in result.stderr
 
 
+@pytest.mark.parametrize("key", ["connections", "organization_id", "org_id", "inbox_id", "pod_id"])
+def test_public_check_finds_provider_ids(tmp_path: Path, key: str) -> None:
+    value = "843654a8-1111-2222-3333-111111111111"
+    item = [{"provider": "box", "id": value}] if key == "connections" else value
+    (tmp_path / "response.json").write_text(json.dumps([{"body": {key: item}}], indent=2))
+    result = scan(tmp_path, ".")
+    assert result.returncode == 1
+    assert ("connector" if key == "connections" else key) in result.stderr
+    assert value not in result.stderr
+
+
+def test_public_check_allows_only_the_recorded_ids(tmp_path: Path) -> None:
+    path = tmp_path / "response.json"
+    path.write_text(json.dumps({"connections": [{"id": "local"}], "unrelated": {"provider": "box", "id": 1}}))
+    assert scan(tmp_path, ".", str(ROOT / "tests/fixtures/agentmail")).returncode == 0
+    for key, value in (("pod_id", "pod_id-12"), ("inbox_id", "other@inbox.example"), ("org_id", 12)):
+        path.write_text(json.dumps({key: value}))
+        assert scan(tmp_path, ".").returncode == 1
+
+
+def picture_or_sound(kind: str, samples: bytes, metadata: bytes) -> bytes:
+    def png(key: bytes, value: bytes) -> bytes:
+        return len(value).to_bytes(4) + key + value + zlib.crc32(key + value).to_bytes(4)
+
+    def webp(key: bytes, value: bytes) -> bytes:
+        return key + len(value).to_bytes(4, "little") + value + bytes(len(value) % 2)
+
+    if kind in {"png", "zTXt"}:
+        note = (
+            png(b"zTXt", b"Comment\0\0" + zlib.compress(metadata))
+            if kind == "zTXt"
+            else png(b"tEXt", b"Comment\0" + metadata)
+        )
+        return b"\x89PNG\r\n\x1a\n" + png(b"IDAT", samples) + note + png(b"IEND", b"")
+    if kind == "webp":
+        body = b"WEBP" + webp(b"VP8 ", samples) + webp(b"XMP ", metadata)
+        return b"RIFF" + len(body).to_bytes(4, "little") + body
+    if kind == "jpeg":
+        exif = b"Exif\0\0" + metadata
+        return b"\xff\xd8\xff\xe1" + (len(exif) + 2).to_bytes(2) + exif + b"\xff\xda\0\2" + samples + b"\xff\xd9"
+    frame = b"\xff\xfb\x90\x00" + samples + bytes(400)
+    if kind == "id3v1":
+        return frame + b"TAG" + metadata.ljust(125, b"\0")
+    return b"ID3\4\0\0" + len(metadata).to_bytes(4) + metadata + frame
+
+
+@pytest.mark.parametrize("kind", ["png", "zTXt", "webp", "jpeg", "id3v1", "id3v2"])
+def test_public_check_reads_media_metadata_without_scanning_samples(tmp_path: Path, kind: str) -> None:
+    path = tmp_path / ("asset.mp3" if kind.startswith("id3") else "asset." + kind)
+    sample = b" mail@" + b"family.invalid "
+    path.write_bytes(picture_or_sound(kind, sample, b"artist"))
+    assert scan(tmp_path, ".").returncode == 0
+    path.write_bytes(picture_or_sound(kind, b"pixels", sample))
+    assert scan(tmp_path, ".").returncode == 1
+    path.write_bytes(b"\x00unknown" + sample)
+    assert scan(tmp_path, ".").returncode == 1
+
+
+def test_public_check_reads_utf16_id3(tmp_path: Path) -> None:
+    note = ("mail@" + "family.invalid").encode("utf-16")
+    (tmp_path / "asset.mp3").write_bytes(picture_or_sound("id3v2", b"music", b"TIT2\0\0\0\0\0\1" + note))
+    assert scan(tmp_path, ".").returncode == 1
+
+
+def test_public_check_preserves_png_text_boundaries(tmp_path: Path) -> None:
+    (tmp_path / "asset.png").write_bytes(picture_or_sound("png", b"pixels", b"ghp_" + b"x" * 36))
+    result = scan(tmp_path, ".")
+    assert result.returncode == 1
+    assert "GitHub" in result.stderr
+
+
 def test_public_check_reserves_only_the_recorded_home_paths(tmp_path: Path) -> None:
     record = tmp_path / "evaluation/results/first/mia-1.json"
     record.parent.mkdir(parents=True)
@@ -142,9 +222,11 @@ def test_public_gitignore(tmp_path: Path) -> None:
         ".ty_cache/data",
         ".import_linter_cache/data",
         ".coverage",
-        "data/keeper.sqlite3",
-        "data/keeper.sqlite3-wal",
-        "data/keeper.sqlite3-shm",
+        *(
+            name + ending
+            for name in ("data/keeper.sqlite3", "demo.sqlite")
+            for ending in ("", "-wal", "-shm", "-journal", ".lock")
+        ),
         "dinner.json",
         "measurements/labels.json",
         "demo/.DS_Store",
@@ -153,7 +235,14 @@ def test_public_gitignore(tmp_path: Path) -> None:
     }
     public = {".env.example", "packages/.env.example", "demo/dinner.json", "demo/measurements/labels.json"}
     # An exported tree has no index and may already contain local files.
-    local_files = (".env", ".env.*", "*.py[cod]", ".coverage", "*.sqlite3", "*.sqlite3-*", ".DS_Store")
+    local_files = (
+        ".env",
+        ".env.*",
+        "*.py[cod]",
+        ".coverage",
+        ".DS_Store",
+        *(name + ending for name in ("*.sqlite3", "*.sqlite") for ending in ("", "-*", ".lock")),
+    )
     for path in files(ROOT):
         relative = path.relative_to(ROOT)
         if relative.parts[0] in {"dinner.json", "measurements"} or {".idea", ".vscode"}.intersection(relative.parts):
@@ -169,6 +258,41 @@ def test_public_gitignore(tmp_path: Path) -> None:
         text=True,
     )
     assert set(ignored.rstrip("\0").split("\0")) == local
+
+
+def test_public_check_rejects_renamed_sqlite_and_detached_sidecars(tmp_path: Path) -> None:
+    (tmp_path / "saved.bin").write_bytes(b"SQLite format 3\0" + bytes(100))
+    for extension in ("sqlite", "sqlite3"):
+        for suffix in ("-wal", "-shm", "-journal", ".lock"):
+            (tmp_path / f"demo.{extension}{suffix}").touch()
+    result = scan(tmp_path, ".")
+    assert result.returncode == 1
+    for path in tmp_path.iterdir():
+        assert any(path.name in line and "SQLite" in line for line in result.stderr.splitlines())
+
+
+def test_release_requires_all_three_https_links_only_when_requested(tmp_path: Path) -> None:
+    readme = tmp_path / "README.md"
+    readme.write_text("[Demo](DEMO_URL) [Video](VIDEO_URL)")
+    assert scan(tmp_path, ".").returncode == 0
+    result = scan(tmp_path, "--release", ".")
+    assert result.returncode == 1
+    assert all(label in result.stderr for label in ("Demo", "Video", "Code"))
+    links = "[Demo](https://house.example) [Video](https://watch.example/1) [Code](https://git.example/project)"
+    readme.write_text(links + "\n[Instructions](docs/operating.md)")
+    assert scan(tmp_path, "--release").returncode == 0
+    for bad in (
+        links.replace("https://house.example", "/demo"),
+        links.replace("https://watch.example", "http://watch.example"),
+        links.replace("https://git.example", "https://"),
+        links.replace("git.example", "git.example:bad"),
+        links.replace("git.example", "CODE_URL"),
+        links + "\n[More](OTHER_URL)",
+    ):
+        readme.write_text(bad)
+        assert scan(tmp_path, "README.md", "--release").returncode == 1
+    readme.unlink()
+    assert scan(tmp_path, "--release").returncode == 1
 
 
 def test_public_check_reads_old_versions(tmp_path: Path) -> None:
@@ -197,6 +321,35 @@ def test_public_check_reads_old_versions(tmp_path: Path) -> None:
 
     ok = load(fixture)
     assert ok.returncode == 0, ok.stderr
+    subprocess.run([git, "-C", str(repo), "symbolic-ref", "HEAD", "refs/heads/main"], check=True, env=env)  # noqa: S603
+    draft = "[Demo](DEMO_URL)"
+    final = "[Demo](https://house.example) [Video](https://watch.example/1) [Code](https://git.example/project)"
+    for i, contents in enumerate((draft, final)):
+        base = "from refs/heads/main^0\n"
+        assert (
+            load(
+                "commit refs/heads/main\n"
+                f"committer {author} 100000000{2 + i} +0000\ndata 4\ndocs\n{base}"
+                f"M 100644 inline README.md\ndata {len(contents)}\n{contents}\n\n"
+            ).returncode
+            == 0
+        )
+        assert scan(tmp_path, "--history", repo.name, "--release").returncode == 1 - i
+    catalogue = json.dumps({"connections": [{"provider": "box", "id": "hidden-id"}]})
+    address = "mail%2540" + "agentmail.to"
+    note = f"Setup {catalogue}\n{address}"
+    old = json.dumps({"org_id": "hidden-id", "link": address})
+    removed = load(
+        "commit refs/heads/catalogue\n"
+        f"committer {author} 1000000002 +0000\ndata {len(note)}\n{note}\n"
+        f"M 100644 inline old.json\ndata {len(old)}\n{old}\n\n"
+        "commit refs/heads/catalogue\n"
+        f"committer {author} 1000000003 +0000\ndata 4\ngone\ndeleteall\n\n"
+    )
+    assert removed.returncode == 1
+    for name, reason in (("commit", "connector"), ("old.json", "org_id"), ("old.json", "email"), ("commit", "email")):
+        assert any(name in line and reason in line for line in removed.stderr.splitlines())
+    assert "hidden-id" not in removed.stderr
     # The same blob gets a non-test path on another branch. Both bad files are then removed.
     result = load(
         "commit refs/heads/side\n"

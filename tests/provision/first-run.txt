@@ -27,10 +27,14 @@ fly sprites exec -s ytc-keeper --no-port-forward --timeout 12m -- bash -ec '
             } 2>/dev/null < "$proc/cmdline" || continue
             [[ ${exe##*/} == python* && $flag == -m && $module == "$2" ]] || continue
             if [[ $(readlink "$proc/cwd") != "$current" ]]; then echo stale; exit; fi
+            if [[ $2 == keeper.bootstrap ]] && ! (
+                cd "$current" && env "${@:3}" .venv/bin/python scripts/seed.py --loaded "${proc##*/}"
+            ); then echo changed; exit; fi
             status=current
         done
         echo "$status"
     ' check-release /home/sprite/ytc/current keeper.bootstrap
+fly sprites exec -s ytc-keeper --no-port-forward --timeout 12m -- curl -fsS --max-time 60 --retry 2 --retry-all-errors --retry-delay 2 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/world
 fly sprites create ytc-ghost-template --label ytc-ghost --skip-console
 fly sprites config ytc-ghost-template --json
 fly sprites services list ytc-ghost-template --json
@@ -63,6 +67,9 @@ fly sprites exec -s ytc-ghost-template --no-port-forward --timeout 12m -- bash -
             } 2>/dev/null < "$proc/cmdline" || continue
             [[ ${exe##*/} == python* && $flag == -m && $module == "$2" ]] || continue
             if [[ $(readlink "$proc/cwd") != "$current" ]]; then echo stale; exit; fi
+            if [[ $2 == keeper.bootstrap ]] && ! (
+                cd "$current" && env "${@:3}" .venv/bin/python scripts/seed.py --loaded "${proc##*/}"
+            ); then echo changed; exit; fi
             status=current
         done
         echo "$status"
@@ -82,6 +89,9 @@ fly sprites exec -s ytc-ghost-template --no-port-forward --timeout 12m -- bash -
             } 2>/dev/null < "$proc/cmdline" || continue
             [[ ${exe##*/} == python* && $flag == -m && $module == "$2" ]] || continue
             if [[ $(readlink "$proc/cwd") != "$current" ]]; then echo stale; exit; fi
+            if [[ $2 == keeper.bootstrap ]] && ! (
+                cd "$current" && env "${@:3}" .venv/bin/python scripts/seed.py --loaded "${proc##*/}"
+            ); then echo changed; exit; fi
             status=current
         done
         echo "$status"

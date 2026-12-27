@@ -146,6 +146,47 @@ def test_changed_release_restarts_keeper_once(provision: Provision) -> None:
     assert not changes(provision())
 
 
+@pytest.mark.parametrize("file", ["settings", "story"])
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_same_release_keeper_reloads_changed_files(provision: Provision, file: str, when: str) -> None:
+    state = provision.read()
+    node = state["sprites"][KEEPER]
+    if when == "during":
+        node["repair"] = file
+    else:
+        node[file] = "repaired"
+    provision.write(state)
+    calls = provision()
+    (restart,) = changes(calls)
+    assert restart == ["sprites", "services", "restart", KEEPER, "http"]
+    assert any(cmd[-1].endswith("/api/world") for cmd in calls[calls.index(restart) + 1 :])
+    assert not changes(provision())
+
+
+def test_stale_story_after_restart_stops_provisioning(provision: Provision) -> None:
+    state = provision.read()
+    state["sprites"][KEEPER].update(story="repaired", stuck_process=True)
+    provision.write(state)
+    calls = provision(error="after restart")
+    assert changes(calls) == [["sprites", "services", "restart", KEEPER, "http"]]
+
+
+def test_provision_requires_a_fresh_household_even_when_health_and_cache_are_good(provision: Provision) -> None:
+    state = provision.read()
+    state["sprites"][KEEPER].update(world_down=True, cached=True)
+    provision.write(state)
+    calls = provision(error="/api/world")
+    assert any(cmd[-1].endswith("/api/world") for cmd in calls)
+    assert not changes(calls)
+
+
+def test_redirect_does_not_prove_a_household_read(provision: Provision) -> None:
+    state = provision.read()
+    state["sprites"][KEEPER]["world_status"] = 302
+    provision.write(state)
+    assert not changes(provision(error="/api/world"))
+
+
 @pytest.mark.parametrize(("node", "name"), [(KEEPER, "http"), (TEMPLATE, "ghost")])
 def test_restarts_stale_process_with_current_description(provision: Provision, node: str, name: str) -> None:
     state = provision.read()
@@ -447,5 +488,6 @@ def test_public_options_reach_only_the_keeper_service(provision: Provision, monk
     calls = provision()
     assert all(f"{key}={value}" in provision.stderr for key, value in options.items())
     assert provision.read()["sprites"][KEEPER]["services"]["http"]["process"]["env"] == options
+    assert ["sprites", "services", "restart", KEEPER, "http"] in calls
     assert all("YTC_" not in repr(call) for call in calls if KEEPER not in call)
     assert not changes(provision())

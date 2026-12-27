@@ -3,13 +3,15 @@
 import asyncio
 import fcntl
 import json
+import re
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from pydantic import AwareDatetime, TypeAdapter
+from pydantic import AwareDatetime, BaseModel, TypeAdapter
 
 from keeper.adapters.agentmail import MailboxReader
 from keeper.adapters.box import FileWriter
@@ -44,6 +46,29 @@ def _letter_key(m: Message) -> tuple[object, ...]:
 
 class UnresolvedDelivery(ValueError):
     """The operator must resolve the pending seed intent before another send."""
+
+
+class Receipt(BaseModel):
+    message_id: str
+    received_at: AwareDatetime
+
+
+STORY = TypeAdapter(dict[str, Receipt])
+LEGACY = TypeAdapter(dict[str, AwareDatetime])
+
+
+def story_times(data: bytes) -> dict[str, datetime]:
+    records = json.loads(data)
+    if any(isinstance(value, str) for value in records.values()):
+        return LEGACY.validate_python(records)
+    return {entry.message_id: entry.received_at for entry in STORY.validate_python(records).values()}
+
+
+def _reference(mid: str) -> str:
+    # AgentMail message IDs can look like addresses. Keep those out of installation logs.
+    if re.fullmatch(r"[a-zA-Z0-9._-]+", mid):
+        return mid
+    return "sha256-" + sha256(mid.encode()).hexdigest()[:12]
 
 
 def _threads(messages: tuple[Message, ...]) -> Counter[frozenset[tuple[tuple[object, ...], int]]]:
@@ -103,30 +128,62 @@ class Seed:
 
         return written_count
 
+    def _story(self, messages: Sequence[Message]) -> dict[str, Receipt]:
+        if not self.story.exists():
+            return {}
+        records = json.loads(self.story.read_bytes())
+        if not any(isinstance(value, str) for value in records.values()):
+            return STORY.validate_python(records)
+        # Older installations have only IDs and the demo's distinct, fixed letter times.
+        labels = {m.received_at: f"ytc-seed-{self.demo.version}-{i}" for i, m in enumerate(messages, 1)}
+        old = LEGACY.validate_python(records)
+        if len(labels) != len(messages) or len(set(old.values())) != len(old) or set(old.values()) - labels.keys():
+            raise UnresolvedDelivery("Cannot match the old seed story to the demo. Check the letter times.")
+        return {labels[stamp]: Receipt(message_id=mid, received_at=stamp) for mid, stamp in old.items()}
+
+    async def _existing(self, m: Message, label: str, receipt: Receipt | None, *, pending: bool) -> str | None:
+        reader, _ = self.mailboxes[m.sender]
+        replacement = None
+        for attempt in range(11 if receipt or pending else 1):
+            if attempt:
+                await asyncio.sleep(1)
+            if receipt:
+                # The label index can lag. Only an explicit 404 in both inboxes counts as absence.
+                for address in (m.sender, *m.to):
+                    try:
+                        await self.mailboxes[address][0]._letter(receipt.message_id)
+                    except ReadFailure as error:
+                        if error.status != 404:
+                            raise
+                    else:
+                        return receipt.message_id
+            if found := await reader.find_sent(label):
+                if receipt is None or found.id == receipt.message_id:
+                    return found.id
+                # Preserve the recorded copy if it reappears during the wait.
+                replacement = found.id
+        return replacement
+
     async def _mail(self) -> int:
         sent_count = 0
         ids = {}
-        story = {}
+        messages = await self.demo.mail.messages()
+        prefix = f"ytc-seed-{self.demo.version}-"
+        story = {k: v for k, v in self._story(messages).items() if k.startswith(prefix)}
         intent = self.story.with_suffix(".pending")
-        for number, m in enumerate(await self.demo.mail.messages(), 1):
-            label = f"ytc-seed-{self.demo.version}-{number}"
-            reader, writer = self.mailboxes[m.sender]
+        for number, m in enumerate(messages, 1):
+            label = f"{prefix}{number}"
+            _, writer = self.mailboxes[m.sender]
             if not all(addr in self.mailboxes for addr in m.to):
                 raise ValueError("Unknown seed recipient.")
-            found = await reader.find_sent(label)
-            if not found and intent.exists() and intent.read_text() == label:
-                for _ in range(10):
-                    await asyncio.sleep(1)
-                    if found := await reader.find_sent(label):
-                        break
-                else:
+            pending = intent.exists() and intent.read_text() == label
+            mid = await self._existing(m, label, story.get(label), pending=pending)
+            if mid is None:
+                if pending:
                     raise UnresolvedDelivery(
                         f"The delivery of seed letter {number} is still unresolved. Look into the inbox, then delete "
                         f"{intent} to send it again, or run this again later."
                     )
-            if found:
-                mid = found.id
-            else:
                 if intent.exists() and intent.read_text() != label:
                     raise ValueError("Resolve the pending seed delivery first.")
                 attachments = tuple(
@@ -157,30 +214,43 @@ class Seed:
                 except DeliveryRejected:
                     intent.unlink()
                     raise
+            story[label] = Receipt(message_id=mid, received_at=m.received_at)
+            save_private(self.story, STORY.dump_json(story))
             if intent.exists() and intent.read_text() == label:
                 intent.unlink()
-            story[mid] = m.received_at.isoformat()
             ids[m.id] = mid
-        save_private(self.story, json.dumps(story, sort_keys=True).encode())
         return sent_count
 
     async def check(self) -> list[str]:
         issues = []
-        for number, message in enumerate(await self.demo.mail.messages(), 1):
+        messages = await self.demo.mail.messages()
+        story = self._story(messages)
+        for number, message in enumerate(messages, 1):
             reader, _ = self.mailboxes[message.sender]
-            delivered = await reader.count_sent(f"ytc-seed-{self.demo.version}-{number}")
-            if delivered != 1:
-                issues.append(f"Seed letter {number} was delivered {delivered} times.")
+            label = f"ytc-seed-{self.demo.version}-{number}"
+            # Count and identify duplicates from the same observation of the label index.
+            copies = {
+                h.message_id
+                async for h in reader._headers(labels=label, ascending="true", include_spam="true")
+                if "sent" in h.labels and label in h.labels
+            }
+            if len(copies) == 1:
+                continue
+            issue = f"Seed letter {number} was delivered {len(copies)} times."
+            if copies:
+                issue += f" {label} copies: {', '.join(sorted(map(_reference, copies)))}."
+                if kept := story.get(label):
+                    issue += f" Keep {_reference(kept.message_id)} from the story."
+            issues.append(issue)
         if not self.story.exists():
             return [*issues, "The seed story is missing."]
-        story = TypeAdapter(dict[str, AwareDatetime]).validate_json(self.story.read_bytes())
         expected = await LoadWorld(self.demo.mail, self.demo.files, self.calendar, self.owner, self.demo.now)()
 
         async def load(stamps: Mapping[str, datetime]) -> World:
             return await LoadWorld(self.owner_mail(stamps), self.files, self.calendar, self.owner, self.demo.now)()
 
         try:
-            actual = await load(story)
+            actual = await load({r.message_id: r.received_at for r in story.values()})
         except ReadFailure as error:
             if "seed letter is missing" not in str(error):
                 raise

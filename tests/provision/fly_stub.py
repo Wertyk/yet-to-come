@@ -35,6 +35,13 @@ def opt(flag: str) -> str:
     return args[args.index(flag) + 1]
 
 
+def started(node: dict[str, Any], name: str) -> None:
+    node["running_rev"] = node["rev"]
+    if name == "http":
+        node["loaded"] = [node.get("settings"), node.get("story"), node["services"][name]["process"]["env"]]
+        node["cached"] = False
+
+
 def check_release(node: dict[str, Any], tail: list[str]) -> int:
     """Run the actual probe against a fake /proc, including the shell that asks."""
     import subprocess
@@ -55,7 +62,23 @@ def check_release(node: dict[str, Any], tail: list[str]) -> int:
             proc.mkdir()
             (proc / "cmdline").write_bytes(("\0".join(argv) + "\0").encode())
             (proc / "cwd").symlink_to(root / rev)
-        command = ["/bin/bash", tail[1], tail[2].replace("/proc/", "./"), tail[3], "current", tail[5]]
+        if name == "http":
+            # Stand in for the keeper's interpreter. The probe must supply the service PID and desired settings.
+            python = root / "current/.venv/bin/python"
+            python.parent.mkdir(parents=True)
+            settings, story, options = node["loaded"]
+            python.write_text(
+                "#!/bin/bash\n"
+                '[[ $* == "scripts/seed.py --loaded 2" ]] || exit 1\n'
+                f"[[ {int((node.get('settings'), node.get('story')) == (settings, story))} == 1 ]] || exit 1\n"
+                + "".join(
+                    f'[[ ${{{key}:-}} == "{options.get(key, "")}" ]] || exit 1\n'
+                    for key in options.keys() | node["services"][name]["process"]["env"].keys()
+                )
+                + "exit 0\n"
+            )
+            python.chmod(0o755)
+        command = ["/bin/bash", tail[1], tail[2].replace("/proc/", "./"), tail[3], "current", *tail[5:]]
         return subprocess.run(command, cwd=root, check=False).returncode  # noqa: S603
 
 
@@ -138,10 +161,23 @@ elif cmd == "exec":
     elif tail[0] == "cat" or "current/.release" in tail[-1]:
         sys.stdout.write(node["rev"])
         sys.exit(0)
+    elif tail[0] == "sleep":
+        assert opt("-s") == "ytc-keeper"
+        if int(tail[1]) >= 60:
+            node["cached"] = False
     elif tail[0] == "curl":
         if node.get("down"):
             sys.exit(1)
         assert node["services"]
+        if tail[-1].endswith("/api/world"):
+            assert opt("-s") == "ytc-keeper"
+            assert "-fsS" in tail
+            if not node["cached"] and node.get("world_down"):
+                sys.exit(1)
+            if "--write-out" in tail:
+                assert opt("--write-out") == "%{http_code}"
+                assert opt("--output") == "/dev/null"
+                result = node.get("world_status", 200)
         node["healthy"] = True
     elif "check-release" in tail:
         sys.exit(check_release(node, tail))
@@ -149,6 +185,8 @@ elif cmd == "exec":
         assert "install_release.sh --world" in tail[-1]
         if node.get("fail_world"):
             sys.exit("injected keeper failure")
+        if repair := node.pop("repair", None):
+            node[repair] = "repaired"
 elif cmd == "automations":
     node = nodes[args[3]]
     automations = node.setdefault("automations", [])
@@ -171,13 +209,11 @@ elif cmd == "services":
         assert args[4] in node["services"]
         node["healthy"] = False
         if not node.get("stuck_process"):
-            node["running_rev"] = node["rev"]
+            started(node, args[4])
     else:
         assert args[2] == "register"
         argv = args[args.index("--") + 1 :]
-        if node["services"].get(args[4], {}).get("process", {}).get("argv") != argv:
-            node["running_rev"] = node["rev"]
-            node["healthy"] = False
+        start = node["services"].get(args[4], {}).get("process", {}).get("argv") != argv
         node["services"][args[4]] = {
             "process": {
                 "argv": argv,
@@ -190,6 +226,9 @@ elif cmd == "services":
             "description": opt("--description"),
             "exposure": node.get("registered_exposure", "authenticated"),
         }
+        if start:
+            started(node, args[4])
+            node["healthy"] = False
 elif cmd == "grants":
     if args[2] == "list":
         result = {"grants": db["grants"]}

@@ -180,6 +180,7 @@ git archive --format=tar HEAD -- .python-version pyproject.toml uv.lock packages
 revision=$(git rev-parse HEAD)
 ghost_rev=$(git ls-tree -r HEAD -- .python-version pyproject.toml uv.lock packages/contract packages/ghost \
     packages/keeper/pyproject.toml scripts/install_release.sh | git hash-object --stdin)
+cached_world=false
 install_release() {
     local node=$1 component=$2 rev=$3 current rules
     current=$(remote "$node" bash -c 'if [[ -x /home/sprite/ytc/current/.venv/bin/python && -f /home/sprite/ytc/current/.release ]]; then cat /home/sprite/ytc/current/.release; fi')
@@ -187,6 +188,7 @@ install_release() {
         log "Skip $node release (current)"
         if [[ $component == keeper ]]; then
             remote "$node" bash -ec 'cd /home/sprite/ytc/current && bash scripts/install_release.sh --world'
+            cached_world=true
         fi
         return
     fi
@@ -206,6 +208,7 @@ install_release() {
 service() {
     local node=$1 name=$2 component=$3 tag=$4 listing env_json='{}'
     local -a env_args=()
+    probe_env=()
     if [[ $component == ghost ]]; then
         env_json='{"GHOST_SEALED":"1"}'
         env_args=(--env GHOST_SEALED=1)
@@ -218,6 +221,7 @@ service() {
             [[ -n $value ]] || continue
             env_json=$(jq -c --arg key "$key" --arg value "$value" '.[$key]=$value' <<<"$env_json")
             env_args+=(--env "$key=$value")
+            probe_env+=("$key=$value")
         done
     fi
     listing=$(sp services list "$node" --json)
@@ -247,10 +251,13 @@ release_status() {
             } 2>/dev/null < "$proc/cmdline" || continue
             [[ ${exe##*/} == python* && $flag == -m && $module == "$2" ]] || continue
             if [[ $(readlink "$proc/cwd") != "$current" ]]; then echo stale; exit; fi
+            if [[ $2 == keeper.bootstrap ]] && ! (
+                cd "$current" && env "${@:3}" .venv/bin/python scripts/seed.py --loaded "${proc##*/}"
+            ); then echo changed; exit; fi
             status=current
         done
         echo "$status"
-    ' check-release "$base/current" "$2.bootstrap"
+    ' check-release "$base/current" "$2.bootstrap" ${probe_env[@]+"${probe_env[@]}"}
 }
 health() {
     local node=$1 name=$2 component=${3:-} status
@@ -260,15 +267,21 @@ health() {
         [[ -n $component ]] || return 0
         status=$(release_status "$node" "$component")
         if [[ $status == current ]]; then return; fi
-        log "Restart $node service $name (it still runs the previous release)"
+        if [[ $status == changed ]]; then
+            log "Restart $node service $name (settings or story changed)"
+        else
+            log "Restart $node service $name (it still runs the previous release)"
+        fi
     else
         log "Restart unhealthy service $name on $node"
     fi
     sp services restart "$node" "$name" >/dev/null
+    if [[ $component == keeper ]]; then cached_world=false; fi
     remote "$node" curl -fsS --max-time 3 --retry 400 --retry-all-errors --retry-delay 2 --retry-max-time 650 \
         http://127.0.0.1:8080/health >/dev/null || die "Check services status and logs on $node."
     if [[ -n $component ]]; then
         status=$(release_status "$node" "$component")
+        [[ $status != changed ]] || die "$node service $name still has stale settings or story after restart."
         [[ $status == current ]] || die "$node service $name still does not run the current release after restart."
     fi
 }
@@ -278,6 +291,14 @@ cap "$keeper" "$keeper_limit"
 install_release "$keeper" keeper "$revision"
 service "$keeper" http keeper "$revision"
 health "$keeper" http keeper
+if [[ $cached_world == true ]]; then
+    # An unchanged process can serve its previous household for up to 60 seconds.
+    remote "$keeper" sleep 61
+fi
+log "Check $keeper /api/world"
+world_status=$(remote "$keeper" curl -fsS --max-time 60 --retry 2 --retry-all-errors --retry-delay 2 \
+    --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/world) &&
+    [[ $world_status == 200 ]] || die "Could not read the household through $keeper /api/world."
 create "$template" ytc-ghost
 if ! exists "$template"; then private_ghost_config "$template"; fi
 cap "$template" "$template_limit"

@@ -10,6 +10,7 @@ from struct import unpack
 import httpx
 import pytest
 from keeper.adapters.settings import Settings
+from keeper.adapters.sqlite import RunRepository
 from keeper.application.driver import Driver
 from keeper.bootstrap import Clock, service_app
 
@@ -93,6 +94,77 @@ async def test_missing_and_invalid_share_one_allowance() -> None:
         repeated = [(HEADER, FIRST[HEADER]), (HEADER, SECOND[HEADER])]
         assert (await client.post("/api/runs", headers=repeated, json={"errand": "Read."})).status_code == 429
         assert (await client.post("/api/runs", headers=FIRST, json={"errand": "Read."})).status_code == 201
+
+
+async def test_mapped_ipv4_clients_share_only_their_native_allowance() -> None:
+    settings = Settings(database=":memory:", client_address_header=HEADER, starts_per_visitor=1)
+    async with house(settings) as (client, driver):
+        for address in ("::ffff:192.0.2.17", "::ffff:198.51.100.29"):
+            result = await client.post("/api/runs", headers={HEADER: address}, json={"errand": "Read."})
+            assert result.status_code == 201
+            await driver.wait(result.json()["run_id"])
+        for address in ("192.0.2.17", "198.51.100.29", "::ffff:c000:211"):
+            assert (
+                await client.post("/api/runs", headers={HEADER: address}, json={"errand": "Read."})
+            ).status_code == 429
+
+
+async def test_reservation_waiting_for_sqlite_uses_the_new_days_visitor_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC)
+    monkeypatch.setattr(Clock, "now", lambda self: now)
+    settings = Settings(database=":memory:", client_address_header=HEADER, starts_per_visitor=1)
+    async with house(settings) as (client, driver), asyncio.timeout(3):
+        repo = driver.runs
+        assert isinstance(repo, RunRepository)
+
+        async def send() -> httpx.Response:
+            return await client.post("/api/runs", headers=FIRST, json={"errand": "Read."})
+
+        entered = asyncio.Event()
+        create = repo.create_run
+
+        async def reserve(run_id: str, errand: str, letter: str | None, visitor: bytes | None) -> None:
+            entered.set()
+            await create(run_id, errand, letter, visitor)
+
+        monkeypatch.setattr(repo, "create_run", reserve)
+        async with repo._lock:
+            queued = asyncio.create_task(send())
+            await entered.wait()
+            now += timedelta(seconds=1)
+        first = await queued
+        assert first.status_code == 201
+        await driver.wait(first.json()["run_id"])
+        assert await repo.starts_left() == settings.starts_per_day - 1
+        assert (await send()).status_code == 429
+
+
+@pytest.mark.parametrize("operation", ["believe", "choose"])
+async def test_midnight_rehearsals_and_choices_are_charged_once_on_the_reservation_day(
+    monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    from keeper.adapters.web.visitors import Visitors
+    from starlette.requests import Request
+
+    now = datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC)
+    monkeypatch.setattr(Clock, "now", lambda self: now)
+    settings = Settings(database=":memory:", client_address_header=HEADER, starts_per_visitor=1, choices_per_visitor=1)
+    async with house(settings) as (client, driver):
+        runs = [await driver.wait(await driver.start("Dinner", "Please reply.")) for _ in range(2)]
+        identify = Visitors.__call__
+
+        def cross_midnight(self: Visitors, request: Request) -> bytes | None:
+            nonlocal now
+            visitor = identify(self, request)
+            now += timedelta(seconds=1)
+            return visitor
+
+        monkeypatch.setattr(Visitors, "__call__", cross_midnight)
+        body = {"ghost": "past"} if operation == "choose" else {}
+        for run, status in zip(runs, (202, 429), strict=True):
+            res = await client.post(f"/api/runs/{run.id}/{operation}", headers=FIRST, json=body)
+            assert res.status_code == status
+            await driver.wait(run.id)
 
 
 async def test_spoofed_header_without_the_setting_changes_nothing() -> None:
@@ -239,4 +311,41 @@ async def test_global_choice_limit_gives_the_configured_count() -> None:
                 await driver.wait(run.id)
             else:
                 assert response.status_code == 429
-                assert response.json()["detail"] == "Today's 1 choice is done. The ghosts start again at midnight UTC."
+                assert response.json()["detail"] == (
+                    "Today's 1 choice is made. The ghosts still dream, "
+                    "but nothing will be carried out before midnight UTC."
+                )
+
+
+async def test_world_and_idle_run_show_remaining_choices_outside_the_inbox_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC)
+    monkeypatch.setattr(Clock, "now", lambda self: now)
+    async with house(Settings(database=":memory:", choices_per_day=1, starts_per_day=3)) as (client, driver):
+        first = (await client.get("/api/world")).json()
+        assert first["choices_left"] == first["choices_per_day"] == 1
+        run = await driver.wait(await driver.start("Dinner"))
+        url = f"/api/runs/{run.id}"
+        assert (await client.post(url + "/choose", json={"ghost": "present"})).status_code == 202
+        await driver.wait(run.id)
+        await driver.wait_book(run.id)
+        world = (await client.get("/api/world")).json()
+        assert world["choices_left"] == 0
+        assert world["starts_left"] == 2
+        assert (await client.get(url)).json()["choices_left"] == 0
+        started = await client.post("/api/runs", json={"errand": "Read."})
+        assert started.status_code == 201
+        ready = await driver.wait(started.json()["run_id"])
+        url = f"/api/runs/{ready.id}"
+        state = (await client.get(url)).json()
+        assert state["status"] == "ready"
+        assert state["choices_left"] == 0
+        assert state["choices_per_day"] == 1
+        assert (await client.post(url + "/choose", json={"ghost": "past"})).status_code == 429
+        now += timedelta(seconds=1)
+        assert (
+            (await client.get(url)).json()["choices_left"]
+            == (await client.get("/api/world")).json()["choices_left"]
+            == 1
+        )

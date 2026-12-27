@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Callable
+from hashlib import sha256
 from typing import TypeAliasType, get_args, get_type_hints
 
 import pytest
@@ -94,17 +95,34 @@ async def test_nothing_is_written_before_a_choice(desk: Desk) -> None:
     assert desk.fleet.briefs["present"].persona == desk.personas["present"]
 
 
+async def test_a_ghost_only_receives_a_stable_life_id_even_in_calendar_uids() -> None:
+    key = "a1b2c3d4" * 4
+    expected = sha256(f"ytc-life:{key}".encode()).hexdigest()[:32]
+    for desk in (Desk(), Desk()):
+        desk.start.new_id = lambda: key
+        started = await desk.start("Plan dinner.", "An invitation.")
+        desk.fleet.scripts["present"] = [
+            tool(1, "add_event", title="Dinner", start="2026-12-30", end="2026-12-31"),
+            tool(2, "list_events"),
+            Finished(seq=3, summary="Done."),
+        ]
+        await desk.live(started, desk.personas)
+        assert {brief.run_id for brief in desk.fleet.briefs.values()} == {expected}
+        assert expected in desk.fleet.replies["present"][-1].text
+        assert key not in str(desk.fleet.replies)
+        await desk.live.rehearse(started, "Noa")
+        rehearsal = desk.fleet.briefs["present"].run_id
+        assert rehearsal != expected
+        assert rehearsal == sha256(f"ytc-believer:{key}".encode()).hexdigest()[:32]
+        assert key not in str(desk.fleet.replies)
+
+
 async def test_effect_ids_differ_between_runs_and_ghosts(desk: Desk) -> None:
     call = tool(1, "create_folder", path="Photos")
     desk.fleet.scripts["future"] = [call, Finished(seq=2, summary="Made a folder.")]
     first = await desk.dream([call])
     second = await desk.dream([call])
-    assert [f.effects[0].id for r in (first, second) for f in (r.future("past"), r.future("future"))] == [
-        "run1-past-1",
-        "run1-future-1",
-        "run2-past-1",
-        "run2-future-1",
-    ]
+    assert len({f.effects[0].id for r in (first, second) for f in (r.future("past"), r.future("future"))}) == 4
 
 
 @pytest.mark.parametrize(

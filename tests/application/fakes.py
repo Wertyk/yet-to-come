@@ -28,7 +28,7 @@ from keeper.application.start_run import StartRun
 from keeper.application.verify_prophecy import VerifyProphecy
 from keeper.domain.choices import Choice, choice_from_future
 from keeper.domain.effects import ReplyEmail, SendEmail
-from keeper.domain.prophecy import Outcome, SentMessage
+from keeper.domain.prophecy import Outcome, SentMessage, label_of
 from keeper.domain.world import Attachment, CalendarEvent, Message, StoredFile, path_key
 from pydantic import TypeAdapter
 from ytc_contract.messages import (
@@ -149,11 +149,15 @@ class MemoryMailWriter:
 
     def _deliver(self, email: SendEmail | ReplyEmail, label: str) -> str:
         identifier = f"<sent-{len(self.mail.sent) + 1}>"
+        text = email.text + "\n--\nSent via AgentMail"
+        if isinstance(email, ReplyEmail):
+            parent = next(m for m in self.mail.inbox if m.id == email.message_id)
+            text += f"\n\nOn Monday {parent.sender} wrote:\n> " + parent.quoted_text.replace("\n", "\n> ")
         letter = SentMessage(
             identifier,
             email.to,
             email.subject,
-            email.text + "\n--\nSent via AgentMail",
+            text,
             label,
             tuple((file.filename, len(file.content)) for file in email.files),
             email.message_id if isinstance(email, ReplyEmail) else None,
@@ -260,6 +264,15 @@ class MemoryRepository:
 
     async def get_run(self, run_id: str) -> Run | None:
         return self.runs.get(run_id)
+
+    async def other_mail_labels(self, run_id: str) -> frozenset[str]:
+        return frozenset(
+            label_of(e.id)
+            for run in self.runs.values()
+            if run.id != run_id and run.commit and run.commit.baseline
+            for e in run.future(run.commit.ghost).executable
+            if isinstance(e, (SendEmail, ReplyEmail))
+        )
 
     async def starts_left(self) -> int:
         return 40 - self.starts[self.clock.now().astimezone(UTC).date()]
@@ -371,10 +384,6 @@ class MemoryRepository:
         if commit.baseline is None:
             self._save(run_id, replace(commit, phase="writing", baseline=baseline, calendar_source=calendar_source))
             self.trace.append("baseline")
-            for previous in self.runs.values():
-                earlier = previous.commit
-                if earlier and earlier.phase == "unreadable" and earlier.observation_end is None:
-                    self._save(previous.id, replace(earlier, observation_end=baseline))
 
     async def save_step(self, run_id: str, step: Step, expected: Step) -> bool:
         commit = self.runs[run_id].claimed()
@@ -438,6 +447,7 @@ class ScriptedFleet:
         self.briefs[ghost] = brief
 
     async def next(self, ghost: Ghost, run_id: str, after: int) -> GhostRequest | None:
+        assert run_id == self.briefs[ghost].run_id
         self.trace[ghost].append(f"next {after}")
         if ghost in self.blocked:
             self.waiting.add(ghost)
@@ -451,6 +461,7 @@ class ScriptedFleet:
         return cast("GhostRequest | None", self.scripts[ghost][after])
 
     async def reply(self, ghost: Ghost, run_id: str, reply: KeeperReply) -> None:
+        assert run_id == self.briefs[ghost].run_id
         self.trace[ghost].append(f"reply {reply.seq}")
         self.replies[ghost].append(reply)
 

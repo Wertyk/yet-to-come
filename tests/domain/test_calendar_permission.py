@@ -6,6 +6,67 @@ from keeper.domain.world import CalendarEvent
 
 
 @pytest.mark.parametrize(
+    ("errand", "expected"),
+    [
+        ("Ask Sam to move the year-end call to Tuesday afternoon.", "Year-end call with Sam"),
+        ("Move my call with Sam to Tuesday.", "Year-end call with Sam"),
+        ("Cancel the dentist on Tuesday.", "Dentist"),
+        ("Cancel the Harbor review.", "Harbor review"),
+        ("Ask Sam to cancel the Harbor review.", "Harbor review"),
+        ("Move dinner to New Year's Eve.", None),
+        ("Tell Sam that the pool is closed and cancel the dentist.", "Dentist"),
+        ("Cancel everything on Tuesday.", None),
+        ("Send Sam the hours before the call.", None),
+        ("Cancel Sam.", None),
+        ("Cancel my call with Mia.", None),
+        ("Ask Sam if I should cancel the dentist.", None),
+        ("Tell Sam I cancelled the Harbor review.", None),
+        ("Move dinner before the call.", None),
+        ("Cancel dinner after the dentist.", None),
+        ("Don't move my call with Sam to Tuesday.", None),
+    ],
+)
+def test_only_the_named_demo_meeting_can_be_removed(errand: str, expected: str | None) -> None:
+    from keeper.domain.calendar_permission import permits_removal
+
+    titles = ("Year-end call with Sam", "Dentist", "Swimming", "Harbor review")
+    assert [t for t in titles if permits_removal(errand, t)] == ([expected] if expected else [])
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "New Year's Eve",
+        "Tuesday",
+        "March",
+        "Month end",
+        "End of the year",
+        "Start of the week",
+        "Day",
+        "Week",
+        "Year",
+        "Noon",
+        "Midnight",
+        "Hour",
+        "Quarter end",
+    ],
+)
+def test_time_alone_cannot_name_an_event(title: str) -> None:
+    from keeper.domain.calendar_permission import permits_removal
+
+    assert not permits_removal(f"Cancel {title}.", title)
+
+
+def test_a_shared_name_cannot_distinguish_two_meetings() -> None:
+    from keeper.domain.calendar_permission import permits_removal
+
+    start = datetime(2026, 12, 31, tzinfo=UTC)
+    events = (CalendarEvent("a", "Call with Sam", start, start), CalendarEvent("b", "Call with Mia", start, start))
+    for event in events:
+        assert not permits_removal("Move my call to Tuesday.", event.title, events)
+
+
+@pytest.mark.parametrize(
     ("errand", "event", "allowed"),
     [
         ("Move the dentist to Friday.", "Dentist", True),

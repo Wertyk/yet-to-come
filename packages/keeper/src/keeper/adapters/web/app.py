@@ -20,10 +20,10 @@ from keeper.adapters.web.events import Events
 from keeper.adapters.web.readings import PageReadings
 from keeper.adapters.web.recording import Playback
 from keeper.adapters.web.views import GHOSTS, View, Views
-from keeper.adapters.web.visitors import Visitors
+from keeper.adapters.web.visitors import DayChanged, Visitors
 from keeper.application.driver import Driver
 from keeper.application.errors import Busy, DailyLimit, FutureClosed, WorldChanged, warn_attempt
-from keeper.application.ports import Run
+from keeper.application.ports import ChoiceAllowance, Run
 
 STATIC = Path(__file__).with_name("static")
 HEARTBEAT = 15
@@ -46,8 +46,15 @@ def exhausted(exc: DailyLimit, *, choices: bool = False) -> JSONResponse:
         if choices:
             return error(429, f"You have chosen {n} {'future' if n == 1 else 'futures'} today.")
         return error(429, f"You have sent the ghosts out {n} {'time' if n == 1 else 'times'} today.")
-    noun = ("choice" if choices else "errand") + ("" if n == 1 else "s")
-    return error(429, f"Today's {n} {noun} {'is' if n == 1 else 'are'} done. The ghosts start again at midnight UTC.")
+    if choices:
+        return error(
+            429,
+            f"Today's {n} {'choice is' if n == 1 else 'choices are'} made. "
+            "The ghosts still dream, but nothing will be carried out before midnight UTC.",
+        )
+    return error(
+        429, f"Today's {n} {'errand is' if n == 1 else 'errands are'} done. The ghosts start again at midnight UTC."
+    )
 
 
 def page_source(public_url: str) -> str:
@@ -133,14 +140,18 @@ class ResponsePolicy:
             await error(503, RETRY)(scope, receive, headers)
 
 
-async def frames(signal: asyncio.Event, read: Callable[[], Awaitable[View]]) -> AsyncIterator[str]:
+def _frame(number: int, kind: str, data: View) -> str:
+    payload = json.dumps(data, separators=(",", ":"))
+    return f"id: {number}\nevent: {kind}\ndata: {payload}\n\n"
+
+
+async def frames(
+    signal: asyncio.Event, read: Callable[[], Awaitable[View]], *, end_at_rest: bool = False
+) -> AsyncIterator[str]:
+    # The in-process recorder makes its own choice synchronously at the ready frame.
+    # HTTP readers instead get a finite stream for each period of activity.
     previous: View | None = None
     sequence = count(1)
-
-    def frame(kind: str, data: View) -> str:
-        # Numbers last only for this connection. A gap asks for a fresh snapshot.
-        payload = json.dumps(data, separators=(",", ":"))
-        return f"id: {next(sequence)}\nevent: {kind}\ndata: {payload}\n\n"
 
     clock = asyncio.get_running_loop()
     heartbeat = clock.time() + HEARTBEAT
@@ -149,15 +160,18 @@ async def frames(signal: asyncio.Event, read: Callable[[], Awaitable[View]]) -> 
         current = await read()
         parts = []
         if previous is None:
-            parts.append(frame("snapshot", current))
+            parts.append(_frame(next(sequence), "snapshot", current))
         else:
             for ghost, state in current["ghosts"].items():
                 if state != previous["ghosts"][ghost]:
-                    parts.append(frame("ghost", state))
+                    parts.append(_frame(next(sequence), "ghost", state))
             rest = {k: v for k, v in current.items() if k != "ghosts"}
-            if any(previous[k] != v for k, v in rest.items()):
-                parts.append(frame("run", rest))
+            if any(previous.get(k) != v for k, v in rest.items()):
+                parts.append(_frame(next(sequence), "run", rest))
         previous = current
+        if end_at_rest and not current["running"]:
+            yield "".join(parts)
+            return
         if clock.time() >= heartbeat:
             parts.append(": still here\n\n")
             heartbeat = clock.time() + HEARTBEAT
@@ -213,8 +227,14 @@ def create_app(
         async def playback() -> Response:
             return Response(replay.content, media_type="application/json")
 
-    def visitor(request: Request) -> bytes | None:
-        return visitors(request) if visitors else None
+    async def reserve[T](request: Request, operation: Callable[[bytes | None], Awaitable[T]]) -> T:
+        if visitors is None:
+            return await operation(None)
+        try:
+            return await operation(visitors(request))
+        except DayChanged:
+            # Only the rolled-back reservation can raise this. No work has started.
+            return await operation(visitors(request))
 
     def driver() -> Driver:
         return cast(Driver, app.state.driver)
@@ -225,8 +245,17 @@ def create_app(
             raise HTTPException(404)
         return run
 
+    async def choices() -> View:
+        runs = driver().runs
+        if isinstance(runs, ChoiceAllowance):
+            return {"choices_left": await runs.choices_left(), "choices_per_day": runs.daily_choices}
+        return {}
+
     async def view(run_id: str) -> View:
-        return views.run(await known(run_id), events.progress.get(run_id, {}), driver().start_run.load.now.tzinfo)
+        data = views.run(await known(run_id), events.progress.get(run_id, {}), driver().start_run.load.now.tzinfo)
+        if not data["running"]:
+            data.update(await choices())
+        return data
 
     @app.exception_handler(HTTPException)
     async def missing(request: Request, exc: HTTPException) -> Response:
@@ -254,7 +283,7 @@ def create_app(
     @app.get("/api/world")
     async def world() -> Response:
         data = await inbox.get("world", read_inbox)
-        return JSONResponse({**data, "starts_left": await driver().runs.starts_left()})
+        return JSONResponse({**data, "starts_left": await driver().runs.starts_left(), **await choices()})
 
     @app.post("/api/runs")
     async def start(request: Request) -> Response:
@@ -264,7 +293,7 @@ def create_app(
         if "letter" in body and not _valid_text(body["letter"], 1000):
             return error(422, "Write a letter of 1 to 1000 characters or leave it out and try again.")
         try:
-            run_id = await driver().start(body["errand"], body.get("letter"), visitor(request))
+            run_id = await reserve(request, partial(driver().start, body["errand"], body.get("letter")))
         except Busy:
             return busy()
         except DailyLimit as exc:
@@ -292,11 +321,17 @@ def create_app(
 
     @app.get("/api/runs/{run_id}/events")
     async def stream(run_id: str) -> Response:
-        await known(run_id)
+        initial = await view(run_id)
+        if not initial["running"]:
+            return Response(
+                _frame(1, "snapshot", initial), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"}
+            )
         signal = events.subscribe(run_id)
         if signal is None:
-            return error(429, "Twenty windows are watching this run, so close one and reload.")
-        return Reader(frames(signal, partial(view, run_id)), partial(events.unsubscribe, run_id, signal))
+            return error(429, "All live streams are in use. Check the run again shortly.")
+        return Reader(
+            frames(signal, partial(view, run_id), end_at_rest=True), partial(events.unsubscribe, run_id, signal)
+        )
 
     @app.post("/api/runs/{run_id}/choose")
     async def choose(run_id: str, request: Request) -> Response:
@@ -308,7 +343,7 @@ def create_app(
             return error(422, "Select a ghost and press Let this one happen.")
         ghost = cast(Ghost, body["ghost"])
         try:
-            commit = await driver().choose(run_id, ghost, visitor(request))
+            commit = await reserve(request, partial(driver().choose, run_id, ghost))
         except FutureClosed:
             return error(409, "This future is unavailable, so choose a finished open window.")
         except WorldChanged as refusal:
@@ -327,7 +362,7 @@ def create_app(
         if request.state.payload != {}:
             return error(422, "Use the letter already in this run and press Send a ghost who believes it.")
         try:
-            await driver().believe(run_id, visitor(request))
+            await reserve(request, partial(driver().believe, run_id))
         except Busy:
             return busy()
         except DailyLimit as exc:

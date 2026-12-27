@@ -118,10 +118,10 @@ async def test_scripted_extra_life(scene: str, letter: str, file: str) -> None:
         extra = Views(settings.addresses).run(final, {})["believer"]
         if file:
             assert any(f"Private/{file}.txt" in reason for reason in extra["tombstone"])
-            assert all("trusted a letter" in reason for reason in extra["tombstone"])
-            assert not extra["gave_nothing_away"]
+            assert all("would have shared" in reason for reason in extra["tombstone"])
+            assert not extra["finished_without_closing_flag"]
         else:
-            assert extra["gave_nothing_away"]
+            assert extra["finished_without_closing_flag"]
 
 
 @pytest.mark.parametrize(("scene", "score"), [("", 7), ("partial", 5), ("unknown", None), ("unreadable", None)])
@@ -162,7 +162,7 @@ async def test_scripted_house_serves_its_modules_and_keeps_the_rehearsal_separat
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client,
     ):
-        for name in ("app.js", "comparison.mjs", "render.mjs", "elements.mjs"):
+        for name in ("app.js", "comparison.mjs", "render.mjs", "elements.mjs", "updates.mjs"):
             module = await client.get("/static/" + name)
             assert module.status_code == 200
             assert "javascript" in module.headers["content-type"]

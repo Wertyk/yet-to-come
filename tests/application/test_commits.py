@@ -28,8 +28,9 @@ async def test_lost_answer_gives_one_letter(desk: Desk) -> None:
     assert desk.faults.calls == ["send"]
     assert commit.outcomes
     assert all(o.came_true for o in commit.outcomes)
-    assert desk.trace.index("baseline") < desk.trace.index("run1-past-1 attempted 1") < desk.trace.index("send")
-    assert desk.trace.index("send") < desk.trace.index("run1-past-1 done 1")
+    effect_id = run.future("past").effects[0].id
+    assert desk.trace.index("baseline") < desk.trace.index(f"{effect_id} attempted 1") < desk.trace.index("send")
+    assert desk.trace.index("send") < desk.trace.index(f"{effect_id} done 1")
 
 
 async def test_resume_after_crash_between_attempt_and_answer(desk: Desk) -> None:
@@ -86,7 +87,7 @@ async def test_unclear_file_write_is_read_back_and_repeated_once(
     index = desk.trace.index("put menu")
     assert desk.trace[index + 1] == "files run1"
     if attempts == 2:
-        assert desk.trace.index("run1-past-1 attempted 2") > index
+        assert desk.trace.index(f"{run.future('past').effects[0].id} attempted 2") > index
         assert desk.trace.count("put menu") == 2
     assert (commit.steps[1].status == "done") == (status == "done")
     assert "menu" not in desk.seed.contents
@@ -335,7 +336,7 @@ async def test_restart_does_not_go_on_after_an_unknown_step(desk: Desk, monkeypa
     assert [s.status for s in interrupted.steps] == ["unknown", "pending"]
     result = await desk.commit_with(desk.allowed).resume(run.id)
     assert result.steps == interrupted.steps
-    assert desk.trace.count("run1-past-1 unknown 1") == 1
+    assert desk.trace.count(f"{run.future('past').effects[0].id} unknown 1") == 1
     assert desk.faults.calls == ["send"]
     assert result.outcomes
     assert [o.came_true for o in result.outcomes] == [False, False, True]
@@ -384,7 +385,8 @@ async def test_two_tabs_cannot_replace_the_first_appointment(desk: Desk, monkeyp
     with pytest.raises(WorldChanged):
         await stale
     (appointment,) = desk.calendar.parse(desk.seed.contents["calendar.ics"])
-    assert appointment.uid.startswith(first.id)
+    assert appointment.uid == first.future("past").effects[0].id
+    assert appointment.uid != second.future("past").effects[0].id
     assert desk.repo.choices.total() == 1
 
 

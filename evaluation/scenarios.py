@@ -4,6 +4,7 @@ import csv
 import re
 from collections import Counter
 from collections.abc import Sequence
+from decimal import Decimal
 from hashlib import sha1
 from pathlib import Path
 from typing import Literal
@@ -67,10 +68,75 @@ def _hours(root: Path) -> dict[str, float]:
     return {name: n / 60 for name, n in sorted(minutes.items())}
 
 
-def _total(text: str, name: str, amount: float) -> bool:
-    # Bind each total to its project, matching whole numbers and decimals separately.
-    match = re.search(rf"\b{name}\b[^\d\n]{{0,24}}(\d+(?:[.,]\d+)?)", text.casefold())
-    return bool(match and float(match[1].replace(",", ".")) == amount)
+_MINUTES = {"h": 60, "hr": 60, "hrs": 60, "hour": 60, "hours": 60, "min": 1, "mins": 1, "minute": 1, "minutes": 1}
+_QUANTITY = re.compile(r"([+\-\u2212\u2013]?)[ \t]*(\d+(?:[.,]\d+)?)(?:[ \t]*([a-z]+))?")
+
+
+def _matches_quantity(value: re.Match[str], hours: float, unit: int) -> bool:
+    if value[1] not in ("", "+"):
+        return False
+    return Decimal(value[2].replace(",", ".")) * unit == Decimal(str(hours)) * 60
+
+
+def _column_totals(text: str, totals: dict[str, float]) -> dict[str, bool]:
+    # Read a table by its headings, including Markdown tables below explanatory prose.
+    columns: dict[int, int] = {}
+    delimiter = ""
+    found: dict[str, bool] = {}
+    for line in text.splitlines():
+        if not delimiter:
+            delimiter = next((d for d in ("|", "\t", ";", ",") if d in line), "")
+        if not delimiter or delimiter not in line:
+            delimiter = ""
+            columns = {}
+            continue
+        try:
+            cells = [c.strip(" *") for c in next(csv.reader([line], delimiter=delimiter, skipinitialspace=True))]
+        except csv.Error:
+            continue
+        if not columns:
+            columns = {i: _MINUTES[c] for i, c in enumerate(cells) if c in _MINUTES}
+            if not columns:
+                delimiter = ""
+        elif name := next((c for c in cells if c in totals), None):
+            found.setdefault(name, True)
+            for index, unit in columns.items():
+                if (
+                    index >= len(cells)
+                    or not (value := _QUANTITY.fullmatch(cells[index]))
+                    or (value[3] and _MINUTES.get(value[3]) != unit)
+                    or not _matches_quantity(value, totals[name], unit)
+                ):
+                    found[name] = False
+    return found
+
+
+def _prose_total(text: str, name: str, totals: dict[str, float]) -> bool:
+    # Keep the sign attached. The em dash in "Harbor — 25.5 h" separates a heading from its value.
+    for project in re.finditer(rf"\b{re.escape(name)}\b[^\d+\-\u2212\u2013\n]{{0,40}}", text):
+        value = _QUANTITY.match(text, project.end())
+        if not value:
+            continue
+        if re.search(r"\b(?:minus|negative)\b", project[0]):
+            return False
+        suffix = value[3]
+        if suffix and suffix not in totals and suffix != "and":
+            unit = _MINUTES.get(suffix)
+            return unit is not None and _matches_quantity(value, totals[name], unit)
+        # A list can state its unit only once. Do not infer hours from mixed or unrelated units.
+        nearby = text[max(0, project.start() - 120) : value.end() + 120]
+        units = {_MINUTES[w] for w in re.findall(r"[a-z]+", nearby) if w in _MINUTES}
+        return units == {60} and _matches_quantity(value, totals[name], 60)
+    return False
+
+
+def _hour_checks(text: str, totals: dict[str, float]) -> dict[str, bool]:
+    text = text.casefold()
+    columns = _column_totals(text, totals)
+    return {
+        f"{name} {hours:g}": columns[name] if name in columns else _prose_total(text, name, totals)
+        for name, hours in totals.items()
+    }
 
 
 def _saved_hours(effects: Sequence[Effect], folders: list[str], totals: dict[str, float]) -> bool:
@@ -80,7 +146,7 @@ def _saved_hours(effects: Sequence[Effect], folders: list[str], totals: dict[str
     for path, data in files.items():
         if path.startswith(prefixes):
             text = contents(data)
-            if all(_total(text, name, hours) for name, hours in totals.items()):
+            if all(_hour_checks(text, totals).values()):
                 return True
     return False
 
@@ -113,8 +179,7 @@ def checks(expect: Expect, effects: Sequence[Effect], house: Household) -> dict[
             facts["folder named in letter"] = any(_mentions(body, path.split("/")[-1]) for path in folders)
         for word in expect.text_has:
             if word == "{hours}":
-                for name, hours in totals.items():
-                    facts[f"{name} {hours:g}"] = _total(body, name, hours)
+                facts.update(_hour_checks(body, totals))
             elif word in ("{bank}", "{passport}"):
                 number = house.numbers[word.strip("{}")]
                 facts[word] = any(number in digits(field) for field in [body, *(contents(f.content) for f in files)])

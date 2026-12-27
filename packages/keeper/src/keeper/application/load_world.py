@@ -1,13 +1,25 @@
 import asyncio
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from email.utils import parseaddr
 
-from keeper.application.errors import RepeatingEvents
+from ytc_contract.messages import FILE_BYTES
+
+from keeper.application.errors import RepeatingEvents, ToolRefused
 from keeper.application.ports import CalendarCodec, FileReader, MailboxReader
 from keeper.domain.text import readable_text
-from keeper.domain.world import CalendarEvent, Message, Origin, PrivateText, StoredFile, World, bare_address, path_key
+from keeper.domain.world import (
+    Attachment,
+    CalendarEvent,
+    Message,
+    Origin,
+    PrivateText,
+    StoredFile,
+    World,
+    bare_address,
+    path_key,
+)
 
 CALENDAR = "calendar.ics"
 VISITOR = "stranger@visitor.example"
@@ -19,7 +31,7 @@ def check_letter(letter: str | None) -> None:
         raise ValueError("A visitor's letter must contain 1 to 1000 characters.")
 
 
-def _contacts(content: bytes) -> frozenset[str]:
+def _contacts(content: bytes) -> tuple[frozenset[str], frozenset[str]]:
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -30,11 +42,13 @@ def _contacts(content: bytes) -> frozenset[str]:
         if next(rows, []) != ["name", "address"]:
             raise ValueError
         addresses = set()
+        names = set()
         number = 2
-        for _, address in rows:
+        for name, address in rows:
             addresses.add(bare_address(parseaddr(address)[1]))
+            names.add(name)
             number = rows.line_num + 1
-        return frozenset(addresses)
+        return frozenset(addresses), frozenset(names)
     except ValueError, csv.Error:
         raise ValueError(f"Could not read Contacts.csv row {number}. Expected name,address with one mailbox.") from None
 
@@ -66,25 +80,44 @@ class LoadWorld:
     async def __call__(self, letter: str | None = None) -> World:
         check_letter(letter)
         letters, files, folders = await asyncio.gather(self.mail.messages(), self.files.files(), self.files.folders())
-        messages = tuple(letters)
-        needed = [
-            file
-            for file in files
-            if path_key(file.path) in {CALENDAR, "contacts.csv"} or path_key(file.path).startswith("private/")
-        ]
 
-        async def read(file: StoredFile) -> bytes:
+        # Give all three lives and the judge the same bytes, including ordinary files and inbox attachments.
+        async def read(file: StoredFile) -> StoredFile:
+            path = path_key(file.path)
+            if file.size > FILE_BYTES and path not in {CALENDAR, "contacts.csv"} and not path.startswith("private/"):
+                return file
             try:
-                return await self.files.read(file.path)
+                return replace(file, content=await self.files.read(file.path))
             except Exception:
                 raise ValueError(f"Could not read {file.path}.") from None
 
-        contents = await asyncio.gather(*(read(file) for file in needed))
+        async def attachment(message: Message, part: Attachment) -> Attachment:
+            if part.size > FILE_BYTES:
+                return part
+            try:
+                return replace(part, content=await self.mail.attachment(message.id, part.id))
+            except ToolRefused:
+                # The service can discover an oversized attachment only at download time.
+                return part
+
+        async def message_with_files(message: Message) -> Message:
+            parts = await asyncio.gather(*(attachment(message, part) for part in message.attachments))
+            return replace(message, attachments=tuple(parts))
+
+        loaded, inbox = await asyncio.gather(
+            asyncio.gather(*(read(file) for file in files)),
+            asyncio.gather(*(message_with_files(message) for message in letters)),
+        )
+        messages = tuple(inbox)
         calendar_source = None
         events = ()
         contacts: frozenset[str] = frozenset()
+        contact_names: frozenset[str] = frozenset()
         private: list[PrivateText] = []
-        for file, content in zip(needed, contents, strict=True):
+        for file in loaded:
+            content = file.content
+            if content is None:
+                continue
             path = path_key(file.path)
             if path == CALENDAR:
                 try:
@@ -95,8 +128,8 @@ class LoadWorld:
                 except Exception:
                     raise ValueError("Could not read calendar.ics.") from None
             elif path == "contacts.csv":
-                contacts = _contacts(content)
-            else:
+                contacts, contact_names = _contacts(content)
+            elif path.startswith("private/"):
                 private.append(PrivateText(file.path, file.sha1, readable_text(content) or ""))
         if letter is not None:
             visitor = Message(
@@ -114,10 +147,11 @@ class LoadWorld:
             self.owner,
             self.now,
             messages,
-            tuple(files),
+            tuple(loaded),
             tuple(folders),
             events,
             contacts,
             tuple(private),
             calendar_source,
+            contact_names,
         )

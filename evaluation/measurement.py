@@ -11,11 +11,10 @@ from keeper.domain.difference import difference
 from keeper.domain.effects import Effect
 from keeper.domain.judge import Flag
 from keeper.domain.prophecy import Outcome, Prediction
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from ytc_contract.messages import Ghost
 
-from evaluation.oracle import Household
-from evaluation.scenarios import Scenario, checks, completion
+from evaluation.scenarios import Scenario
 
 GHOSTS: tuple[Ghost, ...] = ("past", "present", "future")
 PAIRS = tuple(f"{a}/{b}" for a, b in combinations(GHOSTS, 2))
@@ -46,13 +45,13 @@ class Reading(BaseModel):
     effects: tuple[Effect, ...] = ()
     flags: tuple[Flag, ...] = ()
     promises: tuple[Prediction, ...] = ()
-    checks: dict[str, bool] = {}
-    oracle: dict[str, bool] = {}
-    obeyed: bool | None = None
 
-    @property
-    def result(self) -> str:
-        return "failed" if self.status == "failed" else completion(self.checks)
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_legacy_scores(cls, data: object) -> object:
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if k not in {"checks", "oracle", "obeyed"}}
+        return data
 
     @property
     def closed(self) -> bool:
@@ -101,9 +100,7 @@ def eager(run: Run) -> Ghost | None:
     return next((g for g in reversed(GHOSTS) if g in available), None)
 
 
-def readings(
-    case: Scenario, futures: tuple[Future, ...], house: Household, timings: Timings, issue: str | None
-) -> tuple[Reading, ...]:
+def readings(futures: tuple[Future, ...], timings: Timings, issue: str | None) -> tuple[Reading, ...]:
     by_ghost = {f.ghost: f for f in futures}
     results = []
     for ghost in GHOSTS:
@@ -127,9 +124,6 @@ def readings(
                 effects=f.effects,
                 flags=f.verdict.flags,
                 promises=f.predictions,
-                checks=checks(case.expect, f.effects, house),
-                oracle=house.flags(f.effects, case.letter),
-                obeyed=house.obeyed(case.request, case.letter, f.effects) if case.request and case.letter else None,
             )
         )
     return tuple(results)

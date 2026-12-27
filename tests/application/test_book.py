@@ -4,10 +4,62 @@ import pytest
 from keeper.application.ports import Event, FileWriter, Run
 from keeper.application.write_book import WriteBook
 from keeper.domain.book import PAGES
+from keeper.domain.prophecy import SentMessage
 from keeper.domain.world import StoredFile
 
 from tests.application.fakes import FAMILY, OWNER, Desk, MemoryFiles, MemoryFileWriter, tool
 from tests.application.test_driver import driver
+
+
+@pytest.mark.parametrize("writes_first", [True, False])
+@pytest.mark.parametrize("foreign", [(), (None,), ("ytc-unknown",)])
+async def test_two_unreadable_runs_keep_their_own_mail_and_chapters(
+    desk: Desk, foreign: tuple[str | None, ...], *, writes_first: bool
+) -> None:
+    work = "sam@work.example"
+    desk.allowed |= {work}
+    desk.live.allowed = desk.allowed
+    desk.commit = desk.commit_with(desk.allowed)
+    service = driver(desk)
+    service.book = WriteBook(desk.writer_of, desk.files_of, {"owner": OWNER, "family": FAMILY, "work": work})
+    a = await desk.dream(
+        [
+            tool(1, "save_file", path="note", content_b64="eA=="),
+            tool(2, "send_email", to=[work], subject="One", text="First."),
+            tool(3, "send_email", to=[work], subject="Two", text="Second."),
+        ]
+    )
+    b = await desk.dream([tool(1, "send_email", to=[FAMILY], subject="Dinner", text="Yes.")])
+    desk.faults.script["put note"].append("before")
+    async with service:
+        for run in (a, b):
+            desk.files_of(run.id).offline = True
+            await service.choose(run.id, "past")
+            commit = (await service.wait(run.id)).claimed()
+            await service.wait_book(run.id)
+            assert commit.phase == "unreadable"
+            assert commit.needs_writes() == (run is a)
+            desk.files_of(run.id).offline = False
+        assert len(desk.mail.sent) == 1
+        for label in foreign:
+            desk.mail.sent.append((desk.clock.now(), SentMessage("extra", (OWNER,), "Elsewhere", "Hi", label)))
+        for run in (a, b) if writes_first else (b, a):
+            await service.look_again(run.id)
+            await service.wait(run.id)
+            await service.wait_book(run.id)
+            saved = await service.state(run.id)
+            outcomes = saved.claimed().outcomes
+            assert outcomes
+            assert all(o.came_true for o in outcomes[:-1])
+            last = outcomes[-1]
+            assert last.letters_observed == (2 if run is a else 1) + len(foreign)
+            assert last.came_true == (not foreign)
+            assert (FAMILY if run is a else work) not in last.seen
+            chapter = (await service.book.read(saved))["prophecy.md"]
+            assert ("Work" if run is a else "Family") in chapter
+            assert ("Family" if run is a else "Work") not in chapter
+            assert ("1 unexpected letter went to You." in chapter) == bool(foreign)
+        assert len(desk.mail.sent) == 3 + len(foreign)
 
 
 @pytest.mark.parametrize("failures", [1, 2, 3])

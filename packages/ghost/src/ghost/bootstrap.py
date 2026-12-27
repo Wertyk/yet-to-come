@@ -77,6 +77,7 @@ def main() -> None:
         host=host,
         port=int(os.environ.get("GHOST_PORT", "8080")),
         workers=1,
+        access_log=False,
     )
 
 

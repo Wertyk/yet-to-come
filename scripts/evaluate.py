@@ -42,7 +42,7 @@ def revision() -> str:
         return "unknown (no Git revision available)"
 
 
-async def measure(case: Scenario, n: int, commit: str, settings: Settings, house: Household) -> Sample:
+async def measure(case: Scenario, n: int, commit: str, settings: Settings) -> Sample:
     day = datetime.now(UTC).date().isoformat()
     timings = Timings()
     result: Run | None = None
@@ -82,7 +82,7 @@ async def measure(case: Scenario, n: int, commit: str, settings: Settings, house
         day=day,
         model=settings.model_name,
         commit=commit,
-        futures=readings(case, futures, house, timings, issue),
+        futures=readings(futures, timings, issue),
         shares=shares(futures),
         chosen=chosen,
         outcomes=result.commit.outcomes if result and result.commit else None,
@@ -101,7 +101,6 @@ async def run(folder: Path, *, only: str | None = None, repeat: int = 1) -> None
         raise SystemExit("Local sandboxed measurements need macOS.")
     # Use the invented household and local Ollama regardless of settings inherited from a connected deployment.
     settings = Settings.model_construct(world="demo", database=":memory:", demo_root=ROOT / "demo")
-    house = Household(settings.demo_root, settings.addresses)
     commit = revision()
     await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
     for case in scenarios():
@@ -112,7 +111,7 @@ async def run(folder: Path, *, only: str | None = None, repeat: int = 1) -> None
             if target.is_file():
                 continue
             sys.stderr.write(f"Measuring {target.stem}\n")
-            sample = await measure(case, n, commit, settings, house)
+            sample = await measure(case, n, commit, settings)
             save(target, sample.model_dump_json(indent=2) + "\n")
 
 
@@ -134,7 +133,8 @@ def table(folder: Path, *, mixed: bool = False) -> str:
         answers = (folder / "labels.json").read_bytes()
     except FileNotFoundError:
         answers = b"[]"
-    markdown, report, blind = build(samples, answers)
+    house = Household(ROOT / "demo", Settings.model_construct(world="demo").addresses)
+    markdown, report, blind = build(samples, answers, house)
     if not samples:
         raise SystemExit(f"No measurements in {folder}.")
     save(folder / "table.md", markdown)

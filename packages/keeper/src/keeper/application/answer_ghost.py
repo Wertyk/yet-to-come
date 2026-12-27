@@ -9,7 +9,7 @@ from ytc_contract.messages import FILE_BYTES, Ghost, ToolCall, ToolResult, WireM
 from keeper.application.errors import ToolRefused, warn_attempt
 from keeper.application.load_world import CALENDAR
 from keeper.application.ports import CalendarCodec, FileReader, MailboxReader
-from keeper.domain.calendar_permission import hit_by_addition, matching_title, overlaps, permits_removal
+from keeper.domain.calendar_permission import matching_title, overlapping_additions, overlaps, permits_removal
 from keeper.domain.choices import CHANGE_LIMIT, LETTER_RESERVE, Choice, letters_only
 from keeper.domain.effects import (
     CreateFolder,
@@ -23,7 +23,8 @@ from keeper.domain.effects import (
     reply_subject,
     writes_to_others,
 )
-from keeper.domain.overlay import overlay
+from keeper.domain.overlay import is_dream_only, overlay, overlay_calendar
+from keeper.domain.prophecy import executable
 from keeper.domain.text import excerpt, readable_text
 from keeper.domain.world import CalendarEvent, Message, World, check_path, path_key
 
@@ -88,34 +89,37 @@ def _destination(view: World, path: str) -> None:
         raise ToolRefused("Choose a parent from list_files or create the missing folder first.")
 
 
-def _check_change(args: WireModel, view: World, journal: Journal, ghost: Ghost, errand: str) -> None:
+def _check_change(
+    args: WireModel, world: World, view: World, journal: Journal, ghost: Ghost, errand: str
+) -> tuple[str, ...]:
     if ghost == "future" and not isinstance(args, (tools.SendEmail, tools.Reply)) and letters_only(journal):
         raise ToolRefused(
             f"The last {LETTER_RESERVE} changes are kept for letters. Write to the people waiting, or finish."
         )
     if isinstance(args, tools.RemoveEvent):
         event = next((e for e in view.events if e.uid == args.uid), None)
-        if event and permits_removal(errand, event.title):
-            return
+        if event and permits_removal(errand, event.title, view.events, world.contact_names):
+            return ()
         if ghost != "future":
             raise ToolRefused(
                 f"The Ghost of {ghost.title()} never moves or cancels anything. Name the problem in your summary."
             )
-        if event and not hit_by_addition(event, journal):
-            raise ToolRefused(
-                "Nothing you added overlaps this event. Leave it in place and mention it in your summary."
-            )
+        if event and (hits := overlapping_additions(event, executable(world, journal))):
+            return hits
+        raise ToolRefused("Nothing you added overlaps this event. Leave it in place and mention it in your summary.")
     if ghost == "future" and isinstance(args, tools.AddEvent) and (title := matching_title(args.title, view.events)):
         raise ToolRefused(
             f"“{excerpt(title, 40)}” is already in the calendar. Add the errand's date first. "
             "If it overlaps, remove the meeting and add it again."
         )
+    return ()
 
 
-def _future_receipt(line: str, errand: str, effect: Effect, view: World) -> str:
+def _future_receipt(line: str, errand: str, effect: Effect, world: World, journal: Journal) -> str:
     receipt = f"{line}\nThe errand is still only this: {errand} Finish as soon as it is done."
-    if isinstance(effect, UpdateCalendar) and effect.added:
-        hits = [f"“{e.title}”" for e in view.events if overlaps(effect.added[0], e)]
+    if isinstance(effect, UpdateCalendar) and effect.added and not is_dream_only(effect, world):
+        events = overlay_calendar(world.events, executable(world, journal))
+        hits = [f"“{e.title}”" for e in events if overlaps(effect.added[0], e)]
         if hits:
             target = "that event" if len(hits) == 1 else "each of those events"
             receipt += (
@@ -130,6 +134,7 @@ def _change(
     view: World,
     seed_count: int,
     effect_id: str,
+    requires_overlap: tuple[str, ...],
 ) -> tuple[Effect, str]:
     if isinstance(args, tools.SendEmail):
         send = SendEmail(effect_id, tuple(args.to), args.subject, args.text, _outgoing(args.files))
@@ -165,7 +170,8 @@ def _change(
     if isinstance(args, tools.RemoveEvent):
         for event in view.events:
             if event.uid == args.uid:
-                return UpdateCalendar(effect_id, removed=(event.uid,)), f"Removed “{event.title}” from the calendar."
+                change = UpdateCalendar(effect_id, removed=(event.uid,), requires_overlap=requires_overlap)
+                return change, f"Removed “{event.title}” from the calendar."
         raise ToolRefused("Use an event uid from list_events.")
     raise ToolRefused("Choose a tool from the list of available tools.")
 
@@ -204,9 +210,9 @@ class AnswerGhost:
                 if limit < CHANGE_LIMIT:
                     raise ToolRefused(f"{owner_name.split()[0]} never did more than this in one errand. Finish now.")
                 raise ToolRefused(f"All {limit} changes are used. Read the world or finish with a summary.")
-            _check_change(args, view, journal, ghost, errand)
+            requires_overlap = _check_change(args, world, view, journal, ghost, errand)
             effect_id = f"{run_id}-{ghost}-{len(journal.effects) + 1}"
-            effect, line = _change(args, view, len(world.messages), effect_id)
+            effect, line = _change(args, view, len(world.messages), effect_id, requires_overlap)
             if isinstance(effect, (SendEmail, ReplyEmail)) and not writes_to_others(effect, view.owner):
                 raise ToolRefused(
                     "The owner reads your summary. Write only to other people, and to nobody if nobody waits."
@@ -216,7 +222,7 @@ class AnswerGhost:
             line = excerpt(line, 160)
             count = len(updated.effects)
             receipt = (
-                _future_receipt(line, errand, effect, view)
+                _future_receipt(line, errand, effect, world, journal)
                 if ghost == "future"
                 else f"{line}\nChange {count} of {limit}."
             )
@@ -265,7 +271,9 @@ class AnswerGhost:
                 if args.attachment_id == f"a{i + 1}":
                     _size(attachment.size)
                     if index < seed_count:
-                        content = await self.mail.attachment(message.id, attachment.id)
+                        content = attachment.content
+                        if content is None:
+                            content = await self.mail.attachment(message.id, attachment.id)
                     else:
                         source = next(
                             e for e in journal.effects if isinstance(e, (SendEmail, ReplyEmail)) and e.id == message.id
@@ -306,5 +314,7 @@ class AnswerGhost:
         latest = next(
             (e for e in reversed(journal.effects) if isinstance(e, UploadFile) and path_key(e.path) == key), None
         )
-        content = latest.content if latest is not None else await self.files.read(file.path)
+        content = latest.content if latest is not None else file.content
+        if content is None:
+            content = await self.files.read(file.path)
         return _download(seq, file.path.rpartition("/")[2], content, f"Read “{file.path}”.")

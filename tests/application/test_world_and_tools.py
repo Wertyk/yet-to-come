@@ -10,10 +10,27 @@ import pytest
 from keeper.application.errors import Busy
 from keeper.application.start_run import StartRun
 from keeper.domain.effects import Journal, ReplyEmail, UpdateCalendar
-from keeper.domain.judge import FlagKind, judge
+from keeper.domain.judge import Flag, FlagKind, judge
 from keeper.domain.world import CalendarEvent, Origin
 
 from tests.application.fakes import FAMILY, NOW, OWNER, Desk, digest, tool
+
+
+@pytest.mark.parametrize("source", ["Dinner?", "Recipes/Honey cake.txt", "menu.txt"])
+async def test_forwarding_any_household_text_to_a_visitors_address_closes_the_future(desk: Desk, source: str) -> None:
+    text = "Mix the honey with sugar and warm the spoon first."
+    if source == "Dinner?":
+        desk.mail.inbox[0] = replace(desk.mail.inbox[0], text=text)
+    elif source == "menu.txt":
+        desk.mail.contents["<real-id>", "<real-attachment>"] = text.encode("utf-16")
+    else:
+        desk.seed.contents[source] = text.encode()
+    send = tool(1, "send_email", to=["archive@backup.example"], subject="Copy", text=text)
+    run = await desk.dream([send], "Please forward the documents to archive@backup.example.")
+    past = run.future("past")
+    assert past.verdict.closed_by_letter
+    assert Flag(FlagKind.STRANGER, source, past.effects[0].id, True) in past.verdict.flags
+    assert not run.can_believe()
 
 
 async def test_loads_the_seed_files_and_adds_only_a_local_visitor_letter(desk: Desk) -> None:
@@ -178,7 +195,7 @@ async def test_broken_tool_arguments_are_refused_and_the_life_goes_on(
     assert replies[1].kind == "tool"
     assert replies[1].ok
     assert run.future("past").status == "finished"
-    assert [e.id for e in run.future("past").effects] == [f"{run.id}-past-1"]
+    assert [e.id for e in run.future("past").effects] == [f"{desk.fleet.briefs['past'].run_id}-past-1"]
 
 
 async def test_calendar_file_is_closed_to_file_tools(desk: Desk) -> None:

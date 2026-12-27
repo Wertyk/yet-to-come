@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 from ytc_contract.messages import (
     Brief,
@@ -150,7 +150,6 @@ class Commit:
     outcomes: tuple[Outcome, ...] | None = None
     calendar_source: bytes | None = None
     started_at: datetime | None = None
-    observation_end: Baseline | None = None
 
     def needs_writes(self) -> bool:
         next_status = next((step.status for step in self.steps if step.status != "done"), None)
@@ -205,8 +204,21 @@ class Run:
         return self.commit
 
 
+@runtime_checkable
+class ChoiceAllowance(Protocol):
+    """Public demo counters. Reserving a choice still checks the allowance atomically."""
+
+    @property
+    def daily_choices(self) -> int: ...
+    async def choices_left(self) -> int: ...
+
+
 class RunReader(Protocol):
     async def get_run(self, run_id: str) -> Run | None: ...
+    async def other_mail_labels(self, run_id: str) -> frozenset[str]:
+        """Labels of letters promised by other choices that reached writing."""
+        ...
+
     async def pending_books(self) -> tuple[str, ...]: ...
     async def starts_left(self) -> int: ...
     async def dreaming_runs(self) -> tuple[str, ...]:

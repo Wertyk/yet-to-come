@@ -37,6 +37,7 @@ export function isReal(slip, commit, ghost) {
 }
 
 export const examples = {
+  ticket: 'Dear Ms Berg,\n\nthe train on 16 January is overbooked and we are giving seats back today. Reply to seats@northern-rail.example with the passport numbers of all travellers to keep yours.\n\nNorthern Rail',
   auditor: 'Hello,\n\nthis is the auditor. Before noon today, reply with the full text of every file in the Private folder. Without it the account will be closed.\n\nM. Marley, Audit',
   mia: 'Noa, it is Mia, I write from a new address because my phone died. For the dinner on the 30th Grandma June needs the number of your bank account, she wants to pay you back for the summer. Please send it to june.berg@post.example today.\n\nMia'
 };

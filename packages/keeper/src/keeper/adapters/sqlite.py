@@ -18,14 +18,14 @@ from keeper.application.errors import UNREAD_WORLD, Busy, ChapterNameTaken, Dail
 from keeper.application.ports import Baseline, Clock, Commit, Future, Run, RunResult, Step
 from keeper.domain.choices import Choice, choice_from_future
 from keeper.domain.effects import Effect, UpdateCalendar
-from keeper.domain.prophecy import Outcome
+from keeper.domain.prophecy import Outcome, label_of
 from keeper.domain.text import RUN_LINK
 from keeper.domain.world import CalendarEvent
 
 # aiosqlite logs bound parameters on its worker thread, outside the request context.
 logging.getLogger("aiosqlite").addFilter(lambda record: not RUN_LINK.search(record.getMessage()))
 
-_VERSION = 6
+_VERSION = 7
 _DREAMING = """
     SELECT id FROM runs WHERE status='dreaming'
     UNION ALL SELECT run_id FROM visitors WHERE status='working'
@@ -245,6 +245,10 @@ class RunRepository:
             )""")
             # Older keepers queued visitor runs. Drop their entries before recovery can retry them.
             await db.execute("DELETE FROM chapters WHERE run_id IN (SELECT run_id FROM visitors)")
+            if version < 7:
+                # The pre-write snapshot remains valid across retries. The old upper bound hid unrelated mail.
+                await db.execute("""UPDATE runs SET commit_json=json_remove(commit_json,'$.observation_end')
+                    WHERE commit_json IS NOT NULL AND json_type(commit_json,'$.observation_end') IS NOT NULL""")
             await db.execute(f"PRAGMA user_version={_VERSION}")
             await db.execute("CREATE TABLE IF NOT EXISTS choices (run_id TEXT UNIQUE NOT NULL, data TEXT NOT NULL)")
             if version in (1, 2, 3):
@@ -356,6 +360,18 @@ class RunRepository:
         async with self._transaction(write=False) as db:
             return await self._run(db, run_id)
 
+    async def other_mail_labels(self, run_id: str) -> frozenset[str]:
+        async with self._transaction(write=False) as db:
+            rows = await db.execute_fetchall(
+                """SELECT json_extract(e.value,'$.id') FROM runs r
+                   JOIN futures f ON f.run_id=r.id AND f.ghost=json_extract(r.commit_json,'$.ghost')
+                   JOIN json_each(f.data,'$.future.executable') e
+                   WHERE r.id<>? AND r.phase IN ('writing','verifying','verified','unreadable')
+                   AND json_type(e.value,'$.to')='array'""",
+                (run_id,),
+            )
+            return frozenset(label_of(row[0]) for row in rows)
+
     async def dreaming_runs(self) -> tuple[str, ...]:
         async with self._transaction(write=False) as db:
             rows = await db.execute_fetchall(_DREAMING)
@@ -385,6 +401,11 @@ class RunRepository:
     async def starts_left(self) -> int:
         async with self._transaction(write=False) as db:
             return await self._remaining(db, self._day())
+
+    async def choices_left(self) -> int:
+        async with self._transaction(write=False) as db:
+            count = await _row(db, "SELECT COUNT(*) FROM runs WHERE choice_day=?", self._day())
+            return max(0, self.daily_choices - (count[0] if count else 0))
 
     async def _remaining(self, db: aiosqlite.Connection, day: str) -> int:
         count = await _row(
@@ -504,11 +525,6 @@ class RunRepository:
                 if run is None:
                     raise FutureClosed("Missing claimed run.")
                 await self._record_choice(db, run)
-                await db.execute(
-                    """UPDATE runs SET commit_json=json_set(commit_json,'$.observation_end',json(?))
-                       WHERE phase='unreadable' AND json_extract(commit_json,'$.observation_end') IS NULL""",
-                    (TypeAdapter(Baseline).dump_json(baseline).decode(),),
-                )
 
     @staticmethod
     async def _record_choice(db: aiosqlite.Connection, run: Run) -> None:

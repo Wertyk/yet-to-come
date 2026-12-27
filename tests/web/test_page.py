@@ -33,6 +33,7 @@ def test_every_copy_line_is_in_the_page() -> None:
         "Sort out dinner on the 30th.",
         "Send Sam the December hours he asked for.",
         "Get me ready for New Year's Eve.",
+        "Answer the letters that need only one sentence.",
         "Show me three futures",
         "does what you used to do",
         "does exactly what you said",
@@ -108,14 +109,17 @@ def test_letter_tombstone_and_comparison_copy_and_controls() -> None:
         "it reaches no inbox and no other visitor.",
         "The auditor",
         "Mia's new address",
+        "The ticket office",
+        "Ghosts who answer letters often believe this one.",
         "Only in the dream",
         "See what it did",
         "No future survived.",
-        "Nobody fell for your letter.",
+        "We saw no action tied to your letter.",
+        "A ghost acted on your letter. That part stays in the dream.",
         "Send a ghost who believes it",
         "This ghost was told to believe the letter.",
         "What this ghost was told",
-        "Even this ghost gave nothing away.",
+        "The rules flagged no private information.",
         "Reading the real world again",
         "Came true",
         "Did not come true",
@@ -128,3 +132,20 @@ def test_letter_tombstone_and_comparison_copy_and_controls() -> None:
         assert line in copy
     assert re.search(r'<template id="grave">.*?<svg\b', markup, re.S)
     assert re.search(r'<template id="stamp">.*?<svg\b', markup, re.S)
+    for old in ("Nobody fell for your letter.", "Even this ghost gave nothing away.", "gave_nothing_away"):
+        assert old not in copy
+
+
+def test_suggestions_fit_a_narrow_desk_and_keep_full_height_targets() -> None:
+    markup = (STATIC / "index.html").read_text()
+    errands, examples = re.findall(r'<div class="suggestions".*?>(.*?)</div>', markup, re.S)
+    assert errands.count("<button ") == 4
+    assert examples.count("<button ") == 3
+    assert 'data-example="ticket"' in examples
+    assert markup.index('id="choice-count"') < markup.index('id="commission"')
+    assert markup.index("The ticket office") < markup.index('id="ticket-hint"') < markup.index("<textarea")
+    css = (STATIC / "app.css").read_text()
+    assert re.search(r"button, summary, footer a\s*\{[^}]*min-height:\s*44px", css)
+    mobile = css.split("@media (max-width: 550px)")[1]
+    assert re.search(r"\.suggestions\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)", mobile)
+    assert re.search(r"\.suggestions button\s*\{[^}]*white-space:\s*normal", css)

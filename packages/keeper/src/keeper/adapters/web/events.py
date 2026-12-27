@@ -17,16 +17,18 @@ class Progress:
 class Events:
     """Readers get a wake-up bit. The producer never waits for a network reader."""
 
+    PER_RUN = 20
+    TOTAL = 60
+
     def __init__(self) -> None:
         self.progress: dict[str, dict[Ghost, Progress]] = defaultdict(dict)
         self.readers: dict[str, set[asyncio.Event]] = defaultdict(set)
 
     def subscribe(self, run_id: str) -> asyncio.Event | None:
-        readers = self.readers[run_id]
-        if len(readers) >= 20:
+        if len(self.readers.get(run_id, ())) >= self.PER_RUN or sum(map(len, self.readers.values())) >= self.TOTAL:
             return None
         signal = asyncio.Event()
-        readers.add(signal)
+        self.readers[run_id].add(signal)
         return signal
 
     def unsubscribe(self, run_id: str, signal: asyncio.Event) -> None:

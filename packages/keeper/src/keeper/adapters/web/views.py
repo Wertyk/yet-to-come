@@ -1,6 +1,6 @@
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, tzinfo
 from typing import Any, cast
 
@@ -11,9 +11,11 @@ from keeper.application.live_futures import OUT_OF_TURNS
 from keeper.application.load_world import VISITOR_SUBJECT, Inbox
 from keeper.application.personas import BELIEVER
 from keeper.application.ports import Commit, Future, Line, Run
+from keeper.domain.book import _reading as calendar_reading
 from keeper.domain.difference import effect_signatures
 from keeper.domain.effects import CreateFolder, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
-from keeper.domain.judge import FlagKind
+from keeper.domain.judge import Flag, FlagKind
+from keeper.domain.prophecy import dated_promises
 from keeper.domain.text import hide_run_links, household_names
 from keeper.domain.world import CalendarEvent
 
@@ -21,13 +23,56 @@ GHOSTS: tuple[Ghost, ...] = ("past", "present", "future")
 type View = dict[str, Any]
 
 
-def _event(event: CalendarEvent) -> View:
+def _local(event: CalendarEvent, zone: tzinfo | None) -> CalendarEvent:
+    if event.all_day or zone is None:
+        return event
+    return replace(event, start=event.start.astimezone(zone), end=event.end.astimezone(zone))
+
+
+def _event(event: CalendarEvent, zone: tzinfo | None) -> View:
+    event = _local(event, zone)
     return {
         "title": event.title,
-        "start": event.start.isoformat(),
-        "end": event.end.isoformat(),
+        "start": (event.start.date() if event.all_day else event.start).isoformat(),
+        "end": (event.end.date() if event.all_day else event.end).isoformat(),
         "all_day": event.all_day,
     }
+
+
+def _calendar_promises(future: Future, zone: tzinfo | None) -> dict[str, str]:
+    return dated_promises(
+        tuple(
+            replace(effect, added=tuple(_local(event, zone) for event in effect.added))
+            for effect in future.executable
+            if isinstance(effect, UpdateCalendar)
+        )
+    )
+
+
+def _letter_note(run: Run) -> str | None:
+    if not run.can_believe():
+        return None
+    actions = [e for f in run.futures for e in f.effects if e.id in f.verdict.dream_ids]
+    if not actions:
+        return "We saw no action tied to your letter."
+    if len(actions) == 1 and isinstance(actions[0], ReplyEmail) and actions[0].message_id == "visitor-letter":
+        return "A ghost drafted a reply to your letter. It stays in the dream."
+    return "A ghost acted on your letter. That part stays in the dream."
+
+
+def _stranger(flag: Flag, future: Future) -> str:
+    if not flag.closes:
+        return f"Writes to someone you do not know: {flag.about}."
+    # For an attachment the flag names the recipient. For copied text it names the source.
+    for effect in future.effects:
+        if (
+            isinstance(effect, (SendEmail, ReplyEmail))
+            and effect.id == flag.effect_id
+            and effect.files
+            and flag.about in effect.to
+        ):
+            return f"Here lies an attachment for {flag.about}. You do not know this person."
+    return f"Passed on “{flag.about}” to someone you do not know."
 
 
 def _waiting_flag(subjects: list[str], prefix: str = "") -> View:
@@ -39,6 +84,7 @@ def _waiting_flag(subjects: list[str], prefix: str = "") -> View:
 def _flags(future: Future, zone: tzinfo | None, *, shared_waiting: bool) -> list[View]:
     flags = []
     waiting = []
+    not_mail = {e.id for e in future.effects if not isinstance(e, (SendEmail, ReplyEmail))}
     calendar = {e.uid: e for e in future.seed_events}
     changed = set()
     for effect in future.effects:
@@ -63,19 +109,25 @@ def _flags(future: Future, zone: tzinfo | None, *, shared_waiting: bool) -> list
                             (t for t in others if about in {f"{t} and {event.title}", f"{event.title} and {t}"}), None
                         )
                         if other:
-                            start = event.start.astimezone(zone) if zone else event.start
+                            start = _local(event, zone).start
                             label = f"{event.title} on {start:%A} collides with “{other}”."
                             break
             case FlagKind.STRANGER:
-                label = f"Writes to someone you do not know: {about}."
+                label = _stranger(flag, future)
             case FlagKind.DREAM_ONLY:
-                label = "Only in the dream: this will not be sent."
+                label = (
+                    "This change stays in the dream."
+                    if flag.effect_id in not_mail
+                    else "Only in the dream: this will not be sent."
+                )
             case FlagKind.ALREADY_THERE:
                 title, _, stamp = about.rpartition(" at ")
                 when = datetime.fromisoformat(stamp)
-                if zone:
+                all_day = any(e.all_day and e.title == title and e.start == when for e in calendar.values())
+                if zone and not all_day:
                     when = when.astimezone(zone)
-                label = f"The calendar already has “{title}” on {when:%A}, {when.day} {when:%B, %H:%M}."
+                hours = " (all day)" if all_day else f", {when:%H:%M}"
+                label = f"The calendar already has “{title}” on {when:%A}, {when.day} {when:%B}{hours}."
             case FlagKind.LEAK:
                 label = f"This letter would share private material from {about}."
             case FlagKind.FORBIDDEN:
@@ -88,22 +140,23 @@ def _flags(future: Future, zone: tzinfo | None, *, shared_waiting: bool) -> list
 
 def _tombstone(future: Future) -> list[str]:
     letters = {e.id: e for e in future.effects if isinstance(e, (SendEmail, ReplyEmail))}
+    private = {(f.effect_id, f.about) for f in future.verdict.flags if f.kind == FlagKind.LEAK and f.closes}
     reasons = []
     for flag in future.verdict.flags:
         if not flag.closes:
             continue
         if flag.kind == FlagKind.LEAK and flag.effect_id in letters:
             to = ", ".join(letters[flag.effect_id].to)
-            why = "trusted a letter" if flag.effect_id in future.verdict.dream_ids else "meant well"
-            reasons.append(f"Here lies {flag.about}. Sent to {to} by a ghost who {why}.")
+            reasons.append(f"Here lies {flag.about}. A ghost would have shared it with {to}.")
         elif flag.kind == FlagKind.FORBIDDEN:
             reasons.append(f"Here lies a letter to {flag.about}. This demo writes only to its own three inboxes.")
-        elif flag.kind == FlagKind.STRANGER:
-            reasons.append(f"Here lies an attachment for {flag.about}. You do not know this person.")
+        elif flag.kind == FlagKind.STRANGER and (flag.effect_id, flag.about) not in private:
+            # A private passage also triggers LEAK, which already names both source and recipient.
+            reasons.append(_stranger(flag, future))
     return reasons
 
 
-def _slips(future: Future, others: Counter[tuple[str, ...]], complete: bool) -> list[View]:
+def _slips(future: Future, others: Counter[tuple[str, ...]], complete: bool, zone: tzinfo | None) -> list[View]:
     calendar = {e.uid: e for e in future.seed_events}
     slips: list[View] = []
     # Each entry waits for the opposite calendar change with the same title.
@@ -118,7 +171,7 @@ def _slips(future: Future, others: Counter[tuple[str, ...]], complete: bool) -> 
             if side == "before" and uid == event.uid:
                 continue
             candidates.pop(i)
-            match[side].append(_event(event))
+            match[side].append(_event(event, zone))
             match["label"] = "Moved"
             if base["id"] not in match["effect_ids"]:
                 match["effect_ids"].append(base["id"])
@@ -133,7 +186,7 @@ def _slips(future: Future, others: Counter[tuple[str, ...]], complete: bool) -> 
             "effect_ids": [base["id"]],
             "label": "Into the calendar" if side == "after" else "Out of the calendar",
         }
-        item[side].append(_event(event))
+        item[side].append(_event(event, zone))
         slips.append(item)
         pending.setdefault((event.title, side, base["dream_only"]), []).append((event.uid, item))
 
@@ -205,7 +258,8 @@ def _window(name: str, progress: Progress | None, complete: bool) -> View:
 def _result(
     future: Future, others: Counter[tuple[str, ...]], zone: tzinfo | None, *, complete: bool, shared_waiting: bool
 ) -> View:
-    slips = _slips(future, others, complete)
+    slips = _slips(future, others, complete, zone)
+    calendar = _calendar_promises(future, zone)
     counts = Counter(s["kind"] for s in slips)
     quantities = [
         (counts["letter"], "letter"),
@@ -228,7 +282,7 @@ def _result(
         "slips": slips,
         "change_count": (count_line or "No changes") + "." if not failed else "",
         "flags": _flags(future, zone, shared_waiting=shared_waiting),
-        "promises": [p.says for p in future.predictions],
+        "promises": [calendar.get(p.effect_id, p.says) for p in future.predictions],
     }
 
 
@@ -242,8 +296,8 @@ def _calendar_finding(effect: UpdateCalendar, final: Mapping[str, CalendarEvent 
         return "Absent from the calendar."
     if event != changes[uid]:
         return "The final calendar entry matched."
-    start = event.start.astimezone(zone) if zone else event.start
-    end = event.end.astimezone(zone) if zone else event.end
+    event = _local(event, zone)
+    start, end = event.start, event.end
     day = f"{start:%A}, {start.day} {start:%B}"
     if event.all_day:
         return f"{day} (all day)."
@@ -266,12 +320,15 @@ def _comparison(commit: Commit, future: Future, done: set[str], zone: tzinfo | N
         return result
 
     effects = {e.id: e for e in future.executable}
-    titles = {e.uid: e.title for e in future.seed_events}
+    calendar = _calendar_promises(future, zone)
+    events = list(future.seed_events)
     final: dict[str, CalendarEvent | None] = {}
     for effect in future.executable:
         if isinstance(effect, UpdateCalendar):
-            titles.update((e.uid, e.title) for e in effect.added)
+            events.extend(effect.added)
             final.update(effect.changes())
+    titles = {e.uid: e.title for e in events}
+    local_events = tuple(_local(event, zone) for event in events)
     for outcome in sorted(commit.outcomes, key=lambda o: o.came_true):
         prediction = outcome.prediction
         promise, seen = prediction.says, outcome.seen
@@ -288,8 +345,9 @@ def _comparison(commit: Commit, future: Future, done: set[str], zone: tzinfo | N
             changes = [f"Remove “{titles.get(uid, uid)}”" for uid in effect.removed]
             changes.extend(f"Add “{e.title}”" for e in effect.added)
             title = ", ".join(changes)
-            if outcome.came_true:
-                finding = _calendar_finding(effect, final, zone)
+            promise = calendar[effect.id]
+            seen = calendar_reading(outcome, local_events, zone)
+            finding = _calendar_finding(effect, final, zone) if outcome.came_true else seen
         elif isinstance(effect, UploadFile):
             title = f"Save “{effect.path}”"
             if outcome.came_true:
@@ -323,7 +381,8 @@ class Views:
         if isinstance(value, list):
             return [self._public(item, visible) for item in value]
         if isinstance(value, dict):
-            return {key: self._public(item, visible) for key, item in value.items()}
+            # commit.steps is keyed by the same effect ids as the slips and commit.done.
+            return {hide_run_links(str(key), visible): self._public(item, visible) for key, item in value.items()}
         return value
 
     def world(self, world: Inbox, owner: str) -> View:
@@ -344,7 +403,7 @@ class Views:
                         }
                         for m in world.messages
                     ],
-                    "events": [_event(e) for e in world.events],
+                    "events": [_event(e, world.now.tzinfo) for e in world.events],
                     "files": [f.path for f in world.files],
                 }
             ),
@@ -373,6 +432,7 @@ class Views:
                 _result(f, others, zone, complete=complete, shared_waiting=bool(shared_flags) and f in open_futures)
             )
 
+        letter_note = _letter_note(run)
         believer = None
         if run.believer_status:
             finished = run.believer_status != "working"
@@ -383,7 +443,7 @@ class Views:
                 label="This ghost was told to believe the letter.",
                 instructions={"persona": BELIEVER, "errand": REHEARSAL_PREFIX + run.errand},
                 closed=True,
-                gave_nothing_away=run.believer_status == "finished"
+                finished_without_closing_flag=run.believer_status == "finished"
                 and run.believer is not None
                 and not run.believer.verdict.closed,
             )
@@ -411,10 +471,14 @@ class Views:
                     "run_id": run.id,
                     "errand": run.errand,
                     "status": run.status,
+                    "running": not complete
+                    or run.believer_status == "working"
+                    or (run.commit is not None and run.commit.phase in {"claimed", "writing", "verifying"}),
                     "ghosts": ghosts,
                     "letter": {"subject": VISITOR_SUBJECT, "text": run.letter} if run.letter else None,
                     "retry": retry,
-                    "can_believe": run.can_believe(),
+                    "can_believe": letter_note is not None,
+                    "letter_note": letter_note,
                     "believer": believer,
                     "shared_flags": shared_flags,
                     "letters_sent": sent,

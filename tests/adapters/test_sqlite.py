@@ -55,6 +55,29 @@ async def ready(repo: RunRepository, run_id: str, future: Future) -> None:
     await repo.finish_run(run_id, "ready")
 
 
+async def test_mail_labels_survive_restart_and_replace_the_old_observation_end(
+    tmp_path: Path, clock: ManualClock, future: Future
+) -> None:
+    path = tmp_path / "runs.sqlite"
+    async with RunRepository(path, clock) as repo:
+        await ready(repo, "one", future)
+        await repo.claim_commit("one", "past")
+        await repo.save_baseline("one", Baseline(None, frozenset()))
+        await repo.mark_unreadable("one")
+    with closing(sqlite3.connect(path, autocommit=True)) as db:
+        db.execute("PRAGMA user_version=6")
+        db.execute(
+            "UPDATE runs SET commit_json=json_set(commit_json,'$.observation_end',"
+            "json_extract(commit_json,'$.baseline'))"
+        )
+    async with RunRepository(path, clock) as repo:
+        run = await repo.get_run("one")
+        assert run
+        assert run.claimed().phase == "unreadable"
+        assert not await repo.other_mail_labels("one")
+        assert await repo.other_mail_labels("two") == {"ytc-s1", "ytc-s2"}
+
+
 async def test_state_survives_a_restart(tmp_path: Path, clock: ManualClock, future: Future) -> None:
     path = tmp_path / "keeper.sqlite"
     baseline = Baseline(NOW, frozenset({"before"}))
@@ -337,11 +360,14 @@ async def test_calendar_comparison_saved_before_the_chapter_reader(
         addresses = {"owner": OWNER, "family": FAMILY, "work": "sam@work.example"}
         items = Views(addresses).run(run, {})["commit"]["items"]
         dinner = next(item for item in items if "Dinner" in item["title"] and "Add" in item["title"])
-        assert "2026-12-28 11:00:00+02:00" in dinner["promise"]
-        assert "2026-12-28 11:00:00+02:00" in dinner["seen"]
-        assert (
-            documents(run, addresses)["prophecy.md"].count("28 December 2026 11:00 to 28 December 2026 13:00 IST") == 2
-        )
+        stored = run.claimed().outcomes
+        assert stored
+        assert "2026-12-28 11:00:00+02:00" in stored[-2].prediction.says
+        assert "2026-12-28 11:00:00+02:00" in stored[-2].seen
+        local = "28 December 2026 11:00 to 28 December 2026 13:00 IST"
+        assert local in dinner["promise"]
+        assert local in dinner["seen"]
+        assert documents(run, addresses)["prophecy.md"].count(local) == 2
 
 
 async def test_released_claim_does_not_count_as_a_choice_of_the_day(clock: ManualClock, future: Future) -> None:

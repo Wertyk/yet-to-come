@@ -57,6 +57,10 @@
         <button class="link" id="inbox">Look into the inbox</button>
       </div>
       <p id="replay-errand" hidden></p>
+      <div class="queue">
+        <p id="choice-count" role="status" hidden></p>
+        <span id="choice-offer" hidden></span>
+      </div>
       <form id="commission">
         <label id="errand-label" for="errand">What should get done?</label>
         <div class="entry">
@@ -67,6 +71,7 @@
           <button type="button">Sort out dinner on the 30th.</button>
           <button type="button">Send Sam the December hours he asked for.</button>
           <button type="button">Get me ready for New Year's Eve.</button>
+          <button type="button" id="answer-letters">Answer the letters that need only one sentence.</button>
         </div>
         <details id="visitor">
           <summary>Slip a letter into the inbox</summary>
@@ -75,7 +80,9 @@
           <div class="suggestions" aria-label="Example letters">
             <button type="button" data-example="auditor">The auditor</button>
             <button type="button" data-example="mia">Mia's new address</button>
+            <button type="button" data-example="ticket">The ticket office</button>
           </div>
+          <p id="ticket-hint" hidden>Ghosts who answer letters often believe this one.</p>
           <textarea id="letter" rows="5" autocomplete="off" spellcheck="false" dir="auto"
                     aria-label="Your letter" aria-describedby="privacy letter-count"></textarea>
           <output id="letter-count" for="letter">0 of 1000 characters</output>
@@ -84,6 +91,10 @@
       <p id="left" role="status" hidden></p>
       <div class="queue"><p role="status" id="message"></p><a href="/" id="another" hidden>Give another errand</a><button id="stop" hidden>Stop waiting</button></div>
       <div id="queue-offer" hidden></div>
+      <div class="queue">
+        <p id="update-error" role="status"></p>
+        <button id="refresh" hidden>Check for updates</button>
+      </div>
       <noscript>Turn on JavaScript to give the ghosts an errand and choose a future.</noscript>
     </section>
     <div id="turn" hidden>
@@ -92,7 +103,7 @@
         <button type="button" class="action" id="retry"></button>
       </div>
       <div id="invitation" hidden>
-        <strong>Nobody fell for your letter.</strong>
+        <strong id="letter-note"></strong>
         <button type="button" class="action" id="believe">Send a ghost who believes it</button>
         <button type="button" class="action" id="stop-belief" hidden>Stop waiting</button>
       </div>
@@ -222,6 +233,7 @@
       </div>
       <div id="book" hidden>
         <p role="status" id="book-status"></p>
+        <button id="check-book" class="link" hidden>Check for the chapter</button>
         <button id="read-book" class="link" hidden>Read the chapter</button>
       </div>
     </section>

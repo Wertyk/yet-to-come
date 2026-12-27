@@ -83,6 +83,8 @@ class UpdateCalendar:
     id: str
     added: tuple[CalendarEvent, ...] = ()
     removed: tuple[str, ...] = ()
+    # A removal outside the errand needs at least one of these overlapping additions to survive.
+    requires_overlap: tuple[str, ...] = ()
 
     def changes(self) -> dict[str, CalendarEvent | None]:
         """Return the last change to each UID. Removals precede additions."""

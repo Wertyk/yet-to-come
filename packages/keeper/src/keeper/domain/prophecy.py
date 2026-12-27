@@ -89,23 +89,19 @@ def _without_footer(text: str) -> list[str]:
     return words[:-4] if words[-4:] == footer else words
 
 
-def _matches_mail_text(effect: SendEmail | ReplyEmail, text: str) -> bool:
-    if isinstance(effect, ReplyEmail) and (parts := _reply_parts(text)):
-        text, quote = parts
-        if effect.quote is None:
-            return False
-        if _without_footer(quote) != _without_footer(effect.quote):
-            nested = _reply_parts(effect.quote)
-            if nested is None:
-                return False
-            # The service may omit its footer and all nested history, or truncate within that history.
-            words = quote.split()
-            authored = nested[0].split()
-            if _without_footer(quote) != _without_footer(nested[0]) and not (
-                len(words) >= len(authored) and words == effect.quote.split()[: len(words)]
-            ):
-                return False
-    return text.split() == effect.text.split() or _without_footer(text) == effect.text.split()
+def _matches_quote(original: str | None, quote: str) -> bool:
+    if original is None:
+        return False
+    if _without_footer(quote) == _without_footer(original):
+        return True
+    nested = _reply_parts(original)
+    if nested is None:
+        return False
+    # The service may omit its footer and all nested history, or truncate within that history.
+    words = quote.split()
+    return _without_footer(quote) == _without_footer(nested[0]) or (
+        len(words) >= len(nested[0].split()) and words == original.split()[: len(words)]
+    )
 
 
 def _mail_prediction(effect: SendEmail | ReplyEmail) -> Prediction:
@@ -131,11 +127,17 @@ def _mail(effect: SendEmail | ReplyEmail, prediction: Prediction, matches: list[
         differences.append(f"It went to {_addresses(sent.to)}.")
     if effect.subject != sent.subject:
         differences.append(f"Its subject was “{excerpt(sent.subject)}”.")
-    if isinstance(effect, ReplyEmail) and sent.in_reply_to != effect.message_id:
-        differences.append("Its reply parent differed.")
-    if not _matches_mail_text(effect, sent.text):
-        parts = _reply_parts(sent.text) if isinstance(effect, ReplyEmail) else None
-        authored = " ".join(_without_footer(parts[0] if parts else sent.text))
+    text = sent.text
+    if isinstance(effect, ReplyEmail):
+        if sent.in_reply_to != effect.message_id:
+            differences.append("Its reply parent differed.")
+        text, quote = _reply_parts(text) or (text, "")
+        if not _without_footer(quote):
+            differences.append("The quoted letter was missing.")
+        elif not _matches_quote(effect.quote, quote):
+            differences.append("The quoted letter differed.")
+    if text.split() != effect.text.split() and _without_footer(text) != effect.text.split():
+        authored = " ".join(_without_footer(text))
         differences.append(f"Its text differed and began “{excerpt(authored)}”.")
     if sorted(sent.files) != sorted((f.filename, len(f.content)) for f in effect.files):
         differences.append(f"It carried {_attachments(sent.files)}.")
@@ -307,7 +309,8 @@ def compare(effects: tuple[Effect, ...], seen: Observation) -> tuple[Outcome, ..
             outcome = Outcome(prediction, False, "The calendar file was missing.")
         outcomes.append(outcome)
 
-    extra = tuple(message for message in seen.sent if message.label not in labels)
+    # Each promise accounts for at most one copy, even when the service repeated the label.
+    extra = tuple(message for label, group in sent.items() for message in (group[1:] if label in labels else group))
     report = _delivery_summary(seen.sent)
     if extra:
         report += " " + _delivery_summary(extra, unexpected=True)

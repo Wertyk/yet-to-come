@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.errors import HeaderParseError
 from email.headerregistry import Address
@@ -52,6 +52,7 @@ class Attachment:
     content_type: str
     sha1: str
     size: int
+    content: bytes | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +84,7 @@ class StoredFile:
     path: str
     sha1: str
     size: int
+    content: bytes | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         check_path(self.path)
@@ -124,6 +126,7 @@ class World:
     contacts: frozenset[str]
     private: tuple[PrivateText, ...]
     calendar_source: bytes | None = None
+    contact_names: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         _require_aware(self.now)

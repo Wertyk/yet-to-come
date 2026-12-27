@@ -43,7 +43,7 @@ def test_different_reply_excerpts_only_the_authors_words_but_keeps_full_proof() 
     sent = SentMessage("sent", REPLY.to, REPLY.subject, body, label_of(REPLY.id), in_reply_to=REPLY.message_id)
     outcome, _ = compare((REPLY,), replace(EMPTY, sent=(sent,)))
     assert not outcome.came_true
-    assert outcome.seen == "Its text differed and began “Sorry, I cannot come.”."
+    assert outcome.seen == "The quoted letter differed. Its text differed and began “Sorry, I cannot come.”."
     assert outcome.observed_letter == body
 
 
@@ -93,7 +93,7 @@ def test_mail_matches_by_label_despite_footer_quoted_reply_and_reordered_metadat
         pytest.param(replace(LETTER, text="Hi! Can you come at 19:00? Mia"), RECEIVED_BODY, True, id="recorded-send"),
         pytest.param(REPLY, REPLY_BODY, True, id="recorded-reply"),
         pytest.param(REPLY, REPLY_BODY.replace(FOOTER, "", 1), True, id="quote-only"),
-        pytest.param(REPLY, ANSWER, True, id="no-suffix"),
+        pytest.param(REPLY, ANSWER, False, id="no-suffix"),
         pytest.param(replace(REPLY, text="Yes"), REPLY_BODY, False, id="short-promise"),
         pytest.param(replace(REPLY, text="Can you come at 19:00?"), REPLY_BODY, False, id="only-in-quote"),
         pytest.param(REPLY, REPLY_BODY.replace(FOOTER, "One more thing.\n" + FOOTER, 1), False, id="before-footer"),
@@ -118,6 +118,18 @@ def test_compare_checks_the_whole_authored_letter(effect: SendEmail | ReplyEmail
     )
     outcome, last = compare((effect,), replace(EMPTY, sent=(sent,)))
     assert outcome.came_true is matches
+    assert last.came_true
+
+
+@pytest.mark.parametrize("suffix", ["", f"\n\n{FOOTER}", f"\n{FOOTER}\nOn Monday, Mia wrote:\n> "])
+def test_missing_promised_quote_is_named_in_the_finding(suffix: str) -> None:
+    body = ANSWER + suffix
+    sent = SentMessage("sent", REPLY.to, REPLY.subject, body, label_of(REPLY.id), in_reply_to=REPLY.message_id)
+    outcome, last = compare((REPLY,), replace(EMPTY, sent=(sent,)))
+    assert "includes the original letter as a quote" in outcome.prediction.says
+    assert not outcome.came_true
+    assert "quoted letter was missing" in outcome.seen
+    assert outcome.observed_letter == body
     assert last.came_true
 
 
@@ -148,11 +160,13 @@ def test_missing_doubled_and_tripled_letters() -> None:
     assert missing.seen
     twice, last = compare((LETTER,), replace(EMPTY, sent=(SENT, replace(SENT, id="second"))))
     assert not twice.came_true
-    assert last.came_true
+    assert not last.came_true
+    assert "1 unexpected letter" in last.seen
     assert "twice" in twice.seen.lower()
     three, last = compare((LETTER,), replace(EMPTY, sent=(SENT, SENT, SENT)))
     assert not three.came_true
-    assert last.came_true
+    assert not last.came_true
+    assert "2 unexpected letters" in last.seen
     assert "3" in three.seen
 
 

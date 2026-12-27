@@ -25,7 +25,9 @@ body { margin: 0; isolation: isolate; position: relative; overflow-wrap: anywher
 .replaying :is(#commission,#inbox,.intro) { display: none }
 #recorded { margin: 14px auto; padding-inline: 16px; text-wrap: balance; font-size: 1.12rem }
 #replay-errand { font-weight: bold; font-size: 1.15rem; margin-block: 4px }
-#left,#book-status { margin: 5px 0 }
+#left,#book-status,#choice-count,#update-error { margin: 5px 0 }
+#choice-count { flex: 1 1 32rem; font-weight: bold }
+#update-error:empty { display: none }
 #book { border-top: 1px solid #94a49c; margin-top: 12px; padding-top: 6px }
 #comparison:has(#again[hidden]) #ending[hidden] + #book { display: none }
 #chapter[open] { display: flex; flex-direction: column; overflow: hidden; padding: 0 16px 14px }
@@ -40,7 +42,7 @@ body { margin: 0; isolation: isolate; position: relative; overflow-wrap: anywher
 #pages p, #pages li { white-space: pre-wrap; margin: .4rem 0 }
 #pages ul { padding-inline-start: 1.3rem; margin: .4rem 0 }
 #pages blockquote { margin: .8rem 0; border-inline-start: 3px solid #94a49c; padding-inline-start: .7rem }
-#queue-offer a,#turn-offer a,.choice-error a { display: inline-block; padding-block: 9px; min-height: 44px; font-weight: bold }
+#queue-offer a,#turn-offer a,#choice-offer a,.choice-error a { display: inline-block; padding-block: 9px; min-height: 44px; font-weight: bold }
 .not-chosen { grid-row: 4; text-align: center; margin: 12px auto; font-style: italic }
 .brickwork { position: absolute; inset: 0; z-index: -1; pointer-events: none }
 header { text-align: center; color: var(--snow) }
@@ -82,7 +84,7 @@ textarea { display: block; width: 100%; resize: vertical; white-space: pre-wrap;
 .action { background: var(--wood); color: var(--snow); border: 2px solid var(--wood); font-weight: bold }
 .action:disabled { background: #41554b }
 .suggestions { display: flex; gap: 0 18px; flex-wrap: wrap }
-.suggestions button { padding: 5px 0; font-size: .94rem; text-align: start }
+.suggestions button { padding: 5px 0; font-size: .94rem; text-align: start; white-space: normal; min-width: 0; overflow-wrap: anywhere }
 #message:empty { display: none } #message { margin: 6px 0 }
 .windows { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: clamp(16px,2.1vw,38px); margin: 28px auto 0; align-items: start }
 .window { --light: #fdebc4; min-width: 0 }
@@ -234,7 +236,7 @@ dialog::backdrop { background: rgb(19 36 29 / 74%) }
 }
 @media (max-width: 550px) {
   .entry { flex-direction: column }
-  .suggestions { display: grid }
+  .suggestions { display: grid; grid-template-columns: minmax(0, 1fr) }
   .sign { margin-top: 22px }
   h1 { font-size: min(2.4rem,10.5vw) }
   .intro { font-size: 1rem }

@@ -293,7 +293,7 @@ async def test_snapshot_reads_one_page_and_only_opens_new_ids(connect: Connect) 
     assert not letter.came_true
     assert "twice" in letter.seen
     assert not extras.came_true
-    assert "1 unexpected letter" in extras.seen
+    assert "2 unexpected letters" in extras.seen
     assert [(m.id, m.label) for m in recent] == [("x", "ytc-x"), ("y", "ytc-x"), ("z", None)]
     assert [route(r).split("/")[-1] for r in service.requests if route(r) != MESSAGES] == ["x", "y", "z"]
 

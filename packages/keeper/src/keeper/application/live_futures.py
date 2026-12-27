@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
+from hashlib import sha256
 
 from pydantic import TypeAdapter, ValidationError
 from ytc_contract.calls import Run as RunCommand
@@ -122,8 +123,9 @@ class LiveFutures:
         journal = Journal()
         lines: list[Line] = []
         world = run.world
-        # A second POST with Present's original id would resume its old outbox.
-        life_id = run.id + "believer" if rehearsal else run.id
+        # Keep the private link out of the protocol and event UIDs. Present's rehearsal needs a separate outbox.
+        prefix = "ytc-believer:" if rehearsal else "ytc-life:"
+        life_id = sha256((prefix + run.id).encode()).hexdigest()[:32]
         errand = REHEARSAL_PREFIX + run.errand if rehearsal else run.errand
 
         async def record(line: Line, effect_id: str | None = None) -> None:

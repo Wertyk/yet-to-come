@@ -82,9 +82,9 @@ def is_dream_only(effect: Effect, world: World) -> bool:
     return False
 
 
-def dream_only(world: World, journal: Journal) -> frozenset[str]:
+def _visitor_effects(world: World, journal: Journal) -> set[str]:
     if not any(m.origin == Origin.DREAM for m in world.messages):
-        return frozenset()
+        return set()
 
     dropped: set[str] = set()
     dream_messages: set[str] = set()
@@ -131,6 +131,25 @@ def dream_only(world: World, journal: Journal) -> frozenset[str]:
         (dream_bytes if marked else real_bytes).update(hashes)
         if marked:
             dropped.add(effect.id)
+    return dropped
+
+
+def dream_only(world: World, journal: Journal) -> frozenset[str]:
+    dropped = _visitor_effects(world, journal)
+    # Only later removals can withdraw a live addition. Resolve those first, including dependent removals.
+    remaining = {
+        event.uid
+        for change in journal.effects
+        if isinstance(change, UpdateCalendar) and change.id not in dropped
+        for event in change.added
+    }
+    for change in reversed(journal.effects):
+        if not isinstance(change, UpdateCalendar) or change.id in dropped:
+            continue
+        if change.requires_overlap and remaining.isdisjoint(change.requires_overlap):
+            dropped.add(change.id)
+        else:
+            remaining.difference_update(change.removed)
     return frozenset(dropped)
 
 

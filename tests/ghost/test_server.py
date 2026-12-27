@@ -1,11 +1,17 @@
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import httpx
 import pytest
+from ghost import bootstrap
 from ghost.bootstrap import create_app
+from uvicorn import Config
+from uvicorn.protocols.http.h11_impl import H11Protocol
+from uvicorn.server import ServerState
 
 from tests.ghost.support import BRIEF, answer, call, wait_for_exit
 
@@ -134,10 +140,35 @@ async def test_body_limit_precedes_json_parsing_even_without_content_length(clie
     assert (await client.post("/runs", headers=headers, content=b"?" * 2097152)).status_code == 422
 
 
-def test_unsealed_host_is_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
-    from unittest.mock import patch
+async def test_sealed_bootstrap_never_logs_a_life_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GHOST_SEALED", "1")
+    monkeypatch.delenv("GHOST_SHELL_WRAPPER", raising=False)
+    monkeypatch.setenv("GHOST_HOME", str(tmp_path))
+    with patch.object(bootstrap.jail, "check"), patch.object(bootstrap.uvicorn, "run") as serve:
+        bootstrap.main()
+    # Keep the test runner's handlers and let Uvicorn apply the bootstrap access policy to a real HTTP request.
+    logger = logging.getLogger("uvicorn.access")
+    handler = Mock(level=logging.NOTSET)
+    monkeypatch.setattr(logger, "handlers", [handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    monkeypatch.setattr(logger, "level", logging.INFO)
+    config = Config(*serve.call_args.args, **serve.call_args.kwargs, log_config=None)
+    state = ServerState()
+    protocol = H11Protocol(config, state, {}, _loop=asyncio.get_running_loop())
+    transport = Mock()
+    transport.get_extra_info.return_value = None
+    transport.is_closing.return_value = False
+    protocol.connection_made(transport)
+    key = "a1b2c3d4" * 4
+    protocol.data_received(f"GET /runs/{key}/next?after=0 HTTP/1.1\r\nHost: local\r\n\r\n".encode())
+    await asyncio.gather(*state.tasks)
+    protocol.connection_lost(None)
+    assert b"404" in transport.write.call_args_list[0].args[0]
+    handler.handle.assert_not_called()
+    assert not protocol.access_log
 
-    from ghost import bootstrap
+
+def test_unsealed_host_is_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.delenv("GHOST_SEALED", raising=False)
     monkeypatch.setenv("GHOST_HOST", "0.0.0.0")  # noqa: S104

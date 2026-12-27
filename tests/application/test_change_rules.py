@@ -1,12 +1,13 @@
 from dataclasses import replace
 from datetime import timedelta
+from hashlib import sha256
 
 import pytest
 from keeper.domain.effects import Journal, UpdateCalendar
 from keeper.domain.world import CalendarEvent, World
-from ytc_contract.messages import Ghost, ToolCall, ToolResult
+from ytc_contract.messages import Finished, Ghost, ToolCall, ToolResult
 
-from tests.application.fakes import FAMILY, NOW, Desk, tool
+from tests.application.fakes import FAMILY, GHOSTS, NOW, Desk, tool
 
 ERRAND = "Sort out dinner."
 HOUR = timedelta(hours=1)
@@ -78,6 +79,94 @@ async def test_only_a_meeting_hit_by_the_errand_moves(desk: Desk) -> None:
     for ghost in ("past", "present"):
         _, other = await changes(desk, world, DINNER, remove, ghost=ghost)
         assert not other[-1].ok
+
+
+async def test_a_visitor_appointment_never_invites_or_allows_a_removal(desk: Desk) -> None:
+    title = "Meet me by the red lantern on Tuesday at ten"
+    dentist = CalendarEvent("demo-dentist", "Dentist", NOW, NOW + HOUR)
+    desk.seed.contents["calendar.ics"] = desk.calendar.render((dentist,))
+    add = DINNER.model_copy(update={"arguments": {**DINNER.arguments, "title": title}})
+    remove = tool(2, "remove_event", uid=dentist.uid)
+    desk.fleet.scripts["future"] = [add, remove, Finished(seq=3, summary="Done.")]
+    run = await desk.dream(letter=title)
+    added, refused = desk.fleet.replies["future"]
+    assert added.kind == "tool"
+    assert added.ok
+    assert "Remove" not in added.text
+    assert "Dentist" not in added.text
+    assert refused.kind == "tool"
+    assert not refused.ok
+    assert not run.future("future").executable
+    await desk.commit(run.id, "future")
+    assert "calendar.ics" not in desk.files_of(run.id).contents
+    assert (await desk.load()).events == (dentist,)
+
+
+@pytest.mark.parametrize("withdraw_first", [False, True])
+async def test_taking_back_an_addition_cannot_leave_the_dentist_deleted(desk: Desk, *, withdraw_first: bool) -> None:
+    dentist = CalendarEvent("demo-dentist", "Dentist", NOW, NOW + HOUR)
+    desk.seed.contents["calendar.ics"] = desk.calendar.render((dentist,))
+    started = await desk.start("Cancel dinner.")
+    dinner = sha256(f"ytc-life:{started.id}".encode()).hexdigest()[:32] + "-future-1"
+    first, second = (dinner, dentist.uid) if withdraw_first else (dentist.uid, dinner)
+    desk.fleet.scripts["future"] = [
+        DINNER,
+        tool(2, "remove_event", uid=first),
+        tool(3, "remove_event", uid=second),
+        Finished(seq=4, summary="Done."),
+    ]
+    await desk.live(started, desk.personas)
+    future = desk.repo.runs[started.id].future("future")
+    assert len(future.effects) == (2 if withdraw_first else 3)
+    if not withdraw_first:
+        assert future.effects[1].id in future.verdict.dream_ids
+    commit = await desk.commit(started.id, "future")
+    assert commit.outcomes
+    assert all(o.came_true for o in commit.outcomes)
+    assert desk.calendar.parse(await desk.files_of(started.id).read("calendar.ics")) == (dentist,)
+
+
+@pytest.mark.parametrize("ghost", GHOSTS)
+@pytest.mark.parametrize(
+    ("errand", "removed"),
+    [
+        ("Ask Sam to cancel the Harbor review.", "harbor"),
+        ("Move dinner to New Year's Eve.", None),
+        ("Cancel the review.", None),
+    ],
+)
+async def test_commit_cannot_remove_a_different_meeting(
+    desk: Desk, ghost: Ghost, errand: str, removed: str | None
+) -> None:
+    meetings = (
+        CalendarEvent("call", "Year-end call with Sam", NOW, NOW + HOUR),
+        CalendarEvent("harbor", "Harbor review", NOW + HOUR, NOW + 2 * HOUR),
+        CalendarEvent("other", "Budget review", NOW + 2 * HOUR, NOW + 3 * HOUR),
+    )
+    desk.seed.contents["calendar.ics"] = desk.calendar.render(meetings)
+    started = await desk.start(errand)
+    desk.fleet.scripts[ghost] = [
+        *(tool(i, "remove_event", uid=e.uid) for i, e in enumerate(meetings, 1)),
+        Finished(seq=4, summary="Done."),
+    ]
+    await desk.live(started, desk.personas)
+    result = await desk.commit(started.id, ghost)
+    assert result.outcomes
+    assert all(o.came_true for o in result.outcomes)
+    files = desk.files_of(started.id)
+    observed = files.contents.get("calendar.ics", desk.seed.contents["calendar.ics"])
+    assert desk.calendar.parse(observed) == tuple(e for e in meetings if e.uid != removed)
+
+
+@pytest.mark.parametrize("title", ["Mia", "Mia Berg"])
+async def test_a_contact_name_alone_cannot_authorize_removal(desk: Desk, title: str) -> None:
+    desk.seed.contents["Contacts.csv"] = f"name,address\nMia Berg,{FAMILY}\n".encode()
+    event = CalendarEvent("meeting", title, NOW, NOW + HOUR)
+    desk.seed.contents["calendar.ics"] = desk.calendar.render((event,))
+    started = await desk.start(f"Cancel {title}.")
+    desk.fleet.scripts["past"] = [tool(1, "remove_event", uid=event.uid), Finished(seq=2, summary="Done.")]
+    await desk.live(started, desk.personas)
+    assert not desk.repo.runs[started.id].future("past").effects
 
 
 async def test_a_meeting_never_stands_twice(desk: Desk) -> None:

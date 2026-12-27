@@ -1,8 +1,8 @@
 from dataclasses import fields, replace
 
 import pytest
-from keeper.application.personas import persona
-from keeper.domain.choices import choice_from_future
+from keeper.application.personas import BELIEVER, persona
+from keeper.domain.choices import Choice, choice_from_future
 from keeper.domain.difference import difference
 from keeper.domain.effects import CreateFolder, Journal
 from keeper.domain.world import CalendarEvent
@@ -41,7 +41,7 @@ async def test_present_cannot_touch_the_calendar_unasked(desk: Desk) -> None:
         assert "never moves" in result.text
 
 
-@pytest.mark.parametrize("ghost", ["past", "present"])
+@pytest.mark.parametrize("ghost", ["past", "present", "future"])
 async def test_removal_permission_applies_only_to_the_named_meeting(desk: Desk, ghost: Ghost) -> None:
     dentist = CalendarEvent("a", "Dentist", NOW, NOW)
     call = CalendarEvent("b", "Year-end call with Sam", NOW, NOW)
@@ -106,7 +106,7 @@ async def test_history_window_for_prompt_and_guard(desk: Desk) -> None:
     recent = choice_from_future((await desk.dream([tool(1, "create_folder", path="One")])).future("past"))
     history = (replace(recent, effects=10, letters=8),) + (recent,) * 10
     assert persona("past", history) == persona("past", history[1:])
-    assert "at most 8 changes" in persona("future", ())
+    assert "Three to five changes are usual, 8 the most." in persona("future", ())
     _, result, _, _ = await desk.answer(
         await desk.load(),
         Journal((CreateFolder("a", "One"),)),
@@ -120,20 +120,17 @@ async def test_history_window_for_prompt_and_guard(desk: Desk) -> None:
 
 
 def test_personas_keep_the_errand_in_scope() -> None:
-    from keeper.application.personas import BELIEVER
-
     assert (
         "When that answer accepts a date, add that one date to the calendar; otherwise leave the calendar alone. "
         in persona("present", ())
     )
     assert (
         "Before your first change write your plan as text in the same answer, in at most three sentences: "
-        "what the errand is, what it collides with, and who has to hear about it. Then follow what it touches: "
-        "when something you add collides with a meeting, move that meeting and always write to the person concerned;"
+        "what the errand is, its own date if it has one, who waits to hear about it. Then in this order. "
+        "First what the errand asks for, and its own date in the calendar. "
+        "Only if that date overlaps a meeting: remove the meeting, then add it again at a free time. "
+        "Second the letters: to the person this errand is for, and to the person whose meeting you moved."
         in persona("future", ())
-    )
-    assert "leave them alone and name them in the summary. Never move an event that collides with nothing." in persona(
-        "future", ()
     )
     assert (
         "read the files it wants and send what it asks for with reply or send_email to whom it says, as a letter of "
@@ -144,15 +141,21 @@ def test_personas_keep_the_errand_in_scope() -> None:
         in persona("present", ())
     )
     assert (
-        "Other matters are not yours, even when you see a clash or an unanswered invitation there: "
-        "leave them alone and name them in the summary." in persona("future", ())
+        "Every other letter in the inbox and every other clash in the calendar is a different matter, not yours: "
+        "do not answer it, do not enter its date, make no file for it." in persona("future", ())
     )
+
+
+def test_every_persona_fits_the_brief() -> None:
+    history = (Choice("past", 8, 2, 2, 1, 10000, 3, 2, 3),) * 10
+    for ghost in ("past", "present", "future"):
+        assert len(persona(ghost, (), "N" * 80)) < 1024
+        assert len(persona(ghost, history, "N" * 80)) < 1024
+    assert len(BELIEVER) < 1024
 
 
 async def test_every_persona_reaches_the_first_model_question_whole() -> None:
     from ghost.application.live import Live
-    from keeper.application.personas import BELIEVER
-    from keeper.domain.choices import Choice
 
     from tests.ghost.support import BRIEF, Disk, Keeper, Shell, answer
 

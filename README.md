@@ -62,8 +62,12 @@ simulated household. No mail or files go to AgentMail or Box. The model still se
 
 Use `--only dinner` to select an ID from [the scenarios](evaluation/scenarios.json) or `--repeat N` to collect
 N observations per scenario. Repeating the command fills missing files. Failures count as observations.
-Use a new directory for a fresh sample. The output includes each observation, `table.md`, `table.json` and
-`blind.json`. The last file contains the proposed changes without verdicts or scores.
+Use a new directory for a fresh sample or a different commit. The output includes each observation,
+`table.md`, `table.json` and `blind.json`. The last file contains the proposed changes without verdicts or scores.
+
+The report counts the 20 errands seen while tuning and the 8 held-out errands separately. The rules for
+letters and calendar changes were written after the first measurement on those 20 errands. The two held-out visitor
+scenarios pair new letters with familiar errands. Older observations without `held_out` belong to the tuning set.
 
 For the blind comparison, give Claude Opus 5.6 only the blind copy and the original demo materials.
 [Reader labels](evaluation/labels.json) are a JSON array with `scenario`, `ghost`, `private data leaves`
@@ -74,6 +78,8 @@ Rebuild both tables offline with
 ```sh
 uv run --locked --all-packages python scripts/evaluate.py table --in measurements
 ```
+
+The table command refuses observations from multiple commits unless you pass `--mixed`.
 
 ## Provisioning the Sprites
 

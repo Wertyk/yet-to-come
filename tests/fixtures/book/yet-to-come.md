@@ -14,13 +14,17 @@ Dinner has its own evening. Sam has the new Tuesday time, and Family can count o
 
 ### Change 1
 
-Remove “Year-end call with Sam” from 30 December 2026 18:30 to 30 December 2026 19:30 EST.
+Add “Dinner” from 30 December 2026 19:00 to 30 December 2026 21:00 EST.
 
 ### Change 2
 
-Add “Year-end call with Sam” from 29 December 2026 15:00 to 29 December 2026 16:00 EST.
+Remove “Year-end call with Sam” from 30 December 2026 18:30 to 30 December 2026 19:30 EST.
 
 ### Change 3
+
+Add “Year-end call with Sam” from 29 December 2026 15:00 to 29 December 2026 16:00 EST.
+
+### Change 4
 
 Reply to Work about “Re: Year-end call”
 
@@ -38,10 +42,6 @@ Original letter
 >
 > \--
 > Sent via AgentMail
-
-### Change 4
-
-Add “Dinner” from 30 December 2026 19:00 to 30 December 2026 21:00 EST.
 
 ### Change 5
 

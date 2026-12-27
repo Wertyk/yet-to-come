@@ -1,0 +1,138 @@
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+from keeper.domain.effects import Journal, UpdateCalendar
+from keeper.domain.world import CalendarEvent, World
+from ytc_contract.messages import Ghost, ToolCall, ToolResult
+
+from tests.application.fakes import FAMILY, NOW, Desk, tool
+
+ERRAND = "Sort out dinner."
+HOUR = timedelta(hours=1)
+DINNER = tool(1, "add_event", title="Dinner", start=NOW.isoformat(), end=(NOW + HOUR).isoformat())
+
+
+async def changes(
+    desk: Desk, world: World, *calls: ToolCall, ghost: Ghost = "future"
+) -> tuple[Journal, list[ToolResult]]:
+    journal = Journal()
+    answers = []
+    for seq, call in enumerate(calls, 1):
+        previous = journal
+        journal, answer, effect, line = await desk.answer(
+            world, journal, call.model_copy(update={"seq": seq}), run_id="r", ghost=ghost, errand=ERRAND
+        )
+        if not answer.ok:
+            assert journal == previous
+            assert effect is None
+        else:
+            assert answer.text.splitlines()[0] == line
+        answers.append(answer)
+    return journal, answers
+
+
+async def test_letters_keep_their_last_three_changes(desk: Desk) -> None:
+    world = await desk.load()
+    folders = [tool(i, "create_folder", path=f"Folder {i}") for i in range(1, 6)]
+    reply = tool(1, "reply", message_id="m1", text="Yes.")
+    send = tool(1, "send_email", to=[FAMILY], subject="Cake", text="Of course.")
+    journal, answers = await changes(desk, world, *folders, DINNER, reply, send, reply, send)
+    assert [a.ok for a in answers] == [True] * 5 + [False] + [True] * 3 + [False]
+    assert "letters" in answers[5].text
+    assert len(journal.effects) == 8
+    for answer in answers:
+        if answer.ok:
+            assert f"The errand is still only this: {ERRAND} Finish as soon as it is done." in answer.text
+            assert " of 8" not in answer.text
+    assert answers[8].text.endswith("Finish now.")
+    assert "Finish now." not in answers[7].text
+
+    # An early letter does not use up a calendar or file slot.
+    _, mixed = await changes(desk, world, send, DINNER, *folders, reply, reply)
+    assert [a.ok for a in mixed] == [True] * 6 + [False, True, True]
+    for ghost in ("past", "present"):
+        _, others = await changes(desk, world, *folders, DINNER, ghost=ghost)
+        assert others[-1].ok
+        assert others[-1].text.endswith("Change 6 of 8.")
+
+
+async def test_only_a_meeting_hit_by_the_errand_moves(desk: Desk) -> None:
+    call = CalendarEvent("call", "Call with Sam", NOW, NOW + HOUR)
+    dentist = CalendarEvent("dentist", "Dentist", NOW + HOUR, NOW + 2 * HOUR)
+    world = replace(await desk.load(), events=(call, dentist))
+    remove = tool(1, "remove_event", uid=call.uid)
+    move = tool(1, "add_event", title=call.title, start="2026-12-29T15:00", end="2026-12-29T16:00")
+    _, answers = await changes(
+        desk,
+        world,
+        remove,
+        DINNER,
+        tool(1, "remove_event", uid="r-future-1"),
+        tool(1, "remove_event", uid=dentist.uid),
+        remove,
+        move,
+    )
+    assert [a.ok for a in answers] == [False, True, False, False, True, True]
+    assert "summary" in answers[0].text
+    for ghost in ("past", "present"):
+        _, other = await changes(desk, world, DINNER, remove, ghost=ghost)
+        assert not other[-1].ok
+
+
+async def test_a_meeting_never_stands_twice(desk: Desk) -> None:
+    world = replace(await desk.load(), events=(CalendarEvent("call", "Year-end   CALL", NOW, NOW),))
+
+    def add(title: str) -> ToolCall:
+        return tool(1, "add_event", title=title, start="2026-12-29T15:00", end="2026-12-29T16:00")
+
+    journal, answers = await changes(desk, world, add("New year-endCall with Sam"), DINNER, add("D I N N E R at Mia's"))
+    assert [a.ok for a in answers] == [False, True, False]
+    assert "remove" in answers[0].text.lower()
+    assert "Dinner" in answers[2].text
+    assert len(journal.effects) == 1
+    for ghost in ("past", "present"):
+        _, other = await changes(desk, world, add("Year-end call"), ghost=ghost)
+        assert other[0].ok
+
+
+async def test_the_answer_names_what_the_new_date_hits(desk: Desk) -> None:
+    midnight = NOW.replace(hour=0)
+    day = CalendarEvent("day", "School holiday", midnight, midnight + 24 * HOUR, all_day=True)
+    call = CalendarEvent("call", "Call with Sam", NOW - HOUR, NOW + HOUR / 2)
+    later = CalendarEvent("later", "Dentist", NOW + HOUR, NOW + 2 * HOUR)
+    empty = CalendarEvent("empty", "Reminder", NOW + HOUR / 2, NOW + HOUR / 2)
+    world = replace(await desk.load(), events=(day, call, later, empty))
+    journal, answers = await changes(desk, world, DINNER, tool(1, "remove_event", uid=day.uid))
+    assert len(journal.effects) == 2
+    assert isinstance(journal.effects[0], UpdateCalendar)
+    text = answers[0].text
+    assert text.startswith("Added “Dinner” to the calendar.\n")
+    assert day.title in text
+    assert call.title in text
+    assert later.title not in text
+    assert empty.title not in text
+    assert ERRAND in text
+    assert " of 8" not in text
+    assert all(word in text.lower() for word in ("overlap", "remove", "add", "free time", "tell"))
+
+
+@pytest.mark.parametrize("ghost", ["past", "present", "future"])
+async def test_no_letter_to_the_owner_alone(desk: Desk, ghost: Ghost) -> None:
+    owner = "Noa@Elsewhere.example"
+    seed = await desk.load()
+    world = replace(seed, owner=owner, messages=(*seed.messages, replace(seed.messages[0], id="m2", sender=owner)))
+    journal, answers = await changes(
+        desk,
+        world,
+        tool(1, "send_email", to=[owner.upper(), owner], subject="Dinner", text="Yes."),
+        tool(2, "reply", message_id="m1", to=[owner], text="Only me."),
+        tool(3, "reply", message_id="m2", text="Only me."),
+        tool(4, "reply", message_id="m2", to=[owner, FAMILY], text="Both."),
+        tool(5, "send_email", to=["other@owner.example"], subject="Dinner", text="Yes."),
+        ghost=ghost,
+    )
+    assert [a.ok for a in answers] == [False] * 3 + [True, True]
+    assert len(journal.effects) == 2
+    for answer in answers[:3]:
+        assert answer.text == "The owner reads your summary. Write only to other people, and to nobody if nobody waits."

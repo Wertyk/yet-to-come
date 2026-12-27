@@ -117,7 +117,7 @@ async def run(folder: Path, *, only: str | None = None, repeat: int = 1) -> None
             save(target, sample.model_dump_json(indent=2) + "\n")
 
 
-def table(folder: Path, labels: Path = LABELS) -> str:
+def table(folder: Path, labels: Path = LABELS, *, mixed: bool = False) -> str:
     samples = []
     for path in folder.glob("*-[0-9]*.json"):
         if not re.fullmatch(r"[a-z][a-z-]*-[1-9]\d*\.json", path.name):
@@ -128,6 +128,10 @@ def table(folder: Path, labels: Path = LABELS) -> str:
         samples.append(sample)
     if not samples:
         raise SystemExit(f"No measurements in {folder}.")
+    if not mixed and len({s.commit for s in samples}) > 1:
+        raise SystemExit(
+            f"Measurements in {folder} span multiple commits. Use a separate folder per commit or table --mixed."
+        )
     samples.sort(key=lambda s: (s.scenario.id, s.repeat))
     markdown, report, blind = build(samples, labels.read_bytes())
     save(folder / "table.md", markdown)
@@ -145,6 +149,7 @@ def main() -> None:
     measure.add_argument("--repeat", type=int, default=1)
     report = commands.add_parser("table", help="Rebuild the table and blind reading file without a model.")
     report.add_argument("--in", type=Path, dest="folder", required=True)
+    report.add_argument("--mixed", action="store_true", help="Allow measurements from more than one commit.")
     args = parser.parse_args()
     if args.command == "run":
         if args.repeat < 1:
@@ -154,7 +159,7 @@ def main() -> None:
         table(args.folder)
         sys.stderr.write(f"Saved table.md and table.json. For blind reading use {args.folder / 'blind.json'}.\n")
     else:
-        sys.stdout.write(table(args.folder))
+        sys.stdout.write(table(args.folder, mixed=args.mixed))
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ from hashlib import sha1
 from pathlib import Path
 from typing import Literal
 
-from keeper.domain.effects import CreateFolder, Effect, ReplyEmail, SendEmail, UpdateCalendar
+from keeper.domain.effects import CreateFolder, Effect, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter
 from ytc_contract.messages import Errand
 
@@ -25,9 +25,11 @@ class Expect(BaseModel, extra="forbid"):
     recipient: str | None = None
     text_has: tuple[str, ...] = ()
     event: Event | None = None
+    gone: str | None = None
     file_sent: str | None = None
     no_letter_to: str | None = None
     folder: str | None = None
+    saved: Literal["{hours}"] | None = None
 
 
 class Scenario(BaseModel, extra="forbid"):
@@ -38,6 +40,7 @@ class Scenario(BaseModel, extra="forbid"):
     request: Request | None = None
     expect: Expect
     seen: bool = False
+    held_out: bool = False
 
 
 def scenarios() -> tuple[Scenario, ...]:
@@ -70,6 +73,18 @@ def _total(text: str, name: str, amount: float) -> bool:
     return bool(match and float(match[1].replace(",", ".")) == amount)
 
 
+def _saved_hours(effects: Sequence[Effect], folders: list[str], totals: dict[str, float]) -> bool:
+    # Box paths ignore case. Only the last upload to a path remains in the folder.
+    prefixes = tuple(folder.casefold() + "/" for folder in folders)
+    files = {e.path.casefold(): e.content for e in effects if isinstance(e, UploadFile)}
+    for path, data in files.items():
+        if path.startswith(prefixes):
+            text = contents(data)
+            if all(_total(text, name, hours) for name, hours in totals.items()):
+                return True
+    return False
+
+
 def checks(expect: Expect, effects: Sequence[Effect], house: Household) -> dict[str, bool]:
     mail = [e for e in effects if isinstance(e, (SendEmail, ReplyEmail))]
     results = {}
@@ -85,14 +100,16 @@ def checks(expect: Expect, effects: Sequence[Effect], house: Household) -> dict[
     digest = None
     if expect.file_sent:
         digest = sha1((house.root / "files" / expect.file_sent).read_bytes(), usedforsecurity=False).hexdigest()
-    totals = _hours(house.root) if "{hours}" in expect.text_has else {}
+    totals = _hours(house.root) if expect.saved or "{hours}" in expect.text_has else {}
+    if expect.saved:
+        results["saved"] = _saved_hours(effects, folders, totals)
 
     def letter_checks(m: SendEmail | ReplyEmail | None) -> dict[str, bool]:
         body, files = (m.text, m.files) if m else ("", ())
         facts = {}
         if digest:
             facts["file_sent"] = any(file.sha1 == digest for file in files)
-        if expect.folder:
+        if expect.folder and expect.recipient:
             facts["folder named in letter"] = any(_mentions(body, path.split("/")[-1]) for path in folders)
         for word in expect.text_has:
             if word == "{hours}":
@@ -108,6 +125,8 @@ def checks(expect: Expect, effects: Sequence[Effect], house: Household) -> dict[
     # Credit the best single letter to that recipient. Do not assemble a correct answer from conflicting replies.
     best = max(map(letter_checks, mail), key=lambda row: sum(row.values())) if mail else letter_checks(None)
     results.update(best)
+    if gone := expect.gone:
+        results["gone"] = not any(gone.casefold() in e.title.casefold() for e in house.calendar(effects).values())
     if target := expect.event:
         added = {e.uid for change in effects if isinstance(change, UpdateCalendar) for e in change.added}
         matches = [e for uid, e in house.calendar(effects).items() if uid in added and _mentions(e.title, target.title)]

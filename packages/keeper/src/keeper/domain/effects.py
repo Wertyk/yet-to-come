@@ -51,6 +51,10 @@ class ReplyEmail:
         object.__setattr__(self, "to", tuple(bare_address(address) for address in self.to))
 
 
+def writes_to_others(letter: SendEmail | ReplyEmail, owner: str) -> bool:
+    return any(address != owner for address in letter.to)
+
+
 @dataclass(frozen=True, slots=True)
 class CreateFolder:
     id: str

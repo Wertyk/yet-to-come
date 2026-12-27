@@ -6,13 +6,21 @@ You chose Yet to Come.
 
 ## Promise 1
 
+Add “Dinner” from 30 December 2026 19:00 to 30 December 2026 21:00 EST.
+
+### Came true
+
+The calendar listed “Dinner” from 30 December 2026 19:00 to 30 December 2026 21:00 EST.
+
+## Promise 2
+
 Remove event “Year-end call with Sam”.
 
 ### Came true
 
 The event “Year-end call with Sam” was absent.
 
-## Promise 2
+## Promise 3
 
 Add “Year-end call with Sam” from 29 December 2026 15:00 to 29 December 2026 16:00 EST.
 
@@ -20,7 +28,7 @@ Add “Year-end call with Sam” from 29 December 2026 15:00 to 29 December 2026
 
 The calendar listed “Year-end call with Sam” from 29 December 2026 15:00 to 29 December 2026 16:00 EST.
 
-## Promise 3
+## Promise 4
 
 Send the reply “Re: Year-end call” to Work with no attachments. The reply includes the original letter as a quote. Its text begins “Let's take the year-end call on Tuesday at three. Noa”.
 
@@ -44,14 +52,6 @@ One matching letter went to Work.
 > >
 > > \--
 > > Sent via AgentMail
-
-## Promise 4
-
-Add “Dinner” from 30 December 2026 19:00 to 30 December 2026 21:00 EST.
-
-### Came true
-
-The calendar listed “Dinner” from 30 December 2026 19:00 to 30 December 2026 21:00 EST.
 
 ## Promise 5
 

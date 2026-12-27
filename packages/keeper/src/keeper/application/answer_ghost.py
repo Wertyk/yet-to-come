@@ -9,8 +9,8 @@ from ytc_contract.messages import FILE_BYTES, Ghost, ToolCall, ToolResult, WireM
 from keeper.application.errors import ToolRefused, warn_attempt
 from keeper.application.load_world import CALENDAR
 from keeper.application.ports import CalendarCodec, FileReader, MailboxReader
-from keeper.domain.calendar_permission import permits_removal
-from keeper.domain.choices import CHANGE_LIMIT, Choice
+from keeper.domain.calendar_permission import hit_by_addition, matching_title, overlaps, permits_removal
+from keeper.domain.choices import CHANGE_LIMIT, LETTER_RESERVE, Choice, letters_only
 from keeper.domain.effects import (
     CreateFolder,
     Effect,
@@ -21,6 +21,7 @@ from keeper.domain.effects import (
     UpdateCalendar,
     UploadFile,
     reply_subject,
+    writes_to_others,
 )
 from keeper.domain.overlay import overlay
 from keeper.domain.text import excerpt, readable_text
@@ -85,6 +86,43 @@ def _destination(view: World, path: str) -> None:
     parent = key.rpartition("/")[0]
     if parent and not any(path_key(folder) == parent for folder in view.folders):
         raise ToolRefused("Choose a parent from list_files or create the missing folder first.")
+
+
+def _check_change(args: WireModel, view: World, journal: Journal, ghost: Ghost, errand: str) -> None:
+    if ghost == "future" and not isinstance(args, (tools.SendEmail, tools.Reply)) and letters_only(journal):
+        raise ToolRefused(
+            f"The last {LETTER_RESERVE} changes are kept for letters. Write to the people waiting, or finish."
+        )
+    if isinstance(args, tools.RemoveEvent):
+        event = next((e for e in view.events if e.uid == args.uid), None)
+        if event and permits_removal(errand, event.title):
+            return
+        if ghost != "future":
+            raise ToolRefused(
+                f"The Ghost of {ghost.title()} never moves or cancels anything. Name the problem in your summary."
+            )
+        if event and not hit_by_addition(event, journal):
+            raise ToolRefused(
+                "Nothing you added overlaps this event. Leave it in place and mention it in your summary."
+            )
+    if ghost == "future" and isinstance(args, tools.AddEvent) and (title := matching_title(args.title, view.events)):
+        raise ToolRefused(
+            f"“{excerpt(title, 40)}” is already in the calendar. Add the errand's date first. "
+            "If it overlaps, remove the meeting and add it again."
+        )
+
+
+def _future_receipt(line: str, errand: str, effect: Effect, view: World) -> str:
+    receipt = f"{line}\nThe errand is still only this: {errand} Finish as soon as it is done."
+    if isinstance(effect, UpdateCalendar) and effect.added:
+        hits = [f"“{e.title}”" for e in view.events if overlaps(effect.added[0], e)]
+        if hits:
+            target = "that event" if len(hits) == 1 else "each of those events"
+            receipt += (
+                f"\nIt overlaps {', '.join(hits)}. Remove {target}, add it again at a free time, "
+                "and tell the person it was with."
+            )
+    return receipt
 
 
 def _change(
@@ -166,21 +204,22 @@ class AnswerGhost:
                 if limit < CHANGE_LIMIT:
                     raise ToolRefused(f"{owner_name.split()[0]} never did more than this in one errand. Finish now.")
                 raise ToolRefused(f"All {limit} changes are used. Read the world or finish with a summary.")
-            if (
-                isinstance(args, tools.RemoveEvent)
-                and ghost != "future"
-                and not any(e.uid == args.uid and permits_removal(errand, e.title) for e in view.events)
-            ):
-                raise ToolRefused(
-                    f"The Ghost of {ghost.title()} never moves or cancels anything. Name the problem in your summary."
-                )
+            _check_change(args, view, journal, ghost, errand)
             effect_id = f"{run_id}-{ghost}-{len(journal.effects) + 1}"
             effect, line = _change(args, view, len(world.messages), effect_id)
+            if isinstance(effect, (SendEmail, ReplyEmail)) and not writes_to_others(effect, view.owner):
+                raise ToolRefused(
+                    "The owner reads your summary. Write only to other people, and to nobody if nobody waits."
+                )
             updated = journal.add(effect)
             overlay(world, updated)  # Check the same path and identity rules the next read will use.
             line = excerpt(line, 160)
             count = len(updated.effects)
-            receipt = f"{line}\nChange {count} of {limit}."
+            receipt = (
+                _future_receipt(line, errand, effect, view)
+                if ghost == "future"
+                else f"{line}\nChange {count} of {limit}."
+            )
             if count == limit:
                 receipt += " Finish now."
             return updated, ToolResult(seq=call.seq, ok=True, text=receipt), effect, line

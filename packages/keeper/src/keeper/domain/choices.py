@@ -1,9 +1,15 @@
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from keeper.domain.effects import CreateFolder, Effect, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
+from keeper.domain.effects import CreateFolder, Effect, Journal, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 
 CHANGE_LIMIT = 8
+LETTER_RESERVE = 3
+
+
+def letters_only(journal: Journal) -> bool:
+    other_changes = sum(not isinstance(e, (SendEmail, ReplyEmail)) for e in journal.effects)
+    return other_changes >= CHANGE_LIMIT - LETTER_RESERVE
 
 
 class ChosenFuture(Protocol):

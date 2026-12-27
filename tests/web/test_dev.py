@@ -13,6 +13,7 @@ async def test_scripted_rehearsal_uses_the_keeper(errand: str) -> None:
         assert run.status == "ready"
         assert len({f.summary for f in run.futures}) == 3
         assert all(f.status == "finished" and not f.verdict.closed for f in run.futures)
+        assert all(line.kind != "refused" for f in run.futures for line in f.lines)
         assert any(flag.kind == FlagKind.DOUBLE_BOOKING for flag in run.future("present").verdict.flags)
         assert all(flag.kind != FlagKind.DOUBLE_BOOKING for flag in run.future("future").verdict.flags)
         await driver.choose(run.id, "future")
@@ -70,7 +71,10 @@ async def test_a_move_is_only_here_if_either_half_is_distinct() -> None:
     async with keeper(settings, fleet=ScriptedGhosts(pace=0), model=ScriptedModel()) as driver:
         run = await driver.wait(await driver.start("Sort out dinner on the 30th."))
     future = run.future("future")
-    remove, add, *_ = (effect for effect in future.effects if isinstance(effect, UpdateCalendar))
+    dinner, remove, add = (effect for effect in future.effects if isinstance(effect, UpdateCalendar))
+    assert dinner.added[0].title == "Dinner"
+    assert remove.removed == ("demo-call",)
+    assert add.added[0].title == "Year-end call with Sam"
     views = Views(settings.addresses)
     for common, label in (((remove,), "Out of the calendar"), ((add,), "Into the calendar"), ((add, remove), "Moved")):
         past = replace(run.future("past"), effects=common)

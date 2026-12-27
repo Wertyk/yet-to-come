@@ -19,6 +19,21 @@ from scripts.dev import ScriptedGhosts, ScriptedModel, scripted_app
 FIXTURE = Path("tests/fixtures/replay.json")
 
 
+def test_scripted_replay_adds_dinner_before_moving_the_call() -> None:
+    frames = json.loads(FIXTURE.read_bytes())["events"]
+    future = next(
+        data
+        for _, kind, data in frames
+        if kind == "ghost" and data["ghost"] == "future" and data["status"] == "finished"
+    )
+    changes = [line["text"] for line in future["lines"] if line["kind"] == "effect"]
+    assert changes[:3] == [
+        "Added “Dinner” to the calendar.",
+        "Removed “Year-end call with Sam” from the calendar.",
+        "Added “Year-end call with Sam” to the calendar.",
+    ]
+
+
 async def test_recording_has_no_real_address(tmp_path: Path) -> None:
     fake = "unpublished@real.example"
     settings = Settings(database=":memory:", family_inbox=fake)

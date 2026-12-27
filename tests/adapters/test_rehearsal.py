@@ -26,8 +26,6 @@ class Model:
             ]
         assert "Exit code 0" in messages[-1].content
         calls = []
-        if "Ghost of Yet to Come" in messages[0].content:
-            calls.append(ToolInvocation(id="remove", name="remove_event", arguments={"uid": "demo-call"}))
         if "Ghost of Past" not in messages[0].content:
             calls.append(
                 ToolInvocation(
@@ -36,6 +34,8 @@ class Model:
                     arguments={"title": "Dinner", "start": "2026-12-30T19:00", "end": "2026-12-30T20:00"},
                 )
             )
+        if "Ghost of Yet to Come" in messages[0].content:
+            calls.append(ToolInvocation(id="remove", name="remove_event", arguments={"uid": "demo-call"}))
         return "", [
             *calls,
             ToolInvocation(id="reply", name="reply", arguments={"message_id": "m3", "text": "See you there."}),

@@ -124,12 +124,12 @@ def script(brief: Brief, scene: str = "", visitor: str | None = None, *, mia: bo
     elif "dinner" in errand or "30th" in errand:
         call("read_message", id="m3")
         call("list_events")
+        if brief.ghost != "past":
+            event("Dinner", 30, "19:00", "21:00")
         if brief.ghost == "future":
             call("remove_event", uid="demo-call")
             event("Year-end call with Sam", 29, "15:00", "16:00")
             call("reply", message_id="m4", text="Let's take the year-end call on Tuesday at three.\n\nNoa")
-        if brief.ghost != "past":
-            event("Dinner", 30, "19:00", "21:00")
         call("reply", message_id="m3", text="I'll be there at seven on Wednesday with a honey cake.\n\nNoa")
         if brief.ghost == "future":
             call("save_file", path="Home/Dinner.txt", content_b64=b64encode(b"Bring the honey cake.").decode())

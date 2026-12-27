@@ -6,7 +6,16 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import combinations
 
-from keeper.domain.effects import CreateFolder, Journal, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
+from keeper.domain.calendar_permission import overlaps
+from keeper.domain.effects import (
+    CreateFolder,
+    Journal,
+    ReplyEmail,
+    SendEmail,
+    UpdateCalendar,
+    UploadFile,
+    writes_to_others,
+)
 from keeper.domain.overlay import dream_only, effect_texts
 from keeper.domain.text import leak_word_runs, long_numbers, matching_number_sources
 from keeper.domain.world import CalendarEvent, Message, Origin, World, path_key
@@ -52,7 +61,7 @@ def _leaks(world: World, journal: Journal) -> Iterator[Flag]:
     letters = [
         effect
         for effect in journal.effects
-        if isinstance(effect, (SendEmail, ReplyEmail)) and any(address != world.owner for address in effect.to)
+        if isinstance(effect, (SendEmail, ReplyEmail)) and writes_to_others(effect, world.owner)
     ]
     if not letters:
         return
@@ -184,9 +193,7 @@ def _calendar_flags(world: World, journal: Journal, dropped: frozenset[str]) -> 
         ):
             other = first if last_added.get(second.uid) == index else second
             yield Flag(FlagKind.ALREADY_THERE, f"{other.title} at {other.start.isoformat()}", journal.effects[index].id)
-        start = max(first.start.astimezone(UTC), second.start.astimezone(UTC))
-        end = min(first.end.astimezone(UTC), second.end.astimezone(UTC))
-        if start < end:
+        if overlaps(first, second):
             effect_id = journal.effects[index].id if index >= 0 else None
             yield Flag(FlagKind.DOUBLE_BOOKING, f"{first.title} and {second.title}", effect_id)
 

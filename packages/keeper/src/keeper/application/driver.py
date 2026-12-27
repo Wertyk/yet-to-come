@@ -142,12 +142,16 @@ class Driver:
                 await asyncio.shield(task)
         return await self.state(run_id)
 
-    async def choose(self, run_id: str, ghost: Ghost, visitor: bytes | None = None) -> Commit:
+    async def choose(
+        self, run_id: str, ghost: Ghost, visitor: bytes | None = None, *, preflight_wait: float | None = None
+    ) -> Commit:
         # A disconnect cannot separate the durable claim from starting its driver.
         prepared = await self._handover(self._begin_choice(run_id, ghost, visitor))
         if prepared is not None:
-            refusal = await asyncio.shield(prepared)
-            if refusal:
+            # Return a durable claim to the page if preflight is slow. The same worker will publish
+            # either the release notice or the transition to writing. No waiter can cancel its check.
+            done, _ = await asyncio.wait((prepared,), timeout=preflight_wait)
+            if done and (refusal := prepared.result()):
                 raise refusal
         run = await self.state(run_id)
         if run.commit is None and run.choice_notice:

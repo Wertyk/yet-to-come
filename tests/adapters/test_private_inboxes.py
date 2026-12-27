@@ -27,8 +27,8 @@ def connected(connect: Connect, monkeypatch: pytest.MonkeyPatch) -> Settings:
     mail, drive = MailService(), BoxService()
     mail.letters.clear()
 
-    def gateway(url: str, *, retry: bool = True) -> Gateway:
-        return connect(mail if "/agentmail/" in url else drive)
+    def gateway(url: str, *, retry: bool = True, renewal: float = 0) -> Gateway:
+        return connect(mail if "/agentmail/" in url else drive, retry=retry, renewal=renewal)
 
     monkeypatch.setattr(bootstrap, "Gateway", gateway)
     return Settings(

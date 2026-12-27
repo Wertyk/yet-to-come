@@ -389,8 +389,8 @@ async def test_running_keeper_identifies_its_loaded_settings_and_story(
     settings = connected_settings(path)
     pid = os.getpid()
 
-    def gateway(url: str, *, retry: bool = True) -> Gateway:
-        return connect(services.mail if "/agentmail/" in url else services.drive)
+    def gateway(url: str, *, retry: bool = True, renewal: float = 0) -> Gateway:
+        return connect(services.mail if "/agentmail/" in url else services.drive, retry=retry, renewal=renewal)
 
     @asynccontextmanager
     async def running() -> AsyncGenerator[httpx.AsyncClient]:

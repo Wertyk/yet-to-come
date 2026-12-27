@@ -148,6 +148,9 @@ test('live page', {timeout: 10000}, async t => {
       return {ok: false, status, json: async () => ({detail: 'Taken.'}), headers: new Headers({'Retry-After': '5'})};
     }
     reads.push(url);
+    if (url === world && failWorld === 503) return {
+      ok: false, status: 503, headers: new Headers(), json: async () => ({detail: 'Private provider detail'})
+    };
     if (url === world && failWorld) throw new Error('Inbox unavailable');
     if (url === world && worldDelay) await worldDelay.promise;
     if (url === base && failRead) throw new Error('Offline');
@@ -179,6 +182,46 @@ test('live page', {timeout: 10000}, async t => {
     get('#pillarbox').onclick();
     assert.equal(get('dialog').open, true);
     assert.deepEqual(reads, [world, base, world]);
+    assert.equal(scheduled.size, 0);
+    get('#close').onclick();
+  });
+  await t.test('the household returns on its own while a visitor can still send an errand', async () => {
+    await open(null);
+    failWorld = 503;
+    handlers.visibilitychange();
+    await flush();
+    assert.deepEqual(reads, [world]);
+    assert.doesNotMatch(get('#world').textContent, /Private provider detail/);
+    assert.equal(get('#start').disabled, false);
+    assert.deepEqual([...scheduled.keys()], [5000]);
+    assert.equal(await advance(), 5000);
+    status = 201;
+    run = working;
+    get('#errand').value = errand;
+    get('#commission').onsubmit({preventDefault() {}});
+    await flush();
+    assert.deepEqual(posted, [['/api/runs', {errand}]]);
+    assert.equal(await advance(), 10000);
+    assert.equal(await advance(), 20000);
+    failWorld = false;
+    assert.equal(await advance(), 30000);
+    assert.deepEqual(reads, [world, world, base, world, world, world]);
+    assert.match(get('#world').textContent, /Letters.*Calendar.*Files/);
+    assert.equal(scheduled.size, 0);
+    status = 409;
+  });
+  await t.test('an unavailable household does not leave a periodic ping', async () => {
+    await open(null);
+    failWorld = true;
+    handlers.visibilitychange();
+    await flush();
+    for (const delay of [5000, 10000, 20000, 30000]) assert.equal(await advance(), delay);
+    assert.equal(scheduled.size, 0);
+    assert.equal(get('#start').disabled, false);
+    failWorld = false;
+    get('#inbox').onclick();
+    await flush();
+    assert.match(get('#world').textContent, /Letters/);
     get('#close').onclick();
   });
   await t.test('readable files and attachments have their full text on the slip', async () => {

@@ -523,6 +523,8 @@ To remove everything, destroy the five Sprites, remove the grants and connectors
 - **Airlock** protects against hostile documents, while Yet to Come centres on choosing a whole plan.
 - **ToolVisor** · Here you review the effects of all the tool calls together before choosing.
 - **Fork** · Here each rehearsal leaves a plan that the keeper can carry out and check against live services.
+- **[Understudy](https://github.com/oxkirisaki/understudy)** · This Hack-mas 2026 entry rehearses code and file edits in a copy for you to promote or discard, while here you see three endings to an everyday errand side by side and the keeper checks the one you choose in the real inbox and Box folder.
+- **[Do-Over](https://github.com/swarmdeepsea/do-over)** · For coding tasks, its agent tries three futures and keeps the best one itself, while here you choose (we know this Fly.io Hacksgiving 2026 entry only from its description because the repository was no longer public on 27 December).
 
 ## How it was built
 

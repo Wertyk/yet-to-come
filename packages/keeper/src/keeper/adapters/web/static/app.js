@@ -34,7 +34,10 @@ let believing = false;
 let beliefAccepted = false;
 let beliefRetry;
 let retry;
-let world;
+const worldPauses = [5000, 10000, 20000, 30000];
+let worldRetry;
+let readingWorld = false;
+let haveWorld = false;
 const replay = location.pathname === '/replay';
 const building = house(replay);
 let player;
@@ -387,8 +390,7 @@ function runId() {
 function refresh() {
   const id = runId();
   if (id) return live.follow(id);
-  world = inbox();
-  return world;
+  return inbox();
 }
 
 async function locationChanged(accepted = false) {
@@ -624,7 +626,7 @@ for (const panel of windows) panel.querySelector('.choose').onclick = async () =
 };
 
 async function loadWorld() {
-  const data = await api('/api/world');
+  const data = await api('/api/world', undefined, AbortSignal.timeout(15000));
   remaining(data.starts_left);
   if (view?.choices_left == null) choiceCount(data);
   $('#identity').textContent = identity(data.owner, data.now);
@@ -652,14 +654,28 @@ async function loadWorld() {
   }
 }
 
-function inbox() {
+async function inbox(attempt = 0) {
+  if (readingWorld) return;
+  clearTimeout(worldRetry);
+  worldRetry = undefined;
+  readingWorld = true;
   $('#world').textContent = 'Opening the inbox…';
-  return loadWorld().catch(error => {
-    world = null;
-    $('#world').textContent = explain(error);
-  });
+  try {
+    await loadWorld();
+    haveWorld = true;
+  } catch {
+    haveWorld = false;
+    if (attempt < worldPauses.length) {
+      $('#world').textContent = 'The inbox is taking longer to open. You can still send an errand.';
+      worldRetry = setTimeout(() => inbox(attempt + 1), worldPauses[attempt]);
+    } else {
+      $('#world').textContent = 'The inbox could not be opened. You can try opening it again.';
+    }
+  } finally {
+    readingWorld = false;
+  }
 }
-$('#inbox').onclick = $('#pillarbox').onclick = () => { $('dialog').showModal(); world ||= inbox(); };
+$('#inbox').onclick = $('#pillarbox').onclick = () => { $('dialog').showModal(); if (!haveWorld) inbox(); };
 $('#close').onclick = () => $('dialog').close();
 
 function bookElement({tag, text, children}) {
@@ -706,7 +722,7 @@ async function playRecording() {
 
 if (replay) playRecording();
 else {
-  world = inbox();
+  inbox();
   window.addEventListener('popstate', () => locationChanged());
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') refresh();

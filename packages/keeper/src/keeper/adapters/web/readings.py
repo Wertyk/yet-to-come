@@ -12,13 +12,22 @@ class PageReadings[K, V]:
         self._ready: OrderedDict[K, tuple[float, V]] = OrderedDict()
         self._reading: dict[K, asyncio.Task[V]] = {}
 
-    async def get(self, key: K, read: Callable[[], Coroutine[object, object, V]]) -> V:
+    async def get(
+        self,
+        key: K,
+        read: Callable[[], Coroutine[object, object, V]],
+        *,
+        wait_without_copy: float | None = None,
+        fallback_after: float | None = None,
+    ) -> V:
         if cached := self._ready.get(key):
             expires, value = cached
             if self._now() < expires:
                 self._ready.move_to_end(key)
                 return value
-            del self._ready[key]
+            if fallback_after is None:
+                del self._ready[key]
+                cached = None
 
         def finish(task: asyncio.Task[V]) -> None:
             del self._reading[key]
@@ -33,4 +42,11 @@ class PageReadings[K, V]:
             task = asyncio.create_task(read())
             self._reading[key] = task
             task.add_done_callback(finish)
-        return await asyncio.shield(self._reading[key])
+        try:
+            # Limit just this visitor's wait. A late successful read still replaces the old copy.
+            async with asyncio.timeout(fallback_after if cached else wait_without_copy):
+                return await asyncio.shield(self._reading[key])
+        except Exception:
+            if cached:
+                return cached[1]
+            raise

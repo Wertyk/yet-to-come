@@ -292,11 +292,12 @@ install_release "$keeper" keeper "$revision"
 service "$keeper" http keeper "$revision"
 health "$keeper" http keeper
 if [[ $cached_world == true ]]; then
-    # An unchanged process can serve its previous household for up to 60 seconds.
+    # Let the previous household expire so the next request starts a fresh read.
     remote "$keeper" sleep 61
 fi
 log "Check $keeper /api/world"
-world_status=$(remote "$keeper" curl -fsS --max-time 60 --retry 2 --retry-all-errors --retry-delay 2 \
+# A cold keeper waits up to ten seconds before returning 503. The first Box read can take over 90 seconds.
+world_status=$(remote "$keeper" curl -fsS --max-time 15 --retry 10 --retry-all-errors --retry-delay 10 --retry-max-time 130 \
     --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/world) &&
     [[ $world_status == 200 ]] || die "Could not read the household through $keeper /api/world."
 create "$template" ytc-ghost

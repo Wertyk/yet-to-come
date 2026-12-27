@@ -288,7 +288,7 @@ def create_app(
 
     @app.get("/api/world")
     async def world() -> Response:
-        data = await inbox.get("world", read_inbox)
+        data = await inbox.get("world", read_inbox, wait_without_copy=10, fallback_after=2)
         return JSONResponse({**data, "starts_left": await driver().runs.starts_left(), **await choices()})
 
     @app.post("/api/runs")
@@ -349,7 +349,7 @@ def create_app(
             return error(422, "Select a ghost and press Let this one happen.")
         ghost = cast(Ghost, body["ghost"])
         try:
-            commit = await reserve(request, partial(driver().choose, run_id, ghost))
+            commit = await reserve(request, partial(driver().choose, run_id, ghost, preflight_wait=2))
         except FutureClosed as refusal:
             return error(409, str(refusal) or "This future is unavailable, so choose a finished open window.")
         except WorldChanged as refusal:

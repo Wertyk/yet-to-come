@@ -95,6 +95,67 @@ async def test_only_page_reads_share_the_world_for_one_minute(house: House) -> N
     assert sorted(desk.trace) == ["files seed", "messages", "read seed/calendar.ics"]
 
 
+@pytest.mark.parametrize(
+    ("warm", "read_seconds", "wait_seconds"),
+    [(False, 3, 3), (False, None, 10), (True, 3, 2)],
+    ids=["first-read", "stalled-first-read", "expired-copy"],
+)
+async def test_world_waits_longer_without_a_copy_and_finishes_the_shared_read(
+    house: House, monkeypatch: pytest.MonkeyPatch, *, warm: bool, read_seconds: int | None, wait_seconds: int
+) -> None:
+    client, desk, *_ = house
+    if warm:
+        first = (await client.get("/api/world")).json()
+        desk.clock.moment += timedelta(days=1)
+    desk.seed.contents["New.txt"] = b"New in Box"
+    release, finished = asyncio.Event(), asyncio.Event()
+    listing = desk.seed.files
+    calls = 0
+
+    async def slow() -> Sequence[StoredFile]:
+        nonlocal calls
+        calls += 1
+        if read_seconds is None:
+            await release.wait()
+        else:
+            await asyncio.sleep(read_seconds)
+        finished.set()
+        return await listing()
+
+    monkeypatch.setattr(desk.seed, "files", slow)
+    async with asyncio.timeout(12):
+        start = asyncio.get_running_loop().time()
+        try:
+            replies = await asyncio.gather(client.get("/api/world"), client.get("/api/world"))
+            elapsed = asyncio.get_running_loop().time() - start
+            assert wait_seconds - 0.1 <= elapsed < wait_seconds + 1
+            for response in replies:
+                if warm:
+                    assert response.status_code == 200
+                    assert response.json() == first
+                elif read_seconds is None:
+                    assert response.status_code == 503
+                else:
+                    assert response.status_code == 200
+                    assert "New.txt" in response.json()["files"]
+        finally:
+            release.set()
+        await finished.wait()
+        assert "New.txt" in (await client.get("/api/world")).json()["files"]
+        assert calls == 1
+
+
+async def test_world_without_a_copy_returns_a_generic_error_and_can_recover(house: House) -> None:
+    client, desk, *_ = house
+    desk.seed.offline = True
+    async with asyncio.timeout(1):
+        response = await client.get("/api/world")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "The keeper could not finish this request, so please try again."}
+    desk.seed.offline = False
+    assert (await client.get("/api/world")).status_code == 200
+
+
 async def written_chapter(desk: Desk, driver: Driver) -> tuple[str, MemoryFiles]:
     driver.book = WriteBook(desk.writer_of, desk.files_of, {"owner": OWNER, "family": FAMILY, "work": WORK})
     run = await desk.dream()
@@ -264,10 +325,10 @@ async def test_limits_errors_and_unknown_runs(house: House, monkeypatch: pytest.
         assert (await client.post(url, json={"ghost": ghost})).status_code == 409
     assert (await client.post(url, json={"ghost": "other"})).status_code == 422
 
-    async def busy(*args: object) -> None:
+    async def busy(*args: object, **kwargs: object) -> None:
         raise Busy(WORK)
 
-    async def limit(*args: object) -> None:
+    async def limit(*args: object, **kwargs: object) -> None:
         raise DailyLimit(OWNER)
 
     monkeypatch.setattr(driver, "choose", busy)
@@ -588,6 +649,41 @@ async def test_changed_world_notice_survives_reload(house: House, *, retry: bool
         assert response.json()["detail"] == notice
     await driver.wait(run.id)
     assert (await client.get(url)).json()["notice"] == notice
+
+
+async def test_slow_choice_returns_the_durable_claim_while_preflight_still_checks_the_real_world(
+    house: House, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, desk, driver, _ = house
+    run = await desk.dream([tool(1, "reply", message_id="m1", text="Yes.")])
+    other = await desk.dream()
+    url = f"/api/runs/{run.id}"
+    assert (await client.get("/api/world")).status_code == 200
+    release = asyncio.Event()
+    listing = desk.seed.files
+
+    async def slow() -> Sequence[StoredFile]:
+        await release.wait()
+        return await listing()
+
+    monkeypatch.setattr(desk.seed, "files", slow)
+    async with asyncio.timeout(4):
+        try:
+            response = await client.post(url + "/choose", json={"ghost": "past"})
+            assert response.status_code == 202
+            assert (await client.get(url)).json()["commit"]["phase"] == "claimed"
+            busy = await client.post(f"/api/runs/{other.id}/choose", json={"ghost": "past"})
+            assert busy.status_code == 409
+            assert busy.headers["Retry-After"] == "5"
+            assert not desk.mail.sent
+            desk.seed.contents["new"] = b"Changed while waiting"
+        finally:
+            release.set()
+        saved = await driver.wait(run.id)
+        assert saved.commit is None
+        assert saved.choice_notice
+        assert "world changed" in saved.choice_notice
+        assert not desk.mail.sent
 
 
 @pytest.mark.parametrize("third_copy", [False, True])

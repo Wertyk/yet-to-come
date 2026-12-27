@@ -34,7 +34,7 @@ fly sprites exec -s ytc-keeper --no-port-forward --timeout 12m -- bash -ec '
         done
         echo "$status"
     ' check-release /home/sprite/ytc/current keeper.bootstrap
-fly sprites exec -s ytc-keeper --no-port-forward --timeout 12m -- curl -fsS --max-time 60 --retry 2 --retry-all-errors --retry-delay 2 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/world
+fly sprites exec -s ytc-keeper --no-port-forward --timeout 12m -- curl -fsS --max-time 15 --retry 10 --retry-all-errors --retry-delay 10 --retry-max-time 130 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/world
 fly sprites create ytc-ghost-template --label ytc-ghost --skip-console
 fly sprites config ytc-ghost-template --json
 fly sprites services list ytc-ghost-template --json

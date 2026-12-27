@@ -18,8 +18,15 @@ def clock() -> ManualClock:
 async def connect(clock: ManualClock) -> AsyncIterator[Connect]:
     async with AsyncExitStack() as stack:
 
-        def make(handler: Handler) -> Gateway:
-            gateway = Gateway(BASE, transport=httpx.MockTransport(handler), sleep=clock.sleep)
+        def make(handler: Handler, *, renewal: float = 0, retry: bool = True) -> Gateway:
+            gateway = Gateway(
+                BASE,
+                transport=httpx.MockTransport(handler),
+                sleep=clock.sleep,
+                monotonic=lambda: clock.now().timestamp(),
+                renewal=renewal,
+                retry=retry,
+            )
             stack.push_async_callback(gateway.aclose)
             return gateway
 

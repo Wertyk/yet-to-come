@@ -135,7 +135,11 @@ The first command only checks. The second can send mail and replace files the se
 After a manual repair, run provisioning again with the same overrides. It compares the settings and
 story with the running keeper's startup values, restarts a stale keeper even on the same release and
 checks `/api/world` through the service. When reusing the process, it waits for the one-minute page
-cache to expire. A failed read stops provisioning.
+cache to expire. If a refresh fails or takes more than two seconds, the page shows the last good copy.
+Without a copy, `/api/world` waits up to ten seconds for the first read. It returns 503 at that point
+or as soon as the read fails. A slow read continues in the background so the next request can use
+the result. Provisioning allows 15 seconds per request and retries long enough for a 90-second Box
+credential renewal. Run `scripts/seed.py --check` as shown above to verify the live data.
 
 The seed uses `Yet to Come/World` in Box. Each choice gets its own destination under `Yet to Come/Runs`.
 The separate `Book of Futures` holds chapters. Replaying a recording never writes a chapter.

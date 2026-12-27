@@ -45,6 +45,8 @@ from keeper.application.write_book import WriteBook
 from keeper.domain.choices import Choice
 from keeper.domain.text import household_names
 
+BOX_RENEWAL = 90
+
 
 class Clock:
     def now(self) -> datetime:
@@ -74,8 +76,8 @@ async def keeper(
 ) -> AsyncGenerator[Driver]:
     async with AsyncExitStack() as stack:
 
-        def gateway(url: str, *, retry: bool = True) -> Gateway:
-            service = Gateway(url, retry=retry)
+        def gateway(url: str, *, renewal: float = 0) -> Gateway:
+            service = Gateway(url, renewal=renewal)
             stack.push_async_callback(service.aclose)
             return service
 
@@ -131,13 +133,13 @@ async def keeper(
                 if service:
                     save_private(settings.story_file.with_suffix(".loaded"), service_stamp(os.getpid(), settings, data))
             email = gateway(connector_url(settings, "agentmail", settings.agentmail_connector))
-            storage = gateway(connector_url(settings, "box", settings.box_connector))
+            storage = gateway(connector_url(settings, "box", settings.box_connector), renewal=BOX_RENEWAL)
             mail = agentmail.MailboxReader(email, settings.owner_inbox, story, book)
             post = agentmail.MailboxWriter(email, settings.owner_inbox, book)
             files = box.FileReader(storage, settings.world_folder, exclude=settings.excluded_folder)
 
-            # Each listing is scoped to four files. The driver owns the book's retries.
-            library = gateway(connector_url(settings, "box", settings.box_connector), retry=False)
+            # Share the Box credential wait. The driver owns the book's three attempts.
+            library = storage.without_transient_retries()
 
             def read_chapter(folder: str) -> ports.FileReader:
                 return box.FileReader(library, f"{settings.book_folder}/{folder}", limit=16 * 1024**2)
@@ -267,7 +269,7 @@ async def connected_seed(settings: Settings) -> AsyncGenerator[Seed]:
     async with AsyncExitStack() as stack:
         mail = Gateway(connector_url(settings, "agentmail", settings.agentmail_connector))
         stack.push_async_callback(mail.aclose)
-        storage = Gateway(connector_url(settings, "box", settings.box_connector))
+        storage = Gateway(connector_url(settings, "box", settings.box_connector), renewal=BOX_RENEWAL)
         stack.push_async_callback(storage.aclose)
         book = _address_book(settings)
 

@@ -104,6 +104,7 @@ class _Tree:
                 f"/2.0/folders/{quote(parent.id, safe='')}/items",
                 _Page.model_validate_json,
                 params={"fields": "id,type,name,sha1,size,etag", "limit": "1000", "offset": str(offset)},
+                slots=self._slots,
             )
             if page.offset != offset or (not page.entries and offset < page.total_count):
                 raise ReadFailure(
@@ -121,27 +122,25 @@ class _Tree:
         async def children(parent: _Folder) -> list[_Item]:
             nonlocal count
             entries = []
-            async with self._slots:
-                async for page in self._pages(parent):
-                    count += len(page.entries)
-                    if count > 2000 or page.total_count > 2000:
-                        raise ReadFailure("Cannot list more than 2000 Box entries.", operation="list a Box folder")
-                    entries.extend(page.entries)
+            async for page in self._pages(parent):
+                count += len(page.entries)
+                if count > 2000 or page.total_count > 2000:
+                    raise ReadFailure("Cannot list more than 2000 Box entries.", operation="list a Box folder")
+                entries.extend(page.entries)
             return entries
 
         async def find_folder(parent: _Folder, name: str) -> _Item | None:
             nonlocal count
-            async with self._slots:
-                async for page in self._pages(parent):
-                    for item in page.entries:
-                        count += 1
-                        if count > 2000:
-                            raise ReadFailure(
-                                "Cannot search more than 2000 Box entries for the configured root.",
-                                operation="find the Box root",
-                            )
-                        if item.type == "folder" and path_key(item.name) == path_key(name):
-                            return item
+            async for page in self._pages(parent):
+                for item in page.entries:
+                    count += 1
+                    if count > 2000:
+                        raise ReadFailure(
+                            "Cannot search more than 2000 Box entries for the configured root.",
+                            operation="find the Box root",
+                        )
+                    if item.type == "folder" and path_key(item.name) == path_key(name):
+                        return item
             return None
 
         def directory(parent: _Folder, item: _Item) -> _Folder:

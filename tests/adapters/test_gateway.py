@@ -1,11 +1,13 @@
+import asyncio
 import json
 import logging
 import traceback
 from collections.abc import AsyncIterator
+from datetime import timedelta
 
 import httpx
 import pytest
-from keeper.application.errors import ComparisonUnavailable, DeliveryRejected, DeliveryUnknown
+from keeper.application.errors import ComparisonUnavailable, DeliveryRejected, DeliveryUnknown, ReadFailure
 
 from tests.adapters.support import Connect, body, response, route
 from tests.application.fakes import ManualClock
@@ -76,6 +78,156 @@ async def test_too_many_requests_is_retried(connect: Connect, clock: ManualClock
             await send
     assert len(calls) == 3
     assert clock.sleeps == [10, 3]
+
+
+@pytest.mark.parametrize("write", [True, False])
+async def test_renewal_ends_with_one_last_attempt_at_the_deadline(
+    connect: Connect, clock: ManualClock, caplog: pytest.LogCaptureFixture, *, write: bool
+) -> None:
+    calls = []
+
+    def denied(request: httpx.Request) -> httpx.Response:
+        calls.append(clock.now())
+        assert len(calls) <= 10
+        return httpx.Response(401, json={"message": "Private provider detail"})
+
+    gateway = connect(denied, renewal=90)
+    request = gateway.write_json("upload", "/files", bytes) if write else gateway.read_json("list", "/files", bytes)
+    with pytest.raises(DeliveryRejected if write else ReadFailure, match="401"):
+        await request
+    assert clock.sleeps == [2, 4, 8, 15, 15, 15, 15, 15, 1]
+    assert len(calls) == 10
+    assert calls[-1] - calls[0] == timedelta(seconds=90)
+    assert caplog.text.count("HTTP status=401") == 1
+    assert "Private provider detail" not in caplog.text
+
+
+async def test_rate_limits_and_request_time_count_against_the_same_renewal_deadline(
+    connect: Connect, clock: ManualClock
+) -> None:
+    statuses = iter([401, 429, 401, 429, 401, 200])
+
+    def limited(request: httpx.Request) -> httpx.Response:
+        clock.moment += timedelta(seconds=1)
+        return httpx.Response(next(statuses), headers={"Retry-After": "3"}, content=b"ok")
+
+    gateway = connect(limited, renewal=18)
+    assert await gateway.read_json("list", "/files", bytes) == b"ok"
+    assert clock.sleeps == [2, 3, 4, 3, 2]
+
+
+async def test_renewal_does_not_restore_spent_retries(connect: Connect, clock: ManualClock) -> None:
+    statuses = iter([503, 401, 429, 401, 503, 200])
+
+    def busy(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(next(statuses), headers={"Retry-After": "1"})
+
+    with pytest.raises(ReadFailure, match="503"):
+        await connect(busy, renewal=90).read_json("list", "/files", bytes)
+    assert clock.sleeps == [2, 1, 4]
+
+
+async def test_no_wait_for_agentmail_or_when_retries_are_disabled(connect: Connect, clock: ManualClock) -> None:
+    calls = []
+
+    def denied(request: httpx.Request) -> httpx.Response:
+        calls.append(route(request))
+        return httpx.Response(401)
+
+    with pytest.raises(DeliveryRejected, match="401"):
+        await connect(denied).write_json("send a letter", "/send", message_id)
+    with pytest.raises(ReadFailure, match="401"):
+        await connect(denied, retry=False, renewal=90).read_json("list", "/files", bytes)
+    assert calls == ["/send", "/files"]
+    assert clock.sleeps == []
+
+
+async def test_only_the_connector_can_renew_a_download(connect: Connect, clock: ManualClock) -> None:
+    seen = []
+
+    def download(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if len(seen) == 2:
+            return httpx.Response(302, headers={"Location": "https://files.box.example/item"})
+        return httpx.Response(401)
+
+    gateway = connect(download, renewal=90)
+    with pytest.raises(ReadFailure, match="401"):
+        await gateway.download("read a file", "/content", 100)
+    with pytest.raises(ReadFailure, match="401"):
+        await gateway.download("read a file", "https://files.box.example/other", 100)
+    assert seen == ["gateway.example", "gateway.example", "files.box.example", "files.box.example"]
+    assert clock.sleeps == [2]
+
+
+async def test_concurrent_requests_probe_once_per_pause_and_keep_their_own_answers(
+    connect: Connect, clock: ManualClock
+) -> None:
+    calls = []
+
+    def service(request: httpx.Request) -> httpx.Response:
+        calls.append(route(request))
+        if sum(clock.sleeps) < 14:
+            return httpx.Response(401)
+        return httpx.Response(200, content=route(request).encode())
+
+    gateway = connect(service, renewal=90)
+    results = await asyncio.gather(*(gateway.read_json("read", f"/{i}", bytes) for i in range(6)))
+    assert results == [f"/{i}".encode() for i in range(6)]
+    assert clock.sleeps == [2, 4, 8]
+    assert len(calls) <= 6 + 2 + 6  # Initial requests, two unsuccessful probes, six successes.
+
+
+async def test_cancelling_the_first_request_releases_other_waiters(
+    connect: Connect, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    available = False
+
+    async def pause(seconds: float) -> None:
+        await asyncio.Future[None]()
+
+    def service(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200 if available else 401, content=route(request).encode())
+
+    monkeypatch.setattr(clock, "sleep", pause)
+    gateway = connect(service, renewal=90)
+    async with asyncio.timeout(2):
+        first = asyncio.create_task(gateway.read_json("read", "/first", bytes), eager_start=True)
+        next_read = asyncio.create_task(gateway.read_json("read", "/next", bytes), eager_start=True)
+        available = True
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert await next_read == b"/next"
+
+
+async def test_waiters_resume_as_soon_as_the_connector_redirects_a_slow_download(
+    connect: Connect, clock: ManualClock
+) -> None:
+    release = asyncio.Event()
+    attempts: set[str] = set()
+
+    async def download(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "files.box.example":
+            await release.wait()
+            return httpx.Response(200, content=b"file")
+        path = route(request)
+        if path not in attempts:
+            attempts.add(path)
+            return httpx.Response(401)
+        if path == "/content":
+            return httpx.Response(302, headers={"Location": "https://files.box.example/item"})
+        return httpx.Response(200, content=b"folder")
+
+    gateway = connect(download, renewal=90)
+    async with asyncio.timeout(2):
+        slow = asyncio.create_task(gateway.download("read", "/content", 100), eager_start=True)
+        try:
+            assert await gateway.read_json("list", "/folder", bytes) == b"folder"
+        finally:
+            release.set()
+        assert await slow == b"file"
+    assert clock.sleeps == [2]
 
 
 @pytest.mark.parametrize("payload", [b"incomplete", b"{}", b"x" * (5 * 1024**2 + 1)], ids=["json", "shape", "limit"])

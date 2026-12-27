@@ -246,6 +246,91 @@ async def test_box_restart_between_timeout_and_retry_preserves_the_baseline(
         assert drive.nodes[identifier]["etag"] == "1"
 
 
+async def test_restart_waits_out_a_minute_of_401s_on_step_two_without_repeating_step_one(
+    connect: Connect, clock: ManualClock, tmp_path: Path
+) -> None:
+    desk = Desk()
+    run = await desk.dream(
+        [
+            tool(1, "reply", message_id="m1", text="Yes."),
+            tool(2, "save_file", path="Plan.txt", content_b64="SGVsbG8="),
+        ]
+    )
+    drive = BoxService()
+
+    def interrupted(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            raise asyncio.CancelledError
+        return drive(request)
+
+    def recovering(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and sum(clock.sleeps) < 62:
+            return httpx.Response(401, json={"message": "Private provider detail"})
+        return drive(request)
+
+    path = tmp_path / "runs.sqlite"
+    async with sqlite.RunRepository(path, clock) as repo:
+        await repo.create_run(run.id, run.errand)
+        await repo.save_future(run.id, run.future("past"))
+        await repo.finish_run(run.id, "ready")
+        with pytest.raises(asyncio.CancelledError):
+            await box_commit(desk, connect(interrupted), repo)(run.id, "past")
+        assert len(desk.mail.sent) == 1
+        assert not drive.contents
+
+    async with sqlite.RunRepository(path, clock) as restarted:
+        commit = box_commit(desk, connect(recovering, renewal=90), restarted)
+        commit.clock = clock
+        async with Driver(desk.start, desk.live, commit, restarted, restarted, "Noa", (), learn=False) as service:
+            saved = await service.wait(run.id)
+            result = saved.claimed()
+            assert result.phase == "verified"
+            assert result.outcomes
+            assert len(result.outcomes) == 3
+            assert all(item.came_true for item in result.outcomes)
+            assert [step.attempts for step in result.steps] == [1, 2]
+            assert "Private provider detail" not in repr(saved)
+    assert sum(clock.sleeps) == 74
+    assert len(desk.mail.sent) == 1
+    assert drive.requests.count(("POST", "/upload/files/content")) == 1
+
+
+async def test_box_can_recover_at_the_deadline_before_the_lives_and_during_look_again(
+    connect: Connect, clock: ManualClock
+) -> None:
+    desk = Desk()
+    drive = BoxService()
+    available = 90
+
+    def intermittent(request: httpx.Request) -> httpx.Response:
+        if sum(clock.sleeps) < available:
+            if available == 90:
+                assert not desk.fleet.briefs
+            return httpx.Response(401)
+        return drive(request)
+
+    storage = connect(intermittent, renewal=90)
+    desk.load.files = box.FileReader(storage, "")
+    commit = box_commit(desk, storage)
+    commit.clock = clock
+    async with Driver(desk.start, desk.live, commit, desk.repo, desk.repo, "Noa", (), learn=False) as service:
+        run = await service.wait(await service.start("Read."))
+        assert run.status == "ready"
+        assert sum(clock.sleeps) == 90
+        assert await commit.claim(run.id, "past")
+        await commit.prepare(run.id)
+        await desk.repo.finish_writes(run.id)
+        await desk.repo.mark_unreadable(run.id)
+        available += 90
+        await service.look_again(run.id)
+        checked = (await service.wait(run.id)).claimed()
+        assert checked.phase == "verified"
+        assert checked.outcomes
+        assert all(o.came_true for o in checked.outcomes)
+    assert sum(clock.sleeps) == 180
+    assert all(method == "GET" for method, _ in drive.requests)
+
+
 async def test_commit_and_verify_after_losing_the_first_send_answer(
     connect: Connect, clock: ManualClock, tmp_path: Path
 ) -> None:

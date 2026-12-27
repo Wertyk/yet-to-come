@@ -4,8 +4,12 @@ import asyncio
 import json as json_codec
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import nullcontext, suppress
 from contextvars import ContextVar
+from copy import copy
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Literal
@@ -62,6 +66,21 @@ class _Failure(Exception):
         self.rejected = rejected
         self.retry = retry
         self.delay = delay
+
+
+class _Unauthorized(_Failure):
+    """Only a 401 from this connector can signal a credential renewal."""
+
+
+@dataclass(slots=True)
+class _Renewal:
+    seconds: float
+    probing: asyncio.Event | None = None
+
+    def release(self) -> None:
+        if self.probing is not None:
+            self.probing.set()
+            self.probing = None
 
 
 def _delay(response: httpx.Response) -> float:
@@ -134,19 +153,35 @@ class Gateway:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
         retry: bool = True,
+        renewal: float = 0,
     ) -> None:
         self._client = httpx.AsyncClient(base_url=base_url, transport=transport, trust_env=False)
         self._sleep = sleep
-        self._retry = retry
+        self._now = monotonic
+        self._retries = 2 if retry else 0
+        self._renewal = _Renewal(renewal if retry else 0)
+
+    def without_transient_retries(self) -> Gateway:
+        """Share the client and credential wait with a caller that owns its own ordinary retries."""
+        gateway = copy(self)
+        gateway._retries = 0
+        return gateway
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
     async def read_json[T](
-        self, operation: str, path: str, decode: Callable[[bytes], T], *, params: Mapping[str, str] | None = None
+        self,
+        operation: str,
+        path: str,
+        decode: Callable[[bytes], T],
+        *,
+        params: Mapping[str, str] | None = None,
+        slots: asyncio.Semaphore | None = None,
     ) -> T:
-        return await self._request("read", operation, path, decode, params=params)
+        return await self._request("read", operation, path, decode, params=params, slots=slots)
 
     async def write_json[T](
         self,
@@ -183,11 +218,25 @@ class Gateway:
         if_match: str | None = None,
         download_limit: int | None = None,
         host: str | None = None,
+        slots: asyncio.Semaphore | None = None,
     ) -> T:
         limit = _JSON_LIMIT if download_limit is None else download_limit
         timeout = httpx.Timeout(60, connect=10, read=120 if mode == "model" else 60)
 
         async def exchange() -> T:
+            # Only live exchanges consume listing slots. A paused request owns no connection or permit.
+            with _ACTIVE.set(True):
+                try:
+                    async with slots or nullcontext():
+                        return await send()
+                except httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout:
+                    raise _Failure("Connection was not made.", rejected=True, retry=True) from None
+                except httpx.RequestError, httpx.StreamError:
+                    raise _Failure("Connection interrupted.", retry=mode == "read") from None
+                except httpx.InvalidURL:
+                    raise _Failure("Invalid request address.") from None
+
+        async def send() -> T:
             url = httpx.URL(path)
             if host is not None or (url.is_absolute_url and download_limit is not None):
                 _check_download(url, host)
@@ -203,6 +252,15 @@ class Gateway:
                     follow_redirects=False,
                 ) as response:
                     status = response.status_code
+                    base, target = self._client.base_url, response.request.url
+                    connector = (
+                        target.scheme == base.scheme
+                        and target.netloc == base.netloc
+                        and target.path.startswith(base.path)
+                    )
+                    # A connector redirect confirms recovery even if the file host takes a long time.
+                    if connector and (response.is_success or response.next_request is not None):
+                        self._renewal.release()
                     if download_limit is not None and response.next_request is not None:
                         url = response.next_request.url
                         _check_download(url, host)
@@ -235,6 +293,8 @@ class Gateway:
                             return conflict(content)
                         except ValueError, TypeError, KeyError, IndexError:
                             pass
+                    if status == 401 and connector:
+                        raise _Unauthorized(_service_message(content), status, rejected=True)
                     raise _Failure(
                         _service_message(content),
                         status,
@@ -244,33 +304,56 @@ class Gateway:
                     )
             raise _Failure("Too many download redirects.")
 
-        retries = 0 if mode == "model" or not self._retry else 2
-        while True:
-            marker = _ACTIVE.set(True)
-            try:
-                return await exchange()
-            except httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout:
-                failure = _Failure("Connection was not made.", rejected=True, retry=True)
-            except httpx.RequestError, httpx.StreamError:
-                failure = _Failure("Connection interrupted.", retry=mode == "read")
-            except httpx.InvalidURL:
-                failure = _Failure("Invalid request address.")
-            except _Failure as error:
-                failure = error
-            finally:
-                _ACTIVE.reset(marker)
-            if failure.retry and retries:
+        return await self._attempts(mode, operation, exchange)
+
+    async def _attempts[T](self, mode: _Mode, operation: str, exchange: Callable[[], Awaitable[T]]) -> T:
+        retries = 0 if mode == "model" else self._retries
+        renewal = self._renewal
+        deadline = None
+        delay = 2
+        probe = None
+        try:
+            while True:
+                try:
+                    return await exchange()
+                except _Failure as error:
+                    failure = error
+                if isinstance(failure, _Unauthorized) and mode != "model" and renewal.seconds > 0:
+                    now = self._now()
+                    if deadline is None:
+                        deadline = now + renewal.seconds
+                        warn_attempt(current_run.get(), f"{mode} renewal", ReadFailure("", 401, operation=operation))
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        break
+                    # One caller probes. Every peer can still make its own last attempt at its deadline.
+                    if renewal.probing is None:
+                        probe = renewal.probing = asyncio.Event()
+                    if probe is renewal.probing:
+                        await self._sleep(min(delay, remaining))
+                        delay = min(15, delay * 2)
+                    else:
+                        with suppress(TimeoutError):
+                            async with asyncio.timeout(remaining):
+                                await renewal.probing.wait()
+                    continue
+                if not failure.retry or not retries:
+                    break
                 warn_attempt(current_run.get(), f"{mode} retry", ReadFailure("", failure.status, operation=operation))
                 retries -= 1
                 if failure.delay:
                     await self._sleep(failure.delay)
-                continue
-            status = f" (HTTP {failure.status})" if failure.status is not None else ""
-            message = f"{operation}{status}: {failure}"[:300]
-            if mode == "model":
-                raise ModelUnavailable(message, failure.status, operation=operation)
-            if mode == "read":
-                raise ReadFailure(message, failure.status, operation=operation)
-            if failure.rejected:
-                raise WriteRejected(message, failure.status, operation=operation)
-            raise DeliveryUnknown(message, failure.status, operation=operation)
+        finally:
+            # Cancellation or a failed probe must not strand waiters or release a newer probe.
+            if probe is not None and probe is renewal.probing:
+                renewal.release()
+
+        status = f" (HTTP {failure.status})" if failure.status is not None else ""
+        message = f"{operation}{status}: {failure}"[:300]
+        if mode == "model":
+            raise ModelUnavailable(message, failure.status, operation=operation)
+        if mode == "read":
+            raise ReadFailure(message, failure.status, operation=operation)
+        if failure.rejected:
+            raise WriteRejected(message, failure.status, operation=operation)
+        raise DeliveryUnknown(message, failure.status, operation=operation)

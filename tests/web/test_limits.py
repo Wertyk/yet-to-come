@@ -4,11 +4,13 @@ import secrets
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from struct import unpack
 
 import httpx
 import pytest
+from keeper import bootstrap
 from keeper.adapters.settings import Settings
 from keeper.adapters.sqlite import RunRepository
 from keeper.application.driver import Driver
@@ -349,3 +351,24 @@ async def test_world_and_idle_run_show_remaining_choices_outside_the_inbox_cache
             == (await client.get("/api/world")).json()["choices_left"]
             == 1
         )
+
+
+async def test_even_an_old_household_has_todays_allowances(monkeypatch: pytest.MonkeyPatch) -> None:
+    age = 0
+    monkeypatch.setattr(bootstrap, "create_app", partial(bootstrap.create_app, monotonic=lambda: age))
+    async with house(Settings(database=":memory:", choices_per_day=3, starts_per_day=4)) as (client, driver):
+        first = (await client.get("/api/world")).json()
+        run = await driver.wait(await driver.start("Dinner"))
+        await driver.choose(run.id, "past")
+        await driver.wait(run.id)
+        age += 30 * 86400
+
+        async def offline() -> None:
+            raise ConnectionError("Private provider detail")
+
+        monkeypatch.setattr(driver.start_run.load.files, "files", offline)
+        for _ in range(2):
+            response = await client.get("/api/world")
+            assert response.status_code == 200
+            assert response.json() == {**first, "starts_left": 3, "choices_left": 2}
+        assert (await client.post("/api/runs", json={"errand": "Read."})).status_code == 503

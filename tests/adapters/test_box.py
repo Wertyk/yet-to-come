@@ -1,4 +1,5 @@
 import asyncio
+from collections import Counter
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -16,7 +17,32 @@ from keeper.application.ports import Chapter
 
 from tests.adapters.box_service import BoxService
 from tests.adapters.support import Connect, body, response, route
-from tests.application.fakes import NOW, Desk, digest
+from tests.application.fakes import NOW, Desk, ManualClock, digest
+
+
+async def test_box_renews_a_listing_upload_and_download_without_duplicating_the_file(
+    connect: Connect, clock: ManualClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    drive = BoxService()
+    attempts: Counter[str] = Counter()
+
+    def intermittent(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "gateway.example":
+            path = route(request)
+            attempts[path] += 1
+            if attempts[path] <= 3:
+                return httpx.Response(401, json={"message": "Do not record this"})
+        return drive(request)
+
+    gateway = connect(intermittent, renewal=90)
+    file = await FileWriter(gateway, "").put("Plan", b"Soup")
+    reader = FileReader(gateway, "")
+    assert await reader.files() == (file,)
+    assert await reader.read("Plan") == b"Soup"
+    assert drive.requests.count(("POST", "/upload/files/content")) == 1
+    assert clock.sleeps == [2, 4, 8] * 3
+    assert caplog.text.count("HTTP status=401") == 3
+    assert "Do not record this" not in caplog.text
 
 
 @pytest.mark.parametrize("backend", ["box", "demo", "memory"])
@@ -227,6 +253,36 @@ async def test_box_pages_and_parallel_folder_limit(connect: Connect) -> None:
     assert peak == 5
 
 
+async def test_box_listing_permits_are_free_while_waiting_for_renewal(
+    connect: Connect, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drive = BoxService()
+    waiting, release = asyncio.Event(), asyncio.Event()
+    tick = clock.sleep
+    available = False
+
+    async def pause(seconds: float) -> None:
+        waiting.set()
+        await release.wait()
+        await tick(seconds)
+
+    def intermittent(request: httpx.Request) -> httpx.Response:
+        return drive(request) if available else httpx.Response(401)
+
+    monkeypatch.setattr(clock, "sleep", pause)
+    reader = FileReader(connect(intermittent, renewal=90), "")
+    async with asyncio.timeout(2):
+        requests = [asyncio.create_task(reader.files(), eager_start=True) for _ in range(5)]
+        await waiting.wait()
+        available = True
+        try:
+            assert await reader.folders() == ()
+        finally:
+            release.set()
+        await asyncio.gather(*requests)
+    assert clock.sleeps == [2]
+
+
 async def test_box_stops_at_two_thousand_entries(connect: Connect) -> None:
     service = BoxService()
     for i in range(2000):
@@ -428,6 +484,47 @@ async def test_driver_attempts_do_not_multiply_with_box_retries(
             assert chapter.status == "failed"
     assert len(calls) == 3
     assert desk.clock.sleeps == [2, 5]
+
+
+async def test_connected_world_and_book_can_each_wait_a_minute_for_box(
+    connect: Connect, clock: ManualClock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from tests.application.test_driver import driver
+
+    drive = BoxService()
+    drive.add("0", "folder", "World")
+    available = 62
+    configured = {}
+
+    def intermittent(request: httpx.Request) -> httpx.Response:
+        if sum(clock.sleeps) < available:
+            return httpx.Response(401)
+        return drive(request)
+
+    def gateway(url: str, *, renewal: float = 0, retry: bool = True) -> Gateway:
+        configured[url] = renewal
+        return connect(intermittent, renewal=renewal, retry=retry)
+
+    monkeypatch.setattr(bootstrap, "Gateway", gateway)
+    desk = Desk()
+    run = await desk.dream()
+    await desk.commit(run.id, "past")
+    async with bootstrap.keeper(connected(tmp_path)) as keeper:
+        assert all(seconds == (90 if "/box/" in url else 0) for url, seconds in configured.items())
+        assert await keeper.start_run.load.files.files() == ()
+        assert sum(clock.sleeps) == 74
+        available += 74
+        service = driver(desk)
+        service.book = keeper.book
+        async with service:
+            await service.wait_book(run.id)
+            saved = await service.state(run.id)
+            assert saved.chapter
+            assert saved.chapter.status == "written"
+            assert not desk.clock.sleeps
+            assert keeper.book
+            assert len(await keeper.book.read(saved)) == 4
+        assert sum(clock.sleeps) == 148
 
 
 async def test_a_run_with_a_letter_is_never_written_to_the_book(

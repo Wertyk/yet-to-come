@@ -32,6 +32,10 @@ async def test_scripted_model_finishes_an_errand() -> None:
     assert messages[-1].content == "Done."
     assert {t.name for t in tools} == {*TOOL_ARGUMENTS, "run", "finish"}
     assert "base64" not in repr(tools).lower()
+    assert next(t.description for t in tools if t.name == "remove_event").endswith(
+        "To resolve a clash, the Ghost of Yet to Come must add the errand's date first. "
+        "Only if it overlaps, remove the meeting and add it again at a free time."
+    )
     assert next(t.description for t in tools if t.name == "run").endswith(
         " Before you count anything, print the raw rows and look for repeated rows, mixed units and odd spellings; "
         "settle them in the code, count a repeated row once, and report only numbers your last run printed."

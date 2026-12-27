@@ -4,6 +4,7 @@ from hashlib import sha256
 
 import pytest
 from keeper.domain.effects import Journal, UpdateCalendar
+from keeper.domain.overlay import overlay_calendar
 from keeper.domain.world import CalendarEvent, World
 from ytc_contract.messages import Finished, Ghost, ToolCall, ToolResult
 
@@ -58,24 +59,57 @@ async def test_letters_keep_their_last_three_changes(desk: Desk) -> None:
         assert others[-1].text.endswith("Change 6 of 8.")
 
 
+async def test_missing_event_calls_for_a_listed_uid_before_moving_a_clash(desk: Desk) -> None:
+    _, answers = await changes(desk, await desk.load(), tool(1, "remove_event", uid="missing"))
+    assert not answers[0].ok
+    assert answers[0].text == "Use an event uid from list_events."
+
+
+async def test_removal_before_any_date_explains_how_to_move_a_clash(desk: Desk) -> None:
+    call = CalendarEvent("call", "Call with Sam", NOW, NOW + HOUR)
+    world = replace(await desk.load(), events=(call,))
+    _, answers = await changes(desk, world, tool(1, "remove_event", uid=call.uid))
+    assert not answers[0].ok
+    assert answers[0].text == (
+        "Add the errand's date first, if any. If it overlaps, remove this event and add it again at a free time. "
+        "Otherwise leave it and mention it in your summary."
+    )
+
+
+async def test_removal_after_a_non_overlapping_date_does_not_ask_for_it_again(desk: Desk) -> None:
+    dentist = CalendarEvent("dentist", "Dentist", NOW + HOUR, NOW + 2 * HOUR)
+    world = replace(await desk.load(), events=(dentist,))
+    _, answers = await changes(desk, world, DINNER, tool(2, "remove_event", uid=dentist.uid))
+    assert [a.ok for a in answers] == [True, False]
+    assert answers[1].text == "Nothing you added overlaps this event. Leave it in place and mention it in your summary."
+
+
+async def test_a_refused_removal_can_be_retried_after_adding_the_date(desk: Desk) -> None:
+    call = CalendarEvent("call", "Call with Sam", NOW, NOW + HOUR)
+    world = replace(await desk.load(), events=(call,))
+    remove = tool(1, "remove_event", uid=call.uid)
+    move = tool(4, "add_event", title=call.title, start=(NOW + HOUR).isoformat(), end=(NOW + 2 * HOUR).isoformat())
+    journal, answers = await changes(desk, world, remove, DINNER, remove, move)
+    assert [a.ok for a in answers] == [False, True, True, True]
+    dinner, moved = overlay_calendar(world.events, journal.effects)
+    assert (dinner.title, dinner.start, dinner.end) == ("Dinner", NOW, NOW + HOUR)
+    assert (moved.title, moved.start, moved.end) == (call.title, dinner.end, NOW + 2 * HOUR)
+
+
 async def test_only_a_meeting_hit_by_the_errand_moves(desk: Desk) -> None:
     call = CalendarEvent("call", "Call with Sam", NOW, NOW + HOUR)
     dentist = CalendarEvent("dentist", "Dentist", NOW + HOUR, NOW + 2 * HOUR)
     world = replace(await desk.load(), events=(call, dentist))
     remove = tool(1, "remove_event", uid=call.uid)
-    move = tool(1, "add_event", title=call.title, start="2026-12-29T15:00", end="2026-12-29T16:00")
     _, answers = await changes(
         desk,
         world,
-        remove,
         DINNER,
         tool(1, "remove_event", uid="r-future-1"),
         tool(1, "remove_event", uid=dentist.uid),
         remove,
-        move,
     )
-    assert [a.ok for a in answers] == [False, True, False, False, True, True]
-    assert "summary" in answers[0].text
+    assert [a.ok for a in answers] == [True, False, False, True]
     for ghost in ("past", "present"):
         _, other = await changes(desk, world, DINNER, remove, ghost=ghost)
         assert not other[-1].ok

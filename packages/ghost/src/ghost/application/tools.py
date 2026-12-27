@@ -60,7 +60,11 @@ _DESCRIPTIONS = {
     "create_folder": "Create a folder in the owner's storage when it is needed. Use run for folders on your own disk.",
     "save_file": "Save text or a local file to the owner's storage. Use the event tools to change the calendar.",
     "add_event": "Schedule a new meeting with ISO start and end times. Use list_events to check existing plans.",
-    "remove_event": "Cancel a meeting by its listed uid when called for. Use list_events to check its identity first.",
+    "remove_event": (
+        "Cancel a meeting when asked. Check its uid with list_events first. "
+        "To resolve a clash, the Ghost of Yet to Come must add the errand's date first. "
+        "Only if it overlaps, remove the meeting and add it again at a free time."
+    ),
     "run": (
         "Run a shell command on your own computer to inspect local files or compute an answer. "
         "Python 3 is available and there is no internet. Files are kept only in your current folder."

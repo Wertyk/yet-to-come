@@ -107,8 +107,16 @@ def _check_change(
             raise ToolRefused(
                 f"The Ghost of {ghost.title()} never moves or cancels anything. Name the problem in your summary."
             )
-        if event and (hits := overlapping_additions(event, executable(world, journal))):
+        if event is None:
+            raise ToolRefused("Use an event uid from list_events.")
+        changes = executable(world, journal)
+        if hits := overlapping_additions(event, changes):
             return hits
+        if not any(isinstance(change, UpdateCalendar) and change.added for change in changes):
+            raise ToolRefused(
+                "Add the errand's date first, if any. If it overlaps, remove this event "
+                "and add it again at a free time. Otherwise leave it and mention it in your summary."
+            )
         raise ToolRefused("Nothing you added overlaps this event. Leave it in place and mention it in your summary.")
     if ghost == "future" and isinstance(args, tools.AddEvent) and (title := matching_title(args.title, view.events)):
         raise ToolRefused(

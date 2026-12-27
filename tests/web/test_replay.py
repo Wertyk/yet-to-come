@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -186,50 +187,65 @@ async def test_real_recording_date_label(tmp_path: Path) -> None:
         assert "A recording of a real run on 30 December 2026, waits shortened." in (await client.get("/replay")).text
 
 
-async def test_record_command_with_a_running_keeper_uses_the_same_lease_and_stream(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("already_verified", [False, True])
+async def test_record_command_follows_both_streams_of_a_running_keeper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, *, already_verified: bool
 ) -> None:
-    from keeper.adapters.sqlite import RunRepository
-    from keeper.bootstrap import Clock
-
-    source = json.loads(await asyncio.to_thread(FIXTURE.read_bytes))
     target = tmp_path / "replay.json"
     private = "a1b2c3d4" * 4
     settings = Settings(database=str(tmp_path / "keeper.sqlite"), model="scripted")
+    app = service_app(settings, fleet=ScriptedGhosts(0.005), model=ScriptedModel())
     calls = []
+    snapshots = []
 
-    def keeper_http(request: httpx.Request) -> httpx.Response:
+    async def trace(response: httpx.Response) -> None:
+        request = response.request
         assert request.url.host == "127.0.0.1"
         calls.append((request.method, request.url.path))
         if request.url.path == "/api/runs":
             assert json.loads(request.content) == {"errand": "Dinner"}
-            return httpx.Response(201, json={"run_id": private})
-        if request.url.path.endswith("/choose"):
+        elif request.url.path.endswith("/choose"):
             assert json.loads(request.content) == {"ghost": "future"}
-            return httpx.Response(202)
-        stream = "".join(
-            f"id: {n}\nevent: {kind}\ndata: {json.dumps(view).replace('replay', private)}\n\n"
-            for n, (_, kind, view) in enumerate(source["events"], 1)
-        )
-        return httpx.Response(200, content=stream.encode())
+            if already_verified:
+                await app.state.driver.wait(private)
+        else:
+            stream = (await response.aread()).decode().replace(private, "replay")
+            snapshots.append(json.loads(stream.partition("data: ")[2].splitlines()[0]))
 
     monkeypatch.setattr(run_once, "connected_settings", lambda: settings)
-    client = httpx.AsyncClient
-    monkeypatch.setattr(
-        run_once.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(keeper_http), **kwargs)
-    )
+    client = partial(httpx.AsyncClient, transport=httpx.ASGITransport(app=app), event_hooks={"response": [trace]})
     caplog.set_level(logging.DEBUG)
-    async with RunRepository(settings.database, Clock()):
+    async with asyncio.timeout(5), app.router.lifespan_context(app):
+        app.state.driver.start_run.new_id = lambda: private
+        monkeypatch.setattr(run_once.httpx, "AsyncClient", client)
         await run_once.run(run_once.parse_args(["Dinner", "--choose", "future", "--record", str(target)]))
     assert calls == [
         ("POST", "/api/runs"),
         ("GET", f"/api/runs/{private}/events"),
         ("POST", f"/api/runs/{private}/choose"),
+        ("GET", f"/api/runs/{private}/events"),
     ]
-    recorded = json.loads(target.read_bytes())
+    playback = load_recording(target, settings)
+    assert playback
+    recorded = json.loads(playback.content)
     assert private not in target.read_text()
     assert private not in caplog.text
-    assert [frame[1:] for frame in recorded["events"]] == [frame[1:] for frame in source["events"]]
+    assert recorded["version"] == 1
+    events = recorded["events"]
+    assert [i for i, (_, kind, _) in enumerate(events) if kind == "snapshot"] == [0]
+    assert events[0][2] == snapshots[0]
+    ready = next(i for i, (_, _, view) in enumerate(events) if view["status"] == "ready")
+    assert events[ready][2]["commit"] is None
+    windows = dict(events[0][2]["ghosts"])
+    windows.update((view["ghost"], view) for _, kind, view in events[:ready] if kind == "ghost")
+    assert all(window["status"] == "finished" for window in windows.values())
+    comparison = events[ready + 1 :]
+    assert all(kind == "run" and "ghosts" not in view and view["commit"] for _, kind, view in comparison)
+    assert {**comparison[0][2], "ghosts": windows} == snapshots[1]
+    if already_verified:
+        assert len(comparison) == 1
+    assert comparison[-1][2]["commit"]["ghost"] == "future"
+    assert comparison[-1][2]["commit"]["headline"] == "The prophecy came true: 7 of 7"
 
 
 def test_unreadable_is_not_a_finished_recording(tmp_path: Path) -> None:

@@ -11,7 +11,7 @@ from keeper.application.live_futures import OUT_OF_TURNS
 from keeper.application.load_world import VISITOR_SUBJECT, Inbox
 from keeper.application.personas import BELIEVER
 from keeper.application.ports import Commit, Future, Line, Run
-from keeper.domain.book import _reading as calendar_reading
+from keeper.domain.book import calendar_reading
 from keeper.domain.difference import effect_signatures
 from keeper.domain.effects import CreateFolder, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.judge import Flag, FlagKind

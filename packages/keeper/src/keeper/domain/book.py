@@ -118,7 +118,7 @@ def _local(life: Life, zone: tzinfo) -> Life:
     return replace(life, effects=effects, events=events, verdict=Verdict(flags))
 
 
-def _reading(outcome: Outcome, events: tuple[CalendarEvent, ...], zone: tzinfo | None) -> str:
+def calendar_reading(outcome: Outcome, events: tuple[CalendarEvent, ...], zone: tzinfo | None) -> str:
     # The ISO reading preserves actual instants, the dated one distinguishes all-day events from midnight meetings.
     if outcome.observed_calendar and not zone:
         return outcome.observed_calendar
@@ -179,7 +179,7 @@ def _prophecy(life: Life, outcomes: tuple[Outcome, ...] | None, safe: Callable[[
             parts.append("Not checked.")
         else:
             outcome = outcomes[i - 1]
-            seen = _reading(outcome, events, zone) if prediction.effect_id in calendar else outcome.seen
+            seen = calendar_reading(outcome, events, zone) if prediction.effect_id in calendar else outcome.seen
             if checksum and (actual := re.search(r" with SHA-1 ([0-9a-f]{40})\.$", seen)):
                 matched = "matched" if actual[1] == checksum[1] else "differed"
                 seen = seen[: actual.start()] + f". Its checksum {matched}."

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from keeper.domain.book import Life, chapter
+from keeper.domain.book import Life, calendar_reading, chapter
 from keeper.domain.effects import SendEmail, UpdateCalendar
 from keeper.domain.judge import Flag, FlagKind, Verdict
 from keeper.domain.prophecy import Observation, Outcome, Prediction, compare, predictions
@@ -94,7 +94,9 @@ def test_earlier_comparison_keeps_a_different_observed_time() -> None:
     outcomes = compare(effects, Observation((), (), (), (actual,)))
     old = tuple(replace(outcome, observed_calendar=None) for outcome in outcomes)
     page = chapter("Plan.", (life,), "past", old, ADDRESSES)["prophecy.md"]
-    assert "The calendar listed “Dinner” from 30 December 2026 19:00 to 30 December 2026 22:00 EST." in page
+    reading = calendar_reading(old[0], (dinner,), None)
+    assert reading == "The calendar listed “Dinner” from 30 December 2026 19:00 to 30 December 2026 22:00 EST."
+    assert reading in page
 
 
 def test_only_the_chapter_converts_changes_and_observations_to_the_world_zone() -> None:

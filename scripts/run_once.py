@@ -4,8 +4,9 @@ import argparse
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
+from typing import Literal
 
 import httpx
 from keeper.adapters.settings import connected_settings
@@ -45,8 +46,10 @@ class DropFirstAnswer:
         return self.receipt(await self.post.reply(email, label))
 
 
-async def capture(lines: AsyncIterator[str], choose: Callable[[], Awaitable[None]], recording: Recording) -> None:
-    chosen = False
+type Stage = Literal["ready", "verified"]
+
+
+async def capture(lines: AsyncIterator[str], recording: Recording, *, until: Stage) -> None:
     kind = ""
     async for line in lines:
         if line.startswith("event: "):
@@ -54,19 +57,22 @@ async def capture(lines: AsyncIterator[str], choose: Callable[[], Awaitable[None
         if not line.startswith("data: "):
             continue
         data = json.loads(line[6:])
+        if kind == "snapshot" and until == "verified":
+            # The three windows are final at ready. Only the run changes after a choice.
+            del data["ghosts"]
+            kind = "run"
         recording.add(kind, data)
         if kind == "ghost":
             continue
         if data["status"] == "failed":
             break
-        if commit := data["commit"]:
-            if commit["phase"] == "verified":
+        if until == "ready":
+            if data["status"] == "ready" and data["commit"] is None:
                 return
-            if commit["phase"] == "unreadable":
-                break
-        elif data["status"] == "ready" and not chosen:
-            chosen = True
-            await choose()
+        elif not (commit := data["commit"]) or commit["phase"] == "unreadable":
+            break
+        elif commit["phase"] == "verified":
+            return
     raise RecordingError(INCOMPLETE)
 
 
@@ -87,11 +93,11 @@ async def record_local(
             for line in part.splitlines():
                 yield line
 
-    async def choose() -> None:
-        await service.choose(run_id, ghost)
-
+    source = lines()
     try:
-        await capture(lines(), choose, recording)
+        await capture(source, recording, until="ready")
+        await service.choose(run_id, ghost)
+        await capture(source, recording, until="verified")
     finally:
         events.unsubscribe(run_id, signal)
         # This command owns the driver. Even a refused, unreadable comparison has a chapter.
@@ -108,16 +114,18 @@ async def record_service(errand: str, ghost: Ghost, recording: Recording) -> Non
         run_id = response.json()["run_id"]
         path = "/api/runs/" + run_id
 
-        async def choose() -> None:
-            response = await client.post(path + "/choose", json={"ghost": ghost})
-            if response.status_code != 202:
-                raise RecordingError("The keeper could not choose this future. No recording was saved.")
-
-        with current_run.set(run_id):
+        async def watch(until: Stage) -> None:
             async with client.stream("GET", path + "/events") as stream:
                 if stream.status_code != 200:
                     raise RecordingError("The keeper could not open a recording window.")
-                await capture(stream.aiter_lines(), choose, recording)
+                await capture(stream.aiter_lines(), recording, until=until)
+
+        with current_run.set(run_id):
+            await watch("ready")
+            response = await client.post(path + "/choose", json={"ghost": ghost})
+            if response.status_code != 202:
+                raise RecordingError("The keeper could not choose this future. No recording was saved.")
+            await watch("verified")
 
 
 async def run(args: argparse.Namespace) -> None:

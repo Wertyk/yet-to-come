@@ -1,3 +1,11 @@
+[project]
+name = "yet-to-come"
+version = "0.1.0"
+description = "A personal agent that shows three futures and checks the one you choose."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.15"
+
 [dependency-groups]
 dev = [
     "import-linter>=2.18",

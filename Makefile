@@ -2,9 +2,12 @@ RUN = uv run --locked --all-packages
 export PYTHONDONTWRITEBYTECODE = 1
 export RUFF_NO_CACHE = true
 
-.PHONY: check check-format format lint types imports test sync
+.PHONY: check check-format format lint types imports test public sync
 
-check: check-format lint types imports test
+check: check-format lint types imports test public
+
+public:
+	$(RUN) python scripts/check_public.py .
 
 check-format:
 	$(RUN) ruff format --check .

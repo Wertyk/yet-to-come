@@ -1,6 +1,9 @@
 [project]
 name = "ytc-keeper"
 version = "0.1.0"
+description = "Run three rehearsals, apply the chosen changes and check them against the services."
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.15"
 dependencies = [
     "aiosqlite>=0.22.1",

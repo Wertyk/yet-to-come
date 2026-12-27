@@ -1,6 +1,9 @@
 [project]
 name = "ytc-contract"
 version = "0.1.0"
+description = "Define the messages and tools shared by the keeper and ghosts."
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.15"
 dependencies = [
     "pydantic>=2.14.4",

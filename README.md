@@ -406,18 +406,18 @@ Median share in common — past/present 41.7% (n=8), past/future 20.8% (n=8), pr
 
 <!-- connected -->
 
-We gave the deployed keeper [these 39 errands](evaluation/results/real-runs.json) ourselves.
+By 30 December we had given the deployed keeper [these 41 errands](evaluation/results/real-runs.json) ourselves.
 We used real inboxes, a real Box folder and deepseek-v4.1-flash on Ollama Cloud. We repeated several errands.
-We chose 28 futures, and 194 of 194 promises came true.
+We chose 30 futures, and 212 of 212 promises came true.
 
 | Errand | Runs | Failed | Ready, no choice | Chosen | Changes written | Promises kept |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Sort out dinner on the 30th. | 16 | 0 | 1 | 15 | 109 | 124 of 124 |
+| Sort out dinner on the 30th. | 18 | 0 | 1 | 17 | 125 | 142 of 142 |
 | Send Sam the December hours he asked for. | 8 | 1 | 2 | 5 | 25 | 30 of 30 |
 | Get me ready for New Year's Eve. | 5 | 0 | 0 | 5 | 17 | 22 of 22 |
 | Answer the letters that need only one sentence. | 10 | 0 | 7 | 3 | 15 | 18 of 18 |
 
-Of the 39 runs, 1 failed before the ghosts finished the December hours.
+Of the 41 runs, 1 failed before the ghosts finished the December hours.
 We made no choice in 10 ready runs, 7 of them with the ticket office letter.
 
 <!-- /connected -->

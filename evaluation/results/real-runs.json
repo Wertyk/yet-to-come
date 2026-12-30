@@ -414,6 +414,30 @@
    "visitor letter": true,
    "futures": "ready",
    "chosen": null
+  },
+  {
+   "started day (UTC)": "2026-12-27",
+   "errand": "Sort out dinner on the 30th.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-27T14:58Z",
+   "result": "verified",
+   "changes written": 8,
+   "promises": 9,
+   "came true": 9
+  },
+  {
+   "started day (UTC)": "2026-12-30",
+   "errand": "Sort out dinner on the 30th.",
+   "visitor letter": false,
+   "futures": "ready",
+   "chosen": "future",
+   "carried out at": "2026-12-30T09:43Z",
+   "result": "verified",
+   "changes written": 8,
+   "promises": 9,
+   "came true": 9
   }
  ]
 }

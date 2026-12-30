@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,13 +51,15 @@ def detailed_report() -> str:
 def connected() -> str:
     data = json.loads((RESULTS / "real-runs.json").read_bytes())
     runs = data["runs"]
+    last_day = max(date.fromisoformat(run["started day (UTC)"]) for run in runs)
     choices = [run for run in runs if run["chosen"] is not None]
     unchosen = [run for run in runs if run["futures"] == "ready" and run["chosen"] is None]
     failures = sum(run["futures"] == "failed" for run in runs)
     # The log records only presence. The authors used the ticket office letter in these unchosen runs.
     tickets = sum(run["visitor letter"] for run in unchosen)
     lines = [
-        f"We gave the deployed keeper [these {len(runs)} errands](evaluation/results/real-runs.json) ourselves.",
+        f"By {last_day.day} {last_day:%B} we had given the deployed keeper "
+        f"[these {len(runs)} errands](evaluation/results/real-runs.json) ourselves.",
         f"We used real inboxes, a real Box folder and {data['model']} on Ollama Cloud. We repeated several errands.",
         f"We chose {len(choices)} futures, and {sum(run['came true'] for run in choices)} of "
         f"{sum(run['promises'] for run in choices)} promises came true.",

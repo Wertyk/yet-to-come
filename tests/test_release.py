@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import sys
 import tomllib
+from datetime import date
 from functools import cache
 from importlib.metadata import distribution
 from pathlib import Path
@@ -27,6 +28,8 @@ def test_readme_numbers_match_the_results() -> None:
     first = json.loads((RESULTS / "first/table.json").read_bytes())["seen"]["ghosts"]["future"]
     assert f"{first['done']} of {first['n']}" in readme
     runs = json.loads((RESULTS / "real-runs.json").read_bytes())["runs"]
+    last_day = date.fromisoformat(runs[-1]["started day (UTC)"])
+    assert f"By {last_day.day} {last_day:%B} we had given the deployed keeper [these {len(runs)} errands]" in readme
     for errand in {run["errand"] for run in runs}:
         group = [run for run in runs if run["errand"] == errand]
         row = next(line for line in readme.splitlines() if line.startswith(f"| {errand} |"))

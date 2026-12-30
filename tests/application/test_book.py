@@ -12,6 +12,7 @@ from keeper.domain.world import StoredFile
 
 from tests.application.fakes import FAMILY, OWNER, Desk, MemoryFiles, MemoryFileWriter, tool
 from tests.application.test_driver import driver
+from tests.timing import HANG_TIMEOUT
 
 
 @pytest.mark.parametrize("kind", list(FlagKind))
@@ -169,7 +170,7 @@ async def test_book_never_holds_the_slot(desk: Desk) -> None:
         lambda _: files,
         {"owner": OWNER, "family": FAMILY, "work": "work@test.example"},
     )
-    async with asyncio.timeout(3), service:
+    async with asyncio.timeout(HANG_TIMEOUT), service:
         await service.choose(run.id, "past")
         await entered.wait()
         await service.choose(later.id, "present")
@@ -202,7 +203,7 @@ async def test_unreadable_is_a_chapter_and_look_again_replaces_it(desk: Desk, *,
         {"owner": OWNER, "family": FAMILY, "work": "work@test.example"},
     )
     desk.files_of(run.id).offline = True
-    async with asyncio.timeout(3), service:
+    async with asyncio.timeout(HANG_TIMEOUT), service:
         await service.choose(run.id, "past")
         await service.wait(run.id)
         await entered.wait()

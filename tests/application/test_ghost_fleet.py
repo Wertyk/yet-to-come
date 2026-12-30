@@ -13,6 +13,7 @@ from keeper.application.live_futures import LiveFutures
 from ytc_contract.messages import ChatMessage, Ghost, ToolInvocation, ToolSpec
 
 from tests.application.fakes import GHOSTS, Desk
+from tests.timing import HANG_TIMEOUT
 
 
 class LoseResponse(httpx.AsyncBaseTransport):
@@ -66,13 +67,13 @@ async def test_three_ghost_apps_rehearse_through_lost_connections(
 
     urls = {ghost: f"http://{ghost}.example" for ghost in GHOSTS}
     transports = {}
-    async with AsyncExitStack() as stack, asyncio.timeout(1.8):
+    async with AsyncExitStack() as stack, asyncio.timeout(HANG_TIMEOUT):
         for ghost in GHOSTS:
-            app = create_app(tmp_path / ghost, poll_timeout=0.1)
+            app = create_app(tmp_path / ghost)
             await stack.enter_async_context(app.router.lifespan_context(app))
             transports[urls[ghost]] = LoseResponse(httpx.ASGITransport(app=app), interrupt=ghost == "present")
         client = await stack.enter_async_context(httpx.AsyncClient(mounts=transports, trust_env=False))
-        fleet = GhostFleet(client, urls, stop, health_timeout=1)
+        fleet = GhostFleet(client, urls, stop)
         model = Model()
         live = LiveFutures(fleet, model, desk.answer, desk.repo, desk.sink, desk.allowed, desk.deadline)
         run = await desk.start("Answer the invitation.")
@@ -111,7 +112,13 @@ async def test_reset_waits_for_health_after_one_stop(*, recovers: bool) -> None:
         return httpx.Response(200)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(health)) as client:
-        fleet = GhostFleet(client, {"past": "http://past.example"}, stop, health_timeout=0.1, health_interval=0.005)
+        fleet = GhostFleet(
+            client,
+            {"past": "http://past.example"},
+            stop,
+            health_timeout=HANG_TIMEOUT if recovers else 1,
+            health_interval=0,
+        )
         if recovers:
             await fleet.reset("past")
         else:

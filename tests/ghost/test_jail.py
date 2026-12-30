@@ -14,6 +14,7 @@ from ghost.adapters import jail
 from ghost.adapters.shell import Shell
 
 from tests.ghost.support import BRIEF
+from tests.timing import HANG_TIMEOUT
 
 
 def test_wrapper_mounts_life_after_masking_tmp() -> None:
@@ -104,7 +105,7 @@ async def test_kill_retries_until_the_child_can_receive_the_signal(tmp_path: Pat
         kill(pid, sig)
 
     with patch("os.killpg", side_effect=denied_once):
-        result = await Shell(tmp_path, timeout=0.05).run("sleep 5")
+        result = await Shell(tmp_path, timeout=0.05).run("sleep 60")
     assert attempts == 2
     assert result.timed_out
 
@@ -121,8 +122,14 @@ async def test_real_cage_keeps_only_the_life_files(tmp_path: Path) -> None:
 
 
 async def test_permanent_permission_denial_does_not_hold_the_life(tmp_path: Path) -> None:
+    kill_group = os.killpg
     with patch("os.killpg", side_effect=PermissionError) as kill:
-        async with asyncio.timeout(1.7):
-            result = await Shell(tmp_path, timeout=0.01).run("sleep 2")
+        try:
+            async with asyncio.timeout(HANG_TIMEOUT):
+                result = await Shell(tmp_path, timeout=0.01).run("sleep 60")
+        finally:
+            if kill.called:
+                kill_group(kill.call_args.args[0], signal.SIGKILL)
     assert result.timed_out
+    assert result.exit_code == 124
     assert kill.call_count > 1

@@ -3,13 +3,17 @@ import json
 import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from ghost.adapters import shell
 from ghost.adapters.disk import Disk
 from ghost.adapters.shell import Shell
+from ghost.application.ports import ShellResult
 from ytc_contract.messages import FILE_BYTES
 
-from tests.ghost.support import wait_for_exit
+from tests.ghost.support import wait_for_exit, wait_for_file
+from tests.timing import HANG_TIMEOUT
 
 
 def test_path_outside_the_folder_is_refused(tmp_path: Path) -> None:
@@ -52,7 +56,7 @@ async def test_wrapper_stands_before_the_shell(tmp_path: Path, monkeypatch: pyte
     wrapper = tmp_path / "wrapper"
     wrapper.write_text('#!/bin/sh\nprintf "wrapper %s %s\\n" "$1" "$2"\nexec "$@"\n')
     wrapper.chmod(0o700)
-    result = await Shell(tmp_path, wrapper=(str(wrapper),), timeout=1.5).run(
+    result = await Shell(tmp_path, wrapper=(str(wrapper),)).run(
         'pwd; printf "%s\\n" "$HOME" "$TMPDIR" "${GHOST_TEST_MARKER-unset}"; '
         'read line || printf "no stdin\\n"; printf "\\377" >&2; exit 7'
     )
@@ -71,16 +75,27 @@ async def test_wrapper_stands_before_the_shell(tmp_path: Path, monkeypatch: pyte
 
 @pytest.mark.parametrize("redirection", ["", ">/dev/null 2>&1"])
 async def test_background_child_is_gone(tmp_path: Path, redirection: str) -> None:
-    async with asyncio.timeout(1.5):
-        result = await Shell(tmp_path, timeout=1).run(f"sleep 5 {redirection} & echo $!")
+    async with asyncio.timeout(HANG_TIMEOUT):
+        result = await Shell(tmp_path).run(f"sleep 60 {redirection} & echo $!")
         assert not result.timed_out
         assert result.exit_code == 0
         await wait_for_exit(int(result.output.strip()))
 
 
+async def run_until_ready(tmp_path: Path, command: str) -> ShellResult:
+    # Expire the command's deadline only once the child has produced the output under test.
+    deadline = asyncio.timeout(None)
+    with patch.object(shell, "asyncio", wraps=asyncio) as timers:
+        timers.timeout.return_value = deadline
+        async with asyncio.timeout(HANG_TIMEOUT), asyncio.TaskGroup() as group:
+            task = group.create_task(Shell(tmp_path).run(command))
+            await wait_for_file(tmp_path / "ready")
+            deadline.reschedule(0)
+    return task.result()
+
+
 async def test_endless_output_is_cut(tmp_path: Path) -> None:
-    async with asyncio.timeout(1.5):
-        result = await Shell(tmp_path, timeout=0.15).run("yes x")
+    result = await run_until_ready(tmp_path, "yes x | head -n 40000; touch ready; exec yes x")
     assert result.timed_out
     assert result.output.startswith("x\n" * 32768)
     assert "omitted" in result.output[65536:].lower()
@@ -88,11 +103,10 @@ async def test_endless_output_is_cut(tmp_path: Path) -> None:
 
 
 async def test_slow_command_is_killed(tmp_path: Path) -> None:
-    async with asyncio.timeout(1.5):
-        result = await Shell(tmp_path, timeout=0.1).run("sleep 5 & echo $!; wait")
-        assert result.timed_out
-        assert result.exit_code != 0
-        await wait_for_exit(int(result.output.strip()))
+    result = await run_until_ready(tmp_path, "sleep 60 & echo $!; touch ready; wait")
+    assert result.timed_out
+    assert result.exit_code != 0
+    await wait_for_exit(int(result.output.strip()))
 
 
 @pytest.mark.parametrize("wrapper", [None, "[]", "false", "{}", '[""]', json.dumps(["echo", 1])])
@@ -109,7 +123,7 @@ async def test_ghost_does_not_start_unsealed(tmp_path: Path, wrapper: str | None
         stderr=asyncio.subprocess.STDOUT,
     )
     try:
-        async with asyncio.timeout(1.8):
+        async with asyncio.timeout(HANG_TIMEOUT):
             output, _ = await child.communicate()
     finally:
         if child.returncode is None:

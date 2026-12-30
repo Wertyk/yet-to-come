@@ -12,6 +12,7 @@ from keeper.bootstrap import service_app
 from pydantic import ValidationError
 
 from scripts import configure_keeper
+from tests.timing import HANG_TIMEOUT
 
 
 async def test_health_after_startup_recovery(tmp_path: Path) -> None:
@@ -275,7 +276,7 @@ async def test_health_and_run_page_while_comparison_is_still_reading(
 
     monkeypatch.setattr(VerifyProphecy, "__call__", hold)
     app = service_app(settings)
-    async with asyncio.timeout(3), app.router.lifespan_context(app):
+    async with asyncio.timeout(HANG_TIMEOUT), app.router.lifespan_context(app):
         await reading.wait()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
             assert (await client.get("/health")).status_code == 200
@@ -308,13 +309,13 @@ async def test_sqlite_reservation_survives_disconnect_or_shutdown(tmp_path: Path
         def trace(sql: str) -> None:
             if sql == "COMMIT":
                 loop.call_soon_threadsafe(entered.set)
-                release.wait(timeout=2)
+                release.wait()
 
         async with svc:
             await db.set_trace_callback(trace)
             start = asyncio.create_task(svc.start("Dinner"))
             try:
-                await asyncio.wait_for(entered.wait(), 1)
+                await asyncio.wait_for(entered.wait(), HANG_TIMEOUT)
                 start.cancel()
                 if not shutdown:
                     release.set()

@@ -5,6 +5,7 @@ from keeper.domain.judge import FlagKind
 
 from evaluation.scenarios import scenarios
 from scripts.dev import ScriptedGhosts, ScriptedModel
+from tests.timing import HANG_TIMEOUT
 
 SHORT = "Answer the letters that need only one sentence."
 
@@ -290,7 +291,7 @@ async def test_scripted_house_serves_its_modules_and_keeps_the_rehearsal_separat
 
         fleet.next = hold_first_request
         assert (await client.post(url + "/believe", json={})).status_code == 202
-        async with asyncio.timeout(2):
+        async with asyncio.timeout(HANG_TIMEOUT):
             await waiting.wait()
         refusal = await client.post(url + "/choose", json={"ghost": "present"})
         release.set()

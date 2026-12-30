@@ -2,9 +2,11 @@ import asyncio
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from datetime import timedelta, timezone
+from unittest.mock import call, patch
 
 import httpx
 import pytest
+from keeper.adapters.web import readings
 from keeper.adapters.web.app import create_app
 from keeper.adapters.web.events import Events
 from keeper.adapters.web.views import Views
@@ -18,6 +20,7 @@ from keeper.domain.world import CalendarEvent, StoredFile
 from ytc_contract.messages import Failed, Finished
 
 from tests.application.fakes import FAMILY, GHOSTS, NOW, OWNER, Desk, MemoryFiles, tool
+from tests.timing import HANG_TIMEOUT
 
 WORK = "desk@test.example"
 CSP = (
@@ -96,12 +99,12 @@ async def test_only_page_reads_share_the_world_for_one_minute(house: House) -> N
 
 
 @pytest.mark.parametrize(
-    ("warm", "read_seconds", "wait_seconds"),
-    [(False, 3, 3), (False, None, 10), (True, 3, 2)],
+    ("warm", "stalled"),
+    [(False, False), (False, True), (True, True)],
     ids=["first-read", "stalled-first-read", "expired-copy"],
 )
 async def test_world_waits_longer_without_a_copy_and_finishes_the_shared_read(
-    house: House, monkeypatch: pytest.MonkeyPatch, *, warm: bool, read_seconds: int | None, wait_seconds: int
+    house: House, monkeypatch: pytest.MonkeyPatch, *, warm: bool, stalled: bool
 ) -> None:
     client, desk, *_ = house
     if warm:
@@ -115,25 +118,24 @@ async def test_world_waits_longer_without_a_copy_and_finishes_the_shared_read(
     async def slow() -> Sequence[StoredFile]:
         nonlocal calls
         calls += 1
-        if read_seconds is None:
+        if stalled:
             await release.wait()
-        else:
-            await asyncio.sleep(read_seconds)
         finished.set()
         return await listing()
 
     monkeypatch.setattr(desk.seed, "files", slow)
-    async with asyncio.timeout(12):
-        start = asyncio.get_running_loop().time()
+    async with asyncio.timeout(HANG_TIMEOUT):
         try:
-            replies = await asyncio.gather(client.get("/api/world"), client.get("/api/world"))
-            elapsed = asyncio.get_running_loop().time() - start
-            assert wait_seconds - 0.1 <= elapsed < wait_seconds + 1
+            # Check both visitors' deadlines, expiring them on the next loop turn for a stalled read.
+            with patch.object(readings, "asyncio", wraps=asyncio) as timers:
+                timers.timeout.side_effect = lambda _: asyncio.timeout(0 if stalled else None)
+                replies = await asyncio.gather(client.get("/api/world"), client.get("/api/world"))
+                assert timers.timeout.call_args_list == [call(2 if warm else 10)] * 2
             for response in replies:
                 if warm:
                     assert response.status_code == 200
                     assert response.json() == first
-                elif read_seconds is None:
+                elif stalled:
                     assert response.status_code == 503
                 else:
                     assert response.status_code == 200
@@ -148,7 +150,8 @@ async def test_world_waits_longer_without_a_copy_and_finishes_the_shared_read(
 async def test_world_without_a_copy_returns_a_generic_error_and_can_recover(house: House) -> None:
     client, desk, *_ = house
     desk.seed.offline = True
-    async with asyncio.timeout(1):
+    # A failed read must return before the ten-second deadline for a stalled read.
+    async with asyncio.timeout(5):
         response = await client.get("/api/world")
     assert response.status_code == 503
     assert response.json() == {"detail": "The keeper could not finish this request, so please try again."}
@@ -191,7 +194,7 @@ async def test_page_read_survives_disconnect_and_shares_but_does_not_keep_failur
 
     monkeypatch.setattr(files, "files", hold)
     files.offline = True
-    async with asyncio.timeout(3):
+    async with asyncio.timeout(HANG_TIMEOUT):
         leaving = asyncio.create_task(client.get(url))
         await entered.wait()
         others = [asyncio.create_task(client.get(url), eager_start=True) for _ in range(2)]
@@ -667,7 +670,7 @@ async def test_slow_choice_returns_the_durable_claim_while_preflight_still_check
         return await listing()
 
     monkeypatch.setattr(desk.seed, "files", slow)
-    async with asyncio.timeout(4):
+    async with asyncio.timeout(HANG_TIMEOUT):
         try:
             response = await client.post(url + "/choose", json={"ghost": "past"})
             assert response.status_code == 202
@@ -1076,7 +1079,7 @@ async def test_believer_is_always_labelled_and_never_chosen(house: House) -> Non
     desk.fleet.blocked.add("present")
     desk.fleet.scripts["present"] = [tool(1, "reply", message_id="m1", text="Hello!"), Finished(seq=2, summary="Hi")]
     assert (await client.post(url + "/believe", json={})).status_code == 202
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(HANG_TIMEOUT):
         await desk.fleet.all_waiting.wait()
     brief = desk.fleet.briefs["present"]
     assert brief.run_id != run.id

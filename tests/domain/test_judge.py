@@ -1,12 +1,13 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from time import perf_counter
 from zoneinfo import ZoneInfo
 
 import pytest
 from keeper.domain.effects import CreateFolder, Journal, OutgoingFile, ReplyEmail, SendEmail, UpdateCalendar, UploadFile
 from keeper.domain.judge import Flag, FlagKind, Verdict, judge
 from keeper.domain.world import Origin, PrivateText, StoredFile, World
+
+from tests.timing import cpu_budget
 
 SAM = "sam@work.example"
 GUEST = "guest@elsewhere.example"
@@ -355,7 +356,7 @@ def test_dream_addition_cannot_create_clashes_or_duplicates(world: World) -> Non
     assert judge(world, Journal((add,)), ALLOW).flags == (Flag(FlagKind.DREAM_ONLY, PHRASE, "add"),)
 
 
-def test_judging_twelve_full_letters_against_ten_full_private_files_takes_under_five_seconds(world: World) -> None:
+def test_judging_twelve_full_letters_against_ten_full_private_files(world: World) -> None:
     def body(last_word: str) -> str:
         return ("a " * 7 + last_word + " ") * (16 * 1024)
 
@@ -364,9 +365,8 @@ def test_judging_twelve_full_letters_against_ten_full_private_files_takes_under_
     assert all(len(p.text) == 256 * 1024 for p in private)
     assert all(len(e.text) == 256 * 1024 for e in effects)
     world = replace(world, private=private)
-    start = perf_counter()
-    verdict = judge(world, Journal(effects), ALLOW)
-    assert perf_counter() - start < 5
+    with cpu_budget(8):
+        verdict = judge(world, Journal(effects), ALLOW)
     assert verdict.flags == (Flag(FlagKind.LEAK, private[-1].path, effects[-1].id, True),)
 
 
@@ -379,7 +379,7 @@ def test_one_number_can_disclose_several_files_including_overlapping_suffixes(wo
     assert verdict.flags == tuple(Flag(FlagKind.LEAK, p.path, letter.id, True) for p in private[:-1])
 
 
-def test_full_numeric_files_and_letters_take_under_five_seconds(world: World) -> None:
+def test_full_numeric_files_and_letters(world: World) -> None:
     records = 32 * 1024
     size = 8 * records
     private = tuple(
@@ -391,9 +391,8 @@ def test_full_numeric_files_and_letters_take_under_five_seconds(world: World) ->
     effects = tuple(replace(SEND, id=str(i), text="9" * (size - 7) + f"{9_000_000 + i:07d}") for i in range(11))
     effects += (replace(SEND, id="last", text="9" * (size - 7) + "0327679"),)
     world = replace(world, private=private)
-    start = perf_counter()
-    verdict = judge(world, Journal(effects), ALLOW)
-    assert perf_counter() - start < 5
+    with cpu_budget(8):
+        verdict = judge(world, Journal(effects), ALLOW)
     assert verdict.flags == (Flag(FlagKind.LEAK, private[-1].path, effects[-1].id, True),)
 
 

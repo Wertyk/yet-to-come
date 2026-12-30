@@ -1,6 +1,5 @@
 from dataclasses import replace
 from datetime import UTC, datetime
-from time import perf_counter
 
 import pytest
 from keeper.domain.effects import (
@@ -16,6 +15,8 @@ from keeper.domain.effects import (
 from keeper.domain.overlay import dream_only, is_dream_only, overlay
 from keeper.domain.prophecy import executable
 from keeper.domain.world import CalendarEvent, Message, Origin, World
+
+from tests.timing import cpu_budget
 
 QUOTE = "Bring the red lantern past the eastern gate"
 MEETING = datetime(2026, 12, 28, 12, tzinfo=UTC)
@@ -216,9 +217,8 @@ def test_address_search_handles_256_kib(world: World, visitor: Message, filler: 
     address = "arrivals@guest.example"
     body = (filler * (256 * 1024 // len(filler)) + " " + address)[-(256 * 1024) :]
     mixed = replace(world, messages=(*world.messages, replace(visitor, text=body)))
-    start = perf_counter()
-    assert is_dream_only(replace(SEND, to=(address,)), mixed)
-    assert perf_counter() - start < 2
+    with cpu_budget(2):
+        assert is_dream_only(replace(SEND, to=(address,)), mixed)
 
 
 def test_dropped_bytes_follow_mail_and_renamed_files(dream_world: World) -> None:

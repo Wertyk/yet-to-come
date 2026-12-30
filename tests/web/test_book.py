@@ -14,6 +14,7 @@ from keeper.bootstrap import Clock, keeper
 from keeper.domain.world import StoredFile
 
 from scripts.dev import ScriptedGhosts, ScriptedModel, scripted_app
+from tests.timing import HANG_TIMEOUT
 
 
 @pytest.mark.parametrize(("scene", "phases"), [("", ("verified",)), ("unreadable", ("unreadable", "verified"))])
@@ -114,7 +115,10 @@ async def test_restart_writes_the_chapter_once(tmp_path: Path, monkeypatch: pyte
         return await put(self, path, content)
 
     monkeypatch.setattr(demo.FileWriter, "put", hold)
-    async with asyncio.timeout(3), keeper(settings, fleet=ScriptedGhosts(0), model=ScriptedModel()) as driver:
+    async with (
+        asyncio.timeout(HANG_TIMEOUT),
+        keeper(settings, fleet=ScriptedGhosts(0), model=ScriptedModel()) as driver,
+    ):
         run = await driver.wait(await driver.start("Dinner"))
         await driver.choose(run.id, "past")
         await entered.wait()

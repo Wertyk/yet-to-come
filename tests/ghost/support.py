@@ -8,6 +8,8 @@ from ghost.application.ports import ShellResult
 from ytc_contract.messages import Brief, ChatMessage, JsonObject, ModelAnswer, ToolInvocation, ToolResult, ToolSpec
 from ytc_contract.tools import TOOL_ARGUMENTS
 
+from tests.timing import HANG_TIMEOUT
+
 BRIEF = Brief(
     run_id="life1",
     ghost="present",
@@ -86,7 +88,12 @@ def process_is_running(pid: int) -> bool:
     return True
 
 
+async def wait_for_file(path: Path) -> None:
+    while not await asyncio.to_thread(path.exists):  # noqa: ASYNC110 -- the child signals via the filesystem.
+        await asyncio.sleep(0.01)
+
+
 async def wait_for_exit(pid: int) -> None:
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(HANG_TIMEOUT):
         while process_is_running(pid):  # noqa: ASYNC110 -- a grandchild has no asyncio exit event.
             await asyncio.sleep(0.01)

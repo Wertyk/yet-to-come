@@ -18,6 +18,7 @@ from keeper.application.ports import Chapter
 from tests.adapters.box_service import BoxService
 from tests.adapters.support import Connect, body, response, route
 from tests.application.fakes import NOW, Desk, ManualClock, digest
+from tests.timing import HANG_TIMEOUT
 
 
 async def test_box_renews_a_listing_upload_and_download_without_duplicating_the_file(
@@ -271,7 +272,7 @@ async def test_box_listing_permits_are_free_while_waiting_for_renewal(
 
     monkeypatch.setattr(clock, "sleep", pause)
     reader = FileReader(connect(intermittent, renewal=90), "")
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(HANG_TIMEOUT):
         requests = [asyncio.create_task(reader.files(), eager_start=True) for _ in range(5)]
         await waiting.wait()
         available = True

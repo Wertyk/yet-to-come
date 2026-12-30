@@ -8,6 +8,7 @@ from keeper.application.errors import Busy, run_reference
 from keeper.domain.world import StoredFile
 
 from tests.application.fakes import Desk, tool
+from tests.timing import HANG_TIMEOUT
 
 
 def driver(desk: Desk) -> Driver:
@@ -371,7 +372,7 @@ async def test_timed_out_believer_releases_the_original_choice(desk: Desk) -> No
         run = await service.wait(await service.start("Dinner", "Please reply."))
         desk.fleet.blocked.add("present")
         await service.believe(run.id)
-        async with asyncio.timeout(2):
+        async with asyncio.timeout(HANG_TIMEOUT):
             await desk.fleet.all_waiting.wait()
             desk.timeout.set()
             assert (await service.wait(run.id)).believer_status == "failed"

@@ -17,6 +17,7 @@ from starlette.types import Message
 
 from scripts.dev import scripted_app
 from tests.application.fakes import FAMILY, OWNER, Desk
+from tests.timing import HANG_TIMEOUT
 
 
 @pytest.mark.parametrize("scene", ["", "failed"])
@@ -37,7 +38,7 @@ async def test_idle_stream_sends_one_final_snapshot_and_stops_reading_sqlite(
         reads = AsyncMock(wraps=driver.runs.get_run)
         monkeypatch.setattr(driver.runs, "get_run", reads)
         monkeypatch.setattr(web, "HEARTBEAT", 0.01)
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(HANG_TIMEOUT):
             response = await client.get(url + "/events")
         assert response.text.count("event: ") == 1
         assert "event: snapshot" in response.text
@@ -67,7 +68,7 @@ async def test_last_frame_of_each_live_stage_includes_the_current_choice_allowan
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client,
-        asyncio.timeout(5),
+        asyncio.timeout(HANG_TIMEOUT),
     ):
         start = await client.post("/api/runs", json={"errand": "Dinner", "letter": "Please reply."})
         url = "/api/runs/" + start.json()["run_id"]
@@ -155,7 +156,7 @@ async def test_slow_stream_coalesces_and_disconnect_releases_its_place(monkeypat
             if ": still here" in body:
                 ping.set()
 
-        async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+        async with asyncio.timeout(HANG_TIMEOUT), asyncio.TaskGroup() as group:
             group.create_task(app(scope, receive, send))
             await snapshot.wait()
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
@@ -229,7 +230,7 @@ async def test_stream_opened_during_a_claim_ends_after_verification(monkeypatch:
                     states[phase].set()
 
     states = {"claimed": claimed, "verifying": verifying, "verified": verified}
-    async with driver, asyncio.timeout(2), asyncio.TaskGroup() as group:
+    async with driver, asyncio.timeout(HANG_TIMEOUT), asyncio.TaskGroup() as group:
         group.create_task(driver.choose(run.id, "past"))
         await preparing.wait()
         group.create_task(app(scope, receive, send))

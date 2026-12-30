@@ -17,6 +17,7 @@ from keeper.application.driver import Driver
 from keeper.bootstrap import Clock, service_app
 
 from scripts.dev import ScriptedGhosts, ScriptedModel
+from tests.timing import HANG_TIMEOUT
 
 HEADER = "X-Visitor"
 FIRST = {HEADER: "192.0.2.17"}
@@ -115,7 +116,7 @@ async def test_reservation_waiting_for_sqlite_uses_the_new_days_visitor_key(monk
     now = datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC)
     monkeypatch.setattr(Clock, "now", lambda self: now)
     settings = Settings(database=":memory:", client_address_header=HEADER, starts_per_visitor=1)
-    async with house(settings) as (client, driver), asyncio.timeout(3):
+    async with house(settings) as (client, driver), asyncio.timeout(HANG_TIMEOUT):
         repo = driver.runs
         assert isinstance(repo, RunRepository)
 

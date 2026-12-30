@@ -1,8 +1,9 @@
 import codecs
-from time import perf_counter
 
 import pytest
 from keeper.domain.text import long_numbers, readable_text, shares_words
+
+from tests.timing import cpu_budget
 
 
 def test_shares_words_compares_normalized_contiguous_words() -> None:
@@ -127,23 +128,20 @@ def test_long_numbers_distinguishes_calendar_dates_from_grouped_numbers(body: st
 def test_long_numbers_handles_256_kib_of_separated_digits() -> None:
     count = 128 * 1024
     digits = "1 " * count
-    start = perf_counter()
-    assert long_numbers(digits) == frozenset({"1" * count})
-    assert perf_counter() - start < 2
+    with cpu_budget(2):
+        assert long_numbers(digits) == frozenset({"1" * count})
 
 
 def test_shares_words_handles_256_kib_of_repeated_words() -> None:
     words = "a " * (128 * 1024)
     near_matches = ("a " * 7 + "b ") * (16 * 1024)
-    start = perf_counter()
-    assert not shares_words(words, near_matches)
-    assert perf_counter() - start < 2
+    with cpu_budget(2):
+        assert not shares_words(words, near_matches)
 
 
 def test_large_word_runs_fit_the_same_input_budget() -> None:
     count = 64 * 1024
     words = "a " * (2 * count)
     near_matches = ("a " * (count - 1) + "b ") * 2
-    start = perf_counter()
-    assert not shares_words(words, near_matches, run=count)
-    assert perf_counter() - start < 2
+    with cpu_budget(2):
+        assert not shares_words(words, near_matches, run=count)

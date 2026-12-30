@@ -11,6 +11,7 @@ from keeper.application.errors import ComparisonUnavailable, DeliveryRejected, D
 
 from tests.adapters.support import Connect, body, response, route
 from tests.application.fakes import ManualClock
+from tests.timing import HANG_TIMEOUT
 
 
 def message_id(content: bytes) -> str:
@@ -191,7 +192,7 @@ async def test_cancelling_the_first_request_releases_other_waiters(
 
     monkeypatch.setattr(clock, "sleep", pause)
     gateway = connect(service, renewal=90)
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(HANG_TIMEOUT):
         first = asyncio.create_task(gateway.read_json("read", "/first", bytes), eager_start=True)
         next_read = asyncio.create_task(gateway.read_json("read", "/next", bytes), eager_start=True)
         available = True
@@ -220,7 +221,7 @@ async def test_waiters_resume_as_soon_as_the_connector_redirects_a_slow_download
         return httpx.Response(200, content=b"folder")
 
     gateway = connect(download, renewal=90)
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(HANG_TIMEOUT):
         slow = asyncio.create_task(gateway.download("read", "/content", 100), eager_start=True)
         try:
             assert await gateway.read_json("list", "/folder", bytes) == b"folder"

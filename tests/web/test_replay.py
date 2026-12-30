@@ -16,6 +16,7 @@ from keeper.bootstrap import keeper, service_app
 
 from scripts import run_once
 from scripts.dev import ScriptedGhosts, ScriptedModel, scripted_app
+from tests.timing import HANG_TIMEOUT
 
 FIXTURE = Path("tests/fixtures/replay.json")
 
@@ -217,7 +218,7 @@ async def test_record_command_follows_both_streams_of_a_running_keeper(
     monkeypatch.setattr(run_once, "connected_settings", lambda: settings)
     client = partial(httpx.AsyncClient, transport=httpx.ASGITransport(app=app), event_hooks={"response": [trace]})
     caplog.set_level(logging.DEBUG)
-    async with asyncio.timeout(5), app.router.lifespan_context(app):
+    async with asyncio.timeout(HANG_TIMEOUT), app.router.lifespan_context(app):
         app.state.driver.start_run.new_id = lambda: private
         monkeypatch.setattr(run_once.httpx, "AsyncClient", client)
         await run_once.run(run_once.parse_args(["Dinner", "--choose", "future", "--record", str(target)]))
@@ -267,16 +268,24 @@ async def test_refusing_a_local_recording_still_finishes_the_chapter(monkeypatch
     from keeper.domain.world import StoredFile
 
     put = FileWriter.put
+    release = asyncio.Event()
 
     async def slow_upload(self: FileWriter, path: str, content: bytes) -> StoredFile:
         if path == "prophecy.md":
-            await asyncio.sleep(0.1)
+            await release.wait()
         return await put(self, path, content)
 
     monkeypatch.setattr(FileWriter, "put", slow_upload)
     app = scripted_app("unreadable", pace=0)
-    async with asyncio.timeout(5), app.router.lifespan_context(app):
+    async with asyncio.timeout(HANG_TIMEOUT), app.router.lifespan_context(app):
         driver = app.state.driver
+        wait_book = driver.wait_book
+
+        async def finish_upload(run_id: str) -> None:
+            release.set()
+            await wait_book(run_id)
+
+        monkeypatch.setattr(driver, "wait_book", finish_upload)
         run_id = await driver.start("Dinner")
         with pytest.raises(RecordingError, match="comparison"):
             await run_once.record_local(

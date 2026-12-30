@@ -8,12 +8,14 @@ from unittest.mock import Mock, patch
 import httpx
 import pytest
 from ghost import bootstrap
+from ghost.adapters import server
 from ghost.bootstrap import create_app
 from uvicorn import Config
 from uvicorn.protocols.http.h11_impl import H11Protocol
 from uvicorn.server import ServerState
 
-from tests.ghost.support import BRIEF, answer, call, wait_for_exit
+from tests.ghost.support import BRIEF, answer, call, wait_for_exit, wait_for_file
+from tests.timing import HANG_TIMEOUT
 
 
 @pytest.fixture
@@ -21,9 +23,9 @@ async def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterat
     # The test wrapper always runs this fixed command, regardless of the model's arguments.
     monkeypatch.delenv("GHOST_SEALED", raising=False)
     monkeypatch.setenv(
-        "GHOST_SHELL_WRAPPER", json.dumps(["/bin/sh", "-c", "sleep 5 & echo $! > pid.tmp; mv pid.tmp child; wait"])
+        "GHOST_SHELL_WRAPPER", json.dumps(["/bin/sh", "-c", "sleep 60 & echo $! > pid.tmp; mv pid.tmp child; wait"])
     )
-    app = create_app(tmp_path, poll_timeout=0.04, command_timeout=1.5)
+    app = create_app(tmp_path)
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ghost") as http,
@@ -51,7 +53,9 @@ async def test_same_question_gives_the_same_request(client: httpx.AsyncClient) -
     assert first.content == same.content
     assert first.json()["seq"] == 1
     assert first.json()["kind"] == "model"
-    assert (await client.get(NEXT, params={"after": 1})).status_code == 204
+    with patch.object(server, "asyncio", wraps=asyncio) as timers:
+        timers.timeout.return_value = asyncio.timeout(0)
+        assert (await client.get(NEXT, params={"after": 1})).status_code == 204
 
 
 async def test_repeated_reply_runs_nothing_twice(client: httpx.AsyncClient) -> None:
@@ -92,12 +96,10 @@ async def test_new_run_ends_the_old_life(client: httpx.AsyncClient, tmp_path: Pa
     old = life_folder(tmp_path)
     await client.get(NEXT, params={"after": 0})
     assert (await client.post(REPLY, json=answer(call("run", command="inspect")).model_dump())).status_code == 204
-    async with asyncio.timeout(1.5):
-        while not (old / "child").exists():  # noqa: ASYNC110 -- the shell publishes the pid on disk.
-            await asyncio.sleep(0.005)
+    async with asyncio.timeout(HANG_TIMEOUT):
+        await wait_for_file(old / "child")
         pid = int((old / "child").read_text())
-        waiting = asyncio.create_task(client.get(NEXT, params={"after": 1}))
-        await asyncio.sleep(0)
+        waiting = asyncio.create_task(client.get(NEXT, params={"after": 1}), eager_start=True)
         new = {**BRIEF.model_dump(mode="json"), "run_id": "life2"}
         assert (await client.post("/runs", json=new)).status_code == 201
         assert (await waiting).status_code == 404

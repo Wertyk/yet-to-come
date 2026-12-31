@@ -550,7 +550,7 @@ To remove everything, destroy the five Sprites, remove the grants and connectors
 ## How it was built
 
 We built Yet to Come during Fly.io Hack-mas 2026 with AI tools.
-A person made the decisions. Claude wrote the design and checked the work. Codex wrote the code.
+A person set the direction and made the decisions. AI coding agents worked on the design, code and checks.
 We made the [house pictures](packages/keeper/src/keeper/adapters/web/static/house/),
 [interface sounds](packages/keeper/src/keeper/adapters/web/static/sound/) and video music for this project with ChatGPT.
 We synthesised the sounds and music without samples.
